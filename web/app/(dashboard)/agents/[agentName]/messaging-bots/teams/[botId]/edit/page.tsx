@@ -248,7 +248,7 @@ export default function EditTeamsBotPage() {
               {submitting ? (
                 <>
                   <div className="motion-safe:animate-spin rounded-full h-4 w-4 border-b-2 border-white"></div>
-                  Updating...
+                  Updating…
                 </>
               ) : (
                 "Update Teams Bot"

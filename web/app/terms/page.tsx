@@ -9,7 +9,7 @@ export const metadata = {
 export default function TermsOfServicePage() {
   return (
     <PublicPageFrame mainClassName="pt-28 pb-12 px-4">
-      <div className="max-w-4xl mx-auto bg-white rounded-2xl shadow-xl border border-sand p-8 md:p-12">
+      <div className="max-w-4xl mx-auto bg-white rounded-2xl border border-sand p-8 md:p-12">
         {/* Header */}
         <div className="mb-8">
           <Link 

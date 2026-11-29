@@ -527,7 +527,7 @@ export default function CreateIntegrationPage() {
               {loading ? (
                 <>
                   <LoadingSpinner size="sm" />
-                  Creating...
+                  Creating…
                 </>
               ) : (
                 <>

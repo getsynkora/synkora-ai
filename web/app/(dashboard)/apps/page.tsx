@@ -86,7 +86,7 @@ export default function AppsPage() {
 
               {/* Actions */}
               <div className="flex items-center gap-2">
-                <button className="flex-1 px-4 py-2 bg-leaf hover:bg-forest text-white text-sm font-medium rounded-lg transition-colors">
+                <button className="flex-1 px-4 py-2 bg-ink hover:bg-bark text-paper text-sm font-medium rounded-lg transition-colors">
                   Open
                 </button>
                 <button className="p-2 hover:bg-sand rounded-lg transition-colors">
@@ -110,7 +110,7 @@ export default function AppsPage() {
           </div>
           <h3 className="text-lg font-semibold text-ink mb-2">No apps yet</h3>
           <p className="text-ink-mute mb-6">Create your first AI application to get started</p>
-          <button className="px-6 py-3 bg-leaf hover:bg-forest text-white font-medium rounded-lg transition-colors">
+          <button className="px-6 py-3 bg-ink hover:bg-bark text-paper font-medium rounded-lg transition-colors">
             Create App
           </button>
         </div>

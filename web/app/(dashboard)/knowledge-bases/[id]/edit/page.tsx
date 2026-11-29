@@ -758,7 +758,7 @@ export default function EditKnowledgeBasePage() {
                   {saving ? (
                     <>
                       <Loader2 className="h-5 w-5 motion-safe:animate-spin" />
-                      Saving...
+                      Saving…
                     </>
                   ) : (
                     <>

@@ -318,7 +318,7 @@ export default function SlackBotsPage() {
                           {bot.connection_mode === "event" ? "connected" : bot.connection_status}
                         </span>
                       </div>
-                      <div className="mt-1.5 flex flex-wrap items-center text-xs text-ink-mute gap-x-3 gap-y-1">
+                      <div className="mt-1.5 flex flex-wrap items-center text-xs text-ink-mute gap-x-4 gap-y-1">
                         <span className={`px-1.5 py-0.5 rounded text-xs font-medium ${
                           bot.connection_mode === "event"
                             ? "bg-leaf-wash text-steel"
@@ -326,13 +326,10 @@ export default function SlackBotsPage() {
                         }`}>
                           {bot.connection_mode === "event" ? "Event Mode" : "Socket Mode"}
                         </span>
-                        <span>•</span>
                         <span>
                           Workspace: {bot.slack_workspace_name || bot.slack_workspace_id || "Not connected"}
                         </span>
-                        <span>•</span>
                         <span>App ID: {bot.slack_app_id}</span>
-                        <span>•</span>
                         <span>Last connected: {formatDate(bot.last_connected_at)}</span>
                       </div>
 

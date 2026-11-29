@@ -5,6 +5,7 @@ import { useSearchParams, useRouter } from 'next/navigation'
 import { secureStorage } from '@/lib/auth/secure-storage'
 import AuthPageFrame from '@/components/auth/AuthPageFrame'
 import { useTranslations } from 'next-intl'
+import { SynkoraMark } from '@/components/brand/SynkoraMark'
 
 type Status = 'loading' | 'authorizing' | 'success' | 'needs_login' | 'error'
 
@@ -105,7 +106,7 @@ export default function ExtensionAuthPage() {
         <div className="flex w-80 flex-col items-center gap-6 rounded-[1.9rem] border border-black/10 bg-white p-8 shadow-soft">
           <div className="flex items-center gap-2">
             <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-ink">
-              <span className="text-sm font-bold text-white">S</span>
+              <SynkoraMark className="h-5 w-5 text-lime" />
             </div>
             <span className="text-sm font-semibold text-ink">Synkora</span>
           </div>

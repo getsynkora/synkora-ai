@@ -338,7 +338,7 @@ export function ChatInput({
                     className="h-1 rounded-full transition-[color,background-color,border-color,box-shadow,opacity,transform]"
                     style={{
                       width: `${progress.progress}%`,
-                      backgroundColor: progress.status === 'error' ? '#ef4444' : primaryColor
+                      backgroundColor: progress.status === 'error' ? 'rgb(var(--danger))' : primaryColor
                     }}
                   />
                 </div>

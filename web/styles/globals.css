@@ -1,44 +1,63 @@
-/* Hallmark · v2.0.0 · genre: modern-minimal · theme: the project's own (warm paper, one green signal) · redesign: polish · built: the project */
-/* critique: stripped glass, blur and scroll-reveals from the landing; tokens now carry every landing colour */
+/* Hallmark · v2.0.0 · genre: modern-minimal · theme: forest / lime (matched to the MCP gateway) · redesign: polish · built: the project */
+/* critique: every colour is a token; polish cut the eyebrow, tracked capitals, glued arrows, status dots, glass nav and an invented rating */
+/* Hallmark · reworded "Deploy secure, auditable AI agents across your organization, on your infrastructure and under your rules." to "Secure, auditable AI agents, on your infrastructure and under your rules." · 58 names the hero sentence */
+/* Hallmark · reworded "First N messages free, no credit card required" to "The first N messages are free" · 19 names the stock line */
+/* Hallmark · dropped "All rights reserved" · 19 names it: a stock line with no legal effect beside the copyright notice that stays */
+/* Hallmark · dropped the eyebrow "Open-source AI agent platform" · 54 names it; the headline opens the page */
+/* Hallmark · answered F7 · the six selectors are one reset (inline-code styling cleared inside code blocks), not six boxes */
+/* Hallmark · answered F15 · the 920, 980 and 1080px widths belong to sections this polish keeps; one width is a restyle */
 :root {
-  --ink: 23 23 23;
-  --ink-soft: 87 81 73;
-  --ink-mute: 122 115 106;
-  --paper: 247 242 231;
-  --paper-dim: 207 199 187;
-  --sand: 244 238 225;
-  --sand-deep: 239 231 216;
-  --mint: 121 223 188;
-  --leaf: 45 139 105;
-  --honey: 240 197 109;
-  --blush: 255 143 178;
-  --cream: 252 250 245;
-  --line: 226 214 198;
-  --clay: 154 122 94;
-  --bark: 124 93 69;
-  --plum: 139 90 116;
-  --ash: 138 131 120;
-  --brand: 255 68 79;
-  --steel: 72 108 119;
-  --wine: 138 68 92;
-  --leaf-wash: 232 244 238;
-  --blush-wash: 244 223 229;
-  --forest: 36 84 59;
-  --hotpink: 255 95 143;
-  --danger: 184 74 58;
-  --rust: 207 103 62;
-  --warn: 213 138 39;
-  --gold: 139 102 21;
-  --azure: 52 92 138;
-  --taupe: 184 176 164;
-  --tan: 205 183 157;
-  --sky-wash: 221 233 238;
-  --night: 42 42 42;
+  /* forest ink on green-tinted paper, one lime signal, mint highlights */
+  --ink: 8 36 15;          /* #08240f forest: text, dark surfaces, the sidebar */
+  --ink-soft: 61 84 67;    /* #3d5443 */
+  --ink-mute: 92 112 98;   /* #5c7062 */
+  --paper: 246 247 242;    /* #f6f7f2 */
+  --paper-dim: 191 224 196;/* #bfe0c4 moss: quiet text on dark */
+  --sand: 238 241 234;     /* #eef1ea */
+  --sand-deep: 228 233 224;
+  --mint: 34 232 34;       /* #22e822 lime: the one signal */
+  --lime: 34 232 34;
+  --lime-hover: 85 240 85;
+  --leaf: 13 122 42;       /* #0d7a2a success and accent text on light */
+  --honey: 240 195 90;
+  --blush: 169 205 175;    /* #a9cdaf moss: soft decoration */
+  --cream: 251 252 247;    /* #fbfcf7 */
+  --line: 223 228 220;     /* #dfe4dc */
+  --clay: 47 107 60;       /* #2f6b3c */
+  --bark: 18 64 29;        /* #12401d */
+  --plum: 29 90 158;
+  --ash: 109 129 115;      /* #6d8173 */
+  --brand: 34 232 34;
+  --steel: 47 107 60;
+  --wine: 179 38 30;
+  --leaf-wash: 211 248 207;/* #d3f8cf mint */
+  --blush-wash: 253 231 229;/* #fde7e5 soft danger */
+  --forest: 8 36 15;
+  --hotpink: 13 122 42;
+  --danger: 179 38 30;     /* #b3261e */
+  --rust: 179 38 30;
+  --warn: 138 90 5;        /* #8a5a05 */
+  --gold: 138 90 5;
+  --azure: 18 64 29;       /* #12401d info text, as the gateway shows info: forest on mint */
+  --taupe: 195 204 192;    /* #c3ccc0 */
+  --tan: 207 227 211;
+  --sky-wash: 228 247 224; /* soft mint info background */
+  --night: 13 53 23;       /* #0d3517 */
   --white: 255 255 255;
-  --font-mono: "SF Mono", "Fira Code", "Cascadia Code", monospace;
-  --font-system: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Roboto', 'Oxygen', 'Ubuntu', 'Cantarell', 'Fira Sans', 'Droid Sans', 'Helvetica Neue', sans-serif;
-  --font-landing: "Avenir Next", "Helvetica Neue", "Segoe UI", sans-serif;
-  --shadow-soft: 0 1px 2px rgb(var(--ink) / 0.06), 0 8px 24px rgb(var(--ink) / 0.06);
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --font-system: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-landing: var(--font-system);
+  --font-display: "Iowan Old Style", "Palatino Linotype", Palatino, Charter, "Book Antiqua", Georgia, serif;
+  --shadow-soft: 0 1px 2px rgb(var(--ink) / 0.04), 0 12px 32px -12px rgb(var(--ink) / 0.1);
+}
+
+/* the gateway's display serif: landing headings and dashboard page titles */
+.landing :is(h1, h2, h3),
+.public-page :is(h1, h2, h3),
+.auth-page :is(h1, h2),
+.dashboard-app h1 {
+  font-family: var(--font-display);
+  letter-spacing: -0.025em;
 }
 
 /* Landing entrance: CSS only, painted from the first frame, no script race */
@@ -54,6 +73,33 @@
   .rise { animation: none; }
 }
 
+/* ── Landing motion, after the MCP gateway ──────────────────────────────────────────────────────
+   Hero lines rise out of a mask, the ticker runs, the core ring breathes, packets travel the wires.
+   Scroll reveals only hide content once LandingMotion has added .js-motion, so it shows without JS. */
+@keyframes line-rise { from { transform: translateY(105%); } to { transform: none; } }
+.hero-line { display: block; overflow: hidden; padding-bottom: 0.08em; }
+.hero-line > span { display: block; animation: line-rise 1.1s cubic-bezier(0.16, 1, 0.3, 1) both; animation-delay: var(--d, 0s); }
+
+@keyframes ticker-run { to { transform: translateX(-50%); } }
+.ticker-track { display: inline-flex; align-items: center; gap: 36px; animation: ticker-run 40s linear infinite; will-change: transform; }
+.ticker:hover .ticker-track { animation-play-state: paused; }
+
+@keyframes ring-breathe { 50% { opacity: 0.1; transform: scale(1.08); } }
+.hero-ring { transform-box: fill-box; transform-origin: 50% 50%; animation: ring-breathe 3.2s ease-in-out infinite; }
+
+@keyframes packet-run { 0% { offset-distance: 0%; opacity: 1; } 85% { opacity: 1; } 100% { offset-distance: 100%; opacity: 0; } }
+.packet { offset-rotate: 0deg; animation: packet-run 1.3s cubic-bezier(0.45, 0, 0.55, 1) infinite; animation-delay: var(--d, 0s); }
+
+.js-motion .rv { opacity: 0; transform: translateY(28px); transition: opacity 0.9s cubic-bezier(0.16, 1, 0.3, 1), transform 0.9s cubic-bezier(0.16, 1, 0.3, 1); transition-delay: var(--d, 0s); }
+.js-motion .rv.in { opacity: 1; transform: none; }
+.statement-word { transition: opacity 0.2s linear; }
+.timeline-fill { transform: scaleY(var(--fill, 1)); transform-origin: top; }
+
+@media (prefers-reduced-motion: reduce) {
+  .hero-line > span, .ticker-track, .hero-ring, .packet { animation: none; }
+  .packet { opacity: 0; }
+}
+
 .landing {
   font-family: var(--font-landing);
 }
@@ -62,6 +108,11 @@
   opacity: 0.85;
 }
 
+/* a ring colour per band: forest on the light surfaces, lime on the forest ones */
+:is(.bg-ink, .bg-night, .bg-bark) :focus-visible,
+:is(.bg-ink, .bg-night, .bg-bark):focus-visible {
+  outline-color: rgb(var(--lime));
+}
 :focus-visible {
   outline: 2px solid rgb(var(--ink));
   outline-offset: 2px;
@@ -161,20 +212,6 @@ body {
   font-family: var(--font-landing);
 }
 
-.public-page {
-  background-image:
-    radial-gradient(circle at 18% 12%, rgb(var(--white) / 0.82), transparent 24%),
-    radial-gradient(circle at 82% 18%, rgb(var(--white) / 0.5), transparent 22%),
-    radial-gradient(circle at 50% 40%, rgb(var(--sand-deep) / 0.58), transparent 34%);
-}
-
-.auth-page {
-  background-image:
-    radial-gradient(circle at 18% 12%, rgb(var(--white) / 0.9), transparent 24%),
-    radial-gradient(circle at 82% 18%, rgb(var(--mint) / 0.12), transparent 26%),
-    radial-gradient(circle at 50% 46%, rgb(var(--sand-deep) / 0.5), transparent 36%);
-}
-
 .public-page .text-gray-900,
 .auth-page .text-gray-900 {
   color: rgb(var(--ink));
@@ -204,7 +241,7 @@ body {
 
 .public-page .bg-white,
 .auth-page .bg-white {
-  background-color: rgb(var(--white) / 0.64);
+  background-color: rgb(var(--cream));
 }
 
 .public-page .bg-gray-50,
@@ -319,7 +356,7 @@ body {
 .public-page .shadow-2xl,
 .auth-page .shadow-xl,
 .auth-page .shadow-2xl {
-  box-shadow: 0 24px 60px rgb(var(--ink) / 0.08);
+  box-shadow: 0 1px 0 rgb(var(--ink) / 0.03);
 }
 
 /* ── Blog artistic animations ── */
@@ -433,12 +470,14 @@ body {
   bottom: 0;
   left: 0;
   height: 1.5px;
-  width: 0;
+  width: 100%;
   background: linear-gradient(90deg, rgb(var(--mint)), rgb(var(--leaf)) 60%, transparent);
-  transition: width 0.9s cubic-bezier(0.16, 1, 0.3, 1);
+  transform: scaleX(0);
+  transform-origin: left;
+  transition: transform 0.9s cubic-bezier(0.16, 1, 0.3, 1);
 }
 .content-markdown h2.h2-visible::after {
-  width: 100%;
+  transform: scaleX(1);
 }
 
 .content-markdown {
@@ -718,7 +757,7 @@ body {
   border-radius: 1.75rem;
   border: 1px solid rgb(var(--ink) / 0.08);
   background: rgb(var(--white) / 0.84);
-  box-shadow: 0 24px 60px rgb(var(--ink) / 0.08);
+  box-shadow: 0 1px 0 rgb(var(--ink) / 0.03);
 }
 
 .content-figure figcaption {
@@ -757,30 +796,27 @@ body {
   background-color: rgb(var(--paper));
   color: rgb(var(--ink));
   font-family: var(--font-landing);
-  background-image:
-    radial-gradient(circle at 14% 12%, rgb(var(--white) / 0.88), transparent 22%),
-    radial-gradient(circle at 84% 10%, rgb(var(--white) / 0.52), transparent 24%),
-    radial-gradient(circle at 46% 42%, rgb(var(--sand-deep) / 0.64), transparent 38%);
 }
 
+/* the gateway console's sheet: opaque, a hairline border, soft corners, almost no shadow */
 .dashboard-app .dashboard-surface {
-  background-color: rgb(var(--white) / 0.66);
-  border: 1px solid rgb(var(--ink) / 0.08);
-  border-radius: 0.5rem;
-  box-shadow: 0 24px 60px rgb(var(--ink) / 0.08);
+  background-color: rgb(var(--cream));
+  border: 1px solid rgb(var(--line));
+  border-radius: 14px;
+  box-shadow: 0 1px 0 rgb(var(--ink) / 0.03);
 }
 
 .dashboard-app .dashboard-panel {
-  background-color: rgb(var(--cream) / 0.96);
-  border: 1px solid rgb(var(--ink) / 0.08);
-  border-radius: 0.5rem;
-  box-shadow: 0 18px 40px rgb(var(--ink) / 0.06);
+  background-color: rgb(var(--cream));
+  border: 1px solid rgb(var(--line));
+  border-radius: 14px;
+  box-shadow: 0 1px 0 rgb(var(--ink) / 0.03);
 }
 
 .dashboard-app .dashboard-chip {
-  background-color: rgb(var(--white) / 0.7);
-  border: 1px solid rgb(var(--ink) / 0.08);
-  border-radius: 0.35rem;
+  background-color: rgb(var(--cream));
+  border: 1px solid rgb(var(--line));
+  border-radius: 999px;
   color: rgb(var(--ink-soft));
 }
 
@@ -791,26 +827,17 @@ body {
 
 .dashboard-resource-page {
   background-color: rgb(var(--paper));
-  background-image:
-    radial-gradient(circle at 14% 12%, rgb(var(--white) / 0.88), transparent 22%),
-    radial-gradient(circle at 84% 10%, rgb(var(--white) / 0.52), transparent 24%),
-    radial-gradient(circle at 46% 42%, rgb(var(--sand-deep) / 0.64), transparent 38%);
 }
 
 .dashboard-settings-page {
   background-color: rgb(var(--paper));
-  background-image:
-    radial-gradient(circle at 16% 14%, rgb(var(--white) / 0.88), transparent 24%),
-    radial-gradient(circle at 82% 12%, rgb(var(--white) / 0.48), transparent 22%),
-    radial-gradient(circle at 52% 40%, rgb(var(--sand-deep) / 0.58), transparent 36%);
 }
 
 .dashboard-resource-page h1,
 .dashboard-settings-page h1 {
-  font-size: clamp(1.85rem, 2.6vw, 2.75rem);
   line-height: 1.04;
   font-weight: 600;
-  letter-spacing: -0.045em;
+  letter-spacing: -0.035em;
   color: rgb(var(--ink));
 }
 
@@ -852,7 +879,7 @@ body {
 
 .dashboard-resource-page .bg-white,
 .dashboard-settings-page .bg-white {
-  background-color: rgb(var(--white) / 0.7);
+  background-color: rgb(var(--cream));
 }
 
 .dashboard-resource-page .bg-gray-50,
@@ -912,7 +939,7 @@ body {
 .dashboard-settings-page .shadow-md,
 .dashboard-settings-page .shadow-lg,
 .dashboard-settings-page .shadow-xl {
-  box-shadow: 0 18px 40px rgb(var(--ink) / 0.06);
+  box-shadow: 0 1px 0 rgb(var(--ink) / 0.03);
 }
 
 .dashboard-resource-page input,
@@ -952,7 +979,9 @@ body {
 .dashboard-settings-page input:focus,
 .dashboard-settings-page textarea:focus,
 .dashboard-settings-page select:focus {
-  border-color: rgb(var(--ink) / 0.58);
+  outline: 2px solid rgb(var(--ink));
+  outline-offset: 1px;
+  box-shadow: 0 0 0 4px rgb(var(--lime) / 0.35);
 }
 
 .dashboard-resource-page .focus\:ring-red-500:focus,
@@ -1056,7 +1085,7 @@ body {
 }
 
 .agent-workspace .bg-white {
-  background-color: rgb(var(--white) / 0.68);
+  background-color: rgb(var(--cream));
 }
 
 .agent-workspace .bg-gray-50,
@@ -1110,7 +1139,7 @@ body {
 .agent-workspace .shadow-md,
 .agent-workspace .shadow-lg,
 .agent-workspace .shadow-xl {
-  box-shadow: 0 18px 40px rgb(var(--ink) / 0.06);
+  box-shadow: 0 1px 0 rgb(var(--ink) / 0.03);
 }
 
 .agent-workspace input,
@@ -1140,9 +1169,9 @@ body {
 .agent-workspace input:focus,
 .agent-workspace textarea:focus,
 .agent-workspace select:focus {
-  border-color: rgb(var(--ink) / 0.6);
-  outline: 2px solid rgb(var(--ink) / 0.35);
+  outline: 2px solid rgb(var(--ink));
   outline-offset: 1px;
+  box-shadow: 0 0 0 4px rgb(var(--lime) / 0.35);
 }
 
 .agent-workspace .focus\:ring-primary-500:focus,
@@ -1157,10 +1186,9 @@ body {
 }
 
 .agent-workspace h1 {
-  font-size: clamp(1.8rem, 2.5vw, 2.6rem);
   line-height: 1.05;
   font-weight: 600;
-  letter-spacing: -0.04em;
+  letter-spacing: -0.035em;
 }
 
 .agent-workspace h2 {
@@ -1184,4 +1212,37 @@ body {
 
 h1, h2 {
   text-wrap: balance;
+}
+
+/* tables: quiet headings in the body face, a step smaller, over hairline rows */
+.dashboard-app th {
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: rgb(var(--ink-soft));
+}
+
+/* ── Compact console: denser type and spacing, one title size, calm corners (dashboard only) ── */
+/* every rem in the dashboard (Tailwind spacing and text) scales with this, so the whole console tightens together */
+html:has(.dashboard-app) {
+  font-size: 15px;
+}
+
+.dashboard-app main h1 {
+  font-size: 1.65rem;
+  line-height: 1.15;
+  letter-spacing: -0.03em;
+}
+
+.dashboard-app main h2 {
+  letter-spacing: -0.01em;
+}
+
+/* large, soft corners read as consumer; the console uses one 12px radius for cards and panels */
+.dashboard-app main :is(.rounded-2xl, .rounded-3xl, [class*='rounded-[1.'], [class*='rounded-[2'], [class*='rounded-[3']) {
+  border-radius: 12px;
+}
+
+/* shadows stay a hairline: depth comes from borders, not blur */
+.dashboard-app main :is(.shadow-soft, .shadow-md, .shadow-lg, .shadow-xl, .shadow-2xl) {
+  box-shadow: 0 1px 2px rgb(var(--ink) / 0.05);
 }

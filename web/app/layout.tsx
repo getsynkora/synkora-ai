@@ -1,18 +1,6 @@
 import '../styles/globals.css'
-import localFont from 'next/font/local'
 import { Toaster } from 'react-hot-toast'
 import { SecurityInit } from '../components/common/SecurityInit'
-
-const inter = localFont({
-  src: [
-    { path: '../public/fonts/inter-400.woff2', weight: '400', style: 'normal' },
-    { path: '../public/fonts/inter-500.woff2', weight: '500', style: 'normal' },
-    { path: '../public/fonts/inter-600.woff2', weight: '600', style: 'normal' },
-    { path: '../public/fonts/inter-700.woff2', weight: '700', style: 'normal' },
-  ],
-  display: 'swap',
-  fallback: ['system-ui', 'sans-serif'],
-})
 
 export const metadata = {
   metadataBase: new URL(process.env.NEXT_PUBLIC_APP_URL || 'https://synkora.ai'),
@@ -58,7 +46,7 @@ export default function RootLayout({
 }) {
   return (
     <html lang="en">
-      <body className={inter.className} suppressHydrationWarning>
+      <body className="font-sans" suppressHydrationWarning>
         <script
           type="application/ld+json"
           dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd) }}
@@ -82,65 +70,28 @@ export default function RootLayout({
         <Toaster 
           position="top-right"
           toastOptions={{
-            // Success toasts - green
-            success: {
-              duration: 4000,
-              style: {
-                background: 'rgb(var(--leaf-wash))', // green-50
-                color: 'rgb(var(--forest))', // green-900
-                border: '2px solid #22c55e', // green-500
-                padding: '16px',
-                borderRadius: '12px',
-                fontWeight: '500',
-                boxShadow: '0 10px 15px -3px rgba(34, 197, 94, 0.2), 0 4px 6px -2px rgba(34, 197, 94, 0.1)',
-              },
-              iconTheme: {
-                primary: '#22c55e', // green-500
-                secondary: '#f0fdf4', // green-50
-              },
-            },
-            // Error toasts
-            error: {
-              duration: 5000,
-              style: {
-                background: 'rgb(var(--blush-wash))', // red-100
-                color: 'rgb(var(--danger))', // red-900
-                border: '2px solid #ef4444', // red-500
-                padding: '16px',
-                borderRadius: '12px',
-                fontWeight: '500',
-                boxShadow: '0 10px 15px -3px rgba(239, 68, 68, 0.2), 0 4px 6px -2px rgba(239, 68, 68, 0.1)',
-              },
-              iconTheme: {
-                primary: '#ef4444', // red-500
-                secondary: '#fef2f2', // red-50
-              },
-            },
-            // Loading toasts - new brand color
-            loading: {
-              style: {
-                background: 'rgb(var(--white))',
-                color: 'rgb(var(--night))', // gray-800
-                border: '2px solid #ff444f',
-                padding: '16px',
-                borderRadius: '12px',
-                fontWeight: '500',
-                boxShadow: '0 10px 15px -3px rgba(255, 68, 79, 0.2), 0 4px 6px -2px rgba(255, 68, 79, 0.1)',
-              },
-              iconTheme: {
-                primary: '#ff444f',
-                secondary: '#ffffff',
-              },
-            },
-            // Default/custom toasts
+            // The gateway's toast: a pale sheet, a thin border in the toast's colour, a soft shadow
             style: {
-              background: 'rgb(var(--white))',
-              color: 'rgb(var(--night))', // gray-800
-              border: '2px solid #ff444f',
-              padding: '16px',
+              background: 'rgb(var(--cream))',
+              color: 'rgb(var(--ink))',
+              border: '1px solid rgb(var(--line))',
+              padding: '16px 18px',
               borderRadius: '12px',
               fontWeight: '500',
-              boxShadow: '0 10px 15px -3px rgba(255, 68, 79, 0.2), 0 4px 6px -2px rgba(255, 68, 79, 0.1)',
+              boxShadow: '0 18px 48px -12px rgb(var(--ink) / 0.3)',
+            },
+            success: {
+              duration: 4000,
+              style: { border: '1px solid rgb(var(--leaf))' },
+              iconTheme: { primary: 'rgb(var(--leaf))', secondary: 'rgb(var(--cream))' },
+            },
+            error: {
+              duration: 5000,
+              style: { border: '1px solid rgb(var(--danger))' },
+              iconTheme: { primary: 'rgb(var(--danger))', secondary: 'rgb(var(--cream))' },
+            },
+            loading: {
+              iconTheme: { primary: 'rgb(var(--ink))', secondary: 'rgb(var(--lime))' },
             },
           }}
         />

@@ -421,7 +421,7 @@ export default function OIDCConfigPage() {
             {saving ? (
               <>
                 <LoadingSpinner size="sm" />
-                Saving...
+                Saving…
               </>
             ) : (
               config ? 'Update Configuration' : 'Save Configuration'
@@ -438,7 +438,7 @@ export default function OIDCConfigPage() {
               {testingLogin ? (
                 <>
                   <LoadingSpinner size="sm" />
-                  Fetching...
+                  Fetching…
                 </>
               ) : (
                 'Test Login URL'

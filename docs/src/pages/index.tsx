@@ -31,9 +31,7 @@ function HeroSection() {
         <div className={styles.heroVisual}>
           <div className={styles.codeBlock}>
             <div className={styles.codeHeader}>
-              <span className={styles.codeDot} style={{background: '#ef4444'}}></span>
-              <span className={styles.codeDot} style={{background: '#fbbf24'}}></span>
-              <span className={styles.codeDot} style={{background: '#22c55e'}}></span>
+              <span className={styles.codeFile}>agent.ts</span>
             </div>
             <pre className={styles.codeContent}>
 {`const agent = await synkora.agents.create({
@@ -55,10 +53,9 @@ for await (const chunk of agent.chat(message)) {
   );
 }
 
-function FeatureCard({icon, title, description}: {icon: string; title: string; description: string}) {
+function FeatureCard({title, description}: {title: string; description: string}) {
   return (
     <div className={styles.featureCard}>
-      <div className={styles.featureIcon}>{icon}</div>
       <h3 className={styles.featureTitle}>{title}</h3>
       <p className={styles.featureDescription}>{description}</p>
     </div>
@@ -68,32 +65,26 @@ function FeatureCard({icon, title, description}: {icon: string; title: string; d
 function FeaturesSection() {
   const features = [
     {
-      icon: '🤖',
       title: 'AI Agents',
       description: 'Create intelligent agents with built-in RAG, custom tools, and support for OpenAI, Anthropic, Google, and more.',
     },
     {
-      icon: '📚',
       title: 'Knowledge Bases',
       description: 'Upload documents, websites, and files. Automatic chunking, embedding, and vector search with Qdrant or Pinecone.',
     },
     {
-      icon: '🔧',
       title: 'Custom Tools',
       description: 'Extend agents with web search, calculators, API integrations, or build your own custom tools.',
     },
     {
-      icon: '💬',
       title: 'Multi-Channel',
       description: 'Deploy to Slack, Teams, WhatsApp, Telegram, or embed as a widget on your website.',
     },
     {
-      icon: '⚡',
       title: 'Real-time Streaming',
       description: 'Server-sent events for instant responses. No waiting for complete generations.',
     },
     {
-      icon: '🔒',
       title: 'Enterprise Ready',
       description: 'Multi-tenancy, SSO, API keys, rate limiting, and usage analytics built-in.',
     },
@@ -103,7 +94,7 @@ function FeaturesSection() {
     <section className={styles.features}>
       <div className={styles.featuresInner}>
         <div className={styles.featuresHeader}>
-          <h2 className={styles.featuresTitle}>Everything you need to build AI agents</h2>
+          <h2 className={styles.featuresTitle}>What you build with Synkora</h2>
           <p className={styles.featuresSubtitle}>
             From prototype to production in minutes, not months.
           </p>

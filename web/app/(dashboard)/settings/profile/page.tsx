@@ -10,7 +10,7 @@ import { apiClient } from '@/lib/api/client';
 // ── Types ────────────────────────────────────────────────────────────────────
 
 interface Session {
-  session_id: string;
+  family_id: string;
   created_at: string;
   ip_address: string | null;
   user_agent: string | null;
@@ -106,7 +106,7 @@ export default function ProfilePage() {
 
   const handleRevokeSession = async (sessionId: string) => {
     // Optimistic removal
-    setSessions(prev => prev.filter(s => s.session_id !== sessionId));
+    setSessions(prev => prev.filter(s => s.family_id !== sessionId));
     setRevokingId(sessionId);
     try {
       await apiClient.request('DELETE', `/api/v1/profile/me/sessions/${sessionId}`);
@@ -468,9 +468,9 @@ export default function ProfilePage() {
                   <ul className="divide-y divide-sand">
                     {sessions.map(session => {
                       const { device } = parseUserAgent(session.user_agent);
-                      const isRevoking = revokingId === session.session_id;
+                      const isRevoking = revokingId === session.family_id;
                       return (
-                        <li key={session.session_id} className="py-3 flex items-start justify-between gap-3">
+                        <li key={session.family_id} className="py-3 flex items-start justify-between gap-3">
                           <div className="flex items-start gap-3 min-w-0">
                             <div className="mt-0.5 flex-shrink-0">
                               <DeviceIcon ua={session.user_agent} />
@@ -497,14 +497,14 @@ export default function ProfilePage() {
 
                           {!session.is_current && (
                             <button
-                              onClick={() => handleRevokeSession(session.session_id)}
+                              onClick={() => handleRevokeSession(session.family_id)}
                               disabled={isRevoking || revokingAll}
                               className="flex-shrink-0 inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-danger border border-blush rounded-lg hover:bg-blush-wash transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
                             >
                               {isRevoking ? (
                                 <>
                                   <div className="motion-safe:animate-spin rounded-full h-3 w-3 border-b border-danger" />
-                                  Revoking...
+                                  Revoking…
                                 </>
                               ) : (
                                 <>
@@ -530,7 +530,7 @@ export default function ProfilePage() {
                         {revokingAll ? (
                           <>
                             <div className="motion-safe:animate-spin rounded-full h-3 w-3 border-b border-danger" />
-                            Revoking all...
+                            Revoking all…
                           </>
                         ) : (
                           <>

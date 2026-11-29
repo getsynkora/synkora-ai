@@ -230,7 +230,7 @@ export function ParticipantCard({
                     <div className="relative group/code my-3 rounded-xl overflow-hidden border border-line/50">
                       {language && (
                         <div className="flex items-center justify-between px-4 py-1.5 bg-ink border-b border-white/5">
-                          <span className="text-[10px] font-mono text-ink-mute">{language}</span>
+                          <span className="text-[10px] font-mono text-paper-dim">{language}</span>
                         </div>
                       )}
                       <CopyButton text={codeString} />

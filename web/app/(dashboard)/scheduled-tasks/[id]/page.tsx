@@ -453,7 +453,7 @@ export default function ScheduledTaskDetailsPage() {
                 {deleting ? (
                   <>
                     <Loader2 className="w-4 h-4 motion-safe:animate-spin" />
-                    Deleting...
+                    Deleting…
                   </>
                 ) : (
                   <>

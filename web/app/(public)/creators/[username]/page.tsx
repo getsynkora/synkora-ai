@@ -85,9 +85,8 @@ export default async function CreatorProfilePage({ params }: { params: Promise<{
         )}
 
         {/* Stats bar */}
-        <div className="flex items-center gap-6 mb-12 text-sm text-ink-mute font-mono">
+        <div className="flex items-center gap-6 mb-12 text-sm text-ink-mute">
           <span>{data.agents?.length || 0} agents</span>
-          <span className="text-ink-mute">/</span>
           <span>{data.total_earnings_credits?.toLocaleString() || 0} credits earned</span>
         </div>
 
@@ -132,7 +131,7 @@ export default async function CreatorProfilePage({ params }: { params: Promise<{
                 >
                   {agent.hero_image_url && (
                     <div className="aspect-video rounded-xl overflow-hidden mb-4 bg-white">
-                      <img src={agent.hero_image_url} alt={agent.agent_name} className="w-full h-full object-cover group-hover:scale-105 transition-transform motion-reduce:transition-none duration-300" loading="lazy" />
+                      <img src={agent.hero_image_url} alt={agent.agent_name} className="w-full h-full object-cover" loading="lazy" />
                     </div>
                   )}
                   <div className="text-lg font-bold mb-1 group-hover:text-ink-soft">

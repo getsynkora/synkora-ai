@@ -91,7 +91,7 @@ function RadarChart({ scores }: { scores: LifeAuditScores }) {
           <stop offset="100%" stopColor="#fff7ed" />
         </radialGradient>
         <linearGradient id="radar-fill" x1="0%" y1="0%" x2="100%" y2="100%">
-          <stop offset="0%" stopColor="#ff444f" stopOpacity="0.25" />
+          <stop offset="0%" stopColor="#17b817" stopOpacity="0.25" />
           <stop offset="100%" stopColor="#e11d48" stopOpacity="0.15" />
         </linearGradient>
         <filter id="glow">
@@ -147,7 +147,7 @@ function RadarChart({ scores }: { scores: LifeAuditScores }) {
       <path
         d={dataPath}
         fill="none"
-        stroke="#ff444f"
+        stroke="#17b817"
         strokeWidth={2.5}
         strokeLinejoin="round"
         filter="url(#glow)"
@@ -157,8 +157,8 @@ function RadarChart({ scores }: { scores: LifeAuditScores }) {
       {/* Data points with score numbers */}
       {dataPoints.map((p, i) => (
         <g key={i}>
-          <circle cx={p.x} cy={p.y} r={5} fill="white" stroke="#ff444f" strokeWidth={2.5} />
-          <circle cx={p.x} cy={p.y} r={2} fill="#ff444f" />
+          <circle cx={p.x} cy={p.y} r={5} fill="white" stroke="#17b817" strokeWidth={2.5} />
+          <circle cx={p.x} cy={p.y} r={2} fill="#17b817" />
         </g>
       ))}
 
@@ -386,7 +386,7 @@ function drawScorecardImage(scores: LifeAuditScores): HTMLCanvasElement {
   ctx.closePath()
   ctx.fillStyle = 'rgba(255, 68, 79, 0.15)'
   ctx.fill()
-  ctx.strokeStyle = '#ff444f'
+  ctx.strokeStyle = '#17b817'
   ctx.lineWidth = 3
   ctx.stroke()
 
@@ -397,7 +397,7 @@ function drawScorecardImage(scores: LifeAuditScores): HTMLCanvasElement {
     ctx.arc(p.x, p.y, 6, 0, Math.PI * 2)
     ctx.fillStyle = '#ffffff'
     ctx.fill()
-    ctx.strokeStyle = '#ff444f'
+    ctx.strokeStyle = '#17b817'
     ctx.lineWidth = 3
     ctx.stroke()
   }

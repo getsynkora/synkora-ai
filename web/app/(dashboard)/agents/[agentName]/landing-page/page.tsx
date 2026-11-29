@@ -279,7 +279,7 @@ export default function LandingPageEditorPage() {
                     <label className="mb-1.5 block text-sm font-semibold text-ink-soft">Accent Color</label>
                     <input
                       type="color"
-                      value={profile.accent_color || '#ff444f'}
+                      value={profile.accent_color || '#08240f'}
                       onChange={e => updateProfile({ accent_color: e.target.value })}
                       className="h-[50px] w-full cursor-pointer rounded-[1.15rem] border border-black/10 bg-cream px-2 py-2"
                     />

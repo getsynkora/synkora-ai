@@ -362,7 +362,7 @@ function UserMessageRow({ event }: { event: LensTimelineEvent }) {
   const content = event.content ?? event.content_preview ?? ''
   return (
     <div className="mb-4 flex gap-3">
-      <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-blush bg-blush-wash/90 shadow-sm">
+      <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-blush bg-leaf-wash/90 shadow-sm">
         <User size={16} className="text-leaf" />
       </div>
       <div className="flex-1 min-w-0">
@@ -533,7 +533,7 @@ function ToolCard({ tool }: { tool: { name: string; description?: string; parame
     <div className="overflow-hidden rounded-lg border border-line bg-white">
       {/* Header */}
       <div className="flex items-start gap-3 px-3.5 py-3">
-        <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-blush bg-blush-wash">
+        <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-blush bg-leaf-wash">
           <Wrench size={12} className="text-leaf" />
         </div>
         <div className="flex-1 min-w-0">
@@ -846,7 +846,7 @@ function ToolPruningStep({ event }: { event: LensTimelineEvent }) {
         )}
 
         {event.turn_index != null && (
-          <span className="ml-auto text-[11px] text-ash font-mono">turn {event.turn_index}</span>
+          <span className="ml-auto text-xs text-ash">Turn {event.turn_index}</span>
         )}
       </div>
 
@@ -1009,7 +1009,7 @@ const NODE_CFG: Record<string, { bg: string; border: string; dot: string; badge:
   llm_call:          { bg: '#f0f9ff', border: '#93c5fd', dot: '#2563eb', glow: 'rgba(37,99,235,0.28)', soft: 'rgba(37,99,235,0.12)', badge: 'LLM',       Icon: Brain },
   tool_call:         { bg: '#f0fdf4', border: '#86efac', dot: '#16a34a', glow: 'rgba(22,163,74,0.28)', soft: 'rgba(22,163,74,0.12)', badge: 'Tool',      Icon: Wrench },
   assistant_message: { bg: '#f8fafc', border: '#cbd5e1', dot: '#64748b', glow: 'rgba(100,116,139,0.24)', soft: 'rgba(148,163,184,0.12)', badge: 'Response',  Icon: Bot },
-  tool_pruning:      { bg: '#fffbeb', border: '#fcd34d', dot: '#d97706', glow: 'rgba(217,119,6,0.28)', soft: 'rgba(217,119,6,0.12)', badge: 'Compacted', Icon: Scissors },
+  tool_pruning:      { bg: '#fffbeb', border: 'rgb(var(--honey))', dot: '#d97706', glow: 'rgba(217,119,6,0.28)', soft: 'rgba(217,119,6,0.12)', badge: 'Compacted', Icon: Scissors },
 }
 const NODE_DEF = { bg: '#f8fafc', border: '#e2e8f0', dot: '#94a3b8', glow: 'rgba(148,163,184,0.24)', soft: 'rgba(148,163,184,0.12)', badge: 'Event', Icon: Brain }
 function ncfg(type: string) { return NODE_CFG[type] ?? NODE_DEF }
@@ -1264,9 +1264,9 @@ function NodeDetailPanel({
           <div className="flex items-start gap-3">
             <div
               className="flex h-11 w-11 items-center justify-center rounded-[1rem] border bg-white shadow-soft"
-              style={{ borderColor: isError ? '#fca5a5' : cfg.border }}
+              style={{ borderColor: isError ? 'rgb(var(--danger) / 0.45)' : cfg.border }}
             >
-              <Icon size={18} style={{ color: isError ? '#dc2626' : cfg.dot }} />
+              <Icon size={18} style={{ color: isError ? 'rgb(var(--danger))' : cfg.dot }} />
             </div>
             <div>
               <div className="inline-flex items-center gap-2 rounded-full border border-line bg-white/75 px-3 py-1 text-[10px] font-semibold text-bark">
@@ -1568,7 +1568,7 @@ function TurnFlowModal({ turn, onClose }: { turn: Turn; onClose: () => void }) {
                         <span className="inline-flex h-5 w-5 items-center justify-center rounded-full bg-sand-deep text-[10px] text-ink">
                           {index + 1}
                         </span>
-                        <span style={{ color: isActive ? '#171717' : cfg.dot }}>{cfg.badge}</span>
+                        <span style={{ color: isActive ? 'rgb(var(--ink))' : cfg.dot }}>{cfg.badge}</span>
                       </button>
                     )
                   })}
@@ -1641,13 +1641,13 @@ function TurnFlowModal({ turn, onClose }: { turn: Turn; onClose: () => void }) {
                             <div
                               className="flex h-12 w-12 items-center justify-center rounded-full border-2 bg-white"
                               style={{
-                                borderColor: isError ? '#ef4444' : isWarn ? '#f59e0b' : cfg.dot,
+                                borderColor: isError ? 'rgb(var(--danger))' : isWarn ? 'rgb(var(--warn))' : cfg.dot,
                                 boxShadow: isSelected
                                   ? `0 0 0 8px ${cfg.soft}, 0 16px 44px -24px ${cfg.glow}`
-                                  : `0 0 0 4px ${cfg.soft}, 0 14px 28px -22px rgba(92,63,40,0.24)`,
+                                  : `0 0 0 4px ${cfg.soft}, 0 14px 28px -22px rgb(var(--ink) / 0.18)`,
                               }}
                             >
-                              <Icon size={16} style={{ color: isError ? '#fca5a5' : isWarn ? '#fcd34d' : cfg.dot }} />
+                              <Icon size={16} style={{ color: isError ? 'rgb(var(--danger) / 0.45)' : isWarn ? 'rgb(var(--honey))' : cfg.dot }} />
                             </div>
 
                             <div
@@ -1655,11 +1655,11 @@ function TurnFlowModal({ turn, onClose }: { turn: Turn; onClose: () => void }) {
                                 labelBelow ? 'top-[3.7rem]' : 'bottom-[3.7rem]'
                               }`}
                               style={{
-                                borderColor: isSelected ? `${cfg.dot}88` : '#e7dccb',
+                                borderColor: isSelected ? `${cfg.dot}88` : 'rgb(var(--line))',
                                 background: isSelected
                                   ? 'linear-gradient(180deg, rgba(255,255,255,0.98), rgba(248,241,233,0.98))'
                                   : 'linear-gradient(180deg, rgba(255,252,248,0.96), rgba(245,237,228,0.96))',
-                                boxShadow: isSelected ? `0 24px 50px -38px ${cfg.glow}` : '0 24px 44px -38px rgba(92,63,40,0.24)',
+                                boxShadow: isSelected ? `0 24px 50px -38px ${cfg.glow}` : '0 24px 44px -38px rgb(var(--ink) / 0.18)',
                               }}
                             >
                               <div className="flex items-center gap-2">
@@ -1801,13 +1801,13 @@ function TurnFlowModal({ turn, onClose }: { turn: Turn; onClose: () => void }) {
                             <div
                               className="flex h-11 w-11 items-center justify-center rounded-full border-2 bg-white"
                               style={{
-                                borderColor: isError ? '#ef4444' : isWarn ? '#f59e0b' : cfg.dot,
+                                borderColor: isError ? 'rgb(var(--danger))' : isWarn ? 'rgb(var(--warn))' : cfg.dot,
                                 boxShadow: isSelected
                                   ? `0 0 0 9px ${cfg.soft}, 0 20px 46px -26px ${cfg.glow}`
-                                  : `0 0 0 4px ${cfg.soft}, 0 14px 28px -22px rgba(92,63,40,0.24)`,
+                                  : `0 0 0 4px ${cfg.soft}, 0 14px 28px -22px rgb(var(--ink) / 0.18)`,
                               }}
                             >
-                              <Icon size={15} style={{ color: isError ? '#fca5a5' : isWarn ? '#fcd34d' : cfg.dot }} />
+                              <Icon size={15} style={{ color: isError ? 'rgb(var(--danger) / 0.45)' : isWarn ? 'rgb(var(--honey))' : cfg.dot }} />
                             </div>
 
                             <div
@@ -1815,11 +1815,11 @@ function TurnFlowModal({ turn, onClose }: { turn: Turn; onClose: () => void }) {
                                 floatUp ? 'bottom-[3.6rem]' : 'top-[3.6rem]'
                               }`}
                               style={{
-                                borderColor: isSelected ? `${cfg.dot}88` : '#e7dccb',
+                                borderColor: isSelected ? `${cfg.dot}88` : 'rgb(var(--line))',
                                 background: isSelected
                                   ? 'linear-gradient(180deg, rgba(255,255,255,0.98), rgba(248,241,233,0.98))'
                                   : 'linear-gradient(180deg, rgba(255,252,248,0.96), rgba(245,237,228,0.96))',
-                                boxShadow: isSelected ? `0 28px 52px -38px ${cfg.glow}` : '0 24px 42px -36px rgba(92,63,40,0.24)',
+                                boxShadow: isSelected ? `0 28px 52px -38px ${cfg.glow}` : '0 24px 42px -36px rgb(var(--ink) / 0.18)',
                               }}
                             >
                               <div className="flex items-center gap-2">

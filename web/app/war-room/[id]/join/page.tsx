@@ -168,7 +168,7 @@ export default function PublicJoinPage() {
         const resp = await fetch(`${API_BASE}/api/v1/war-room/${shareToken}/rounds/${r}`)
         if (!resp.ok) {
           // Round not available yet
-          setWaitingMessage(`Waiting for Round ${r} to begin...`)
+          setWaitingMessage(`Waiting for Round ${r} to begin…`)
           setRoundContext(null)
           return
         }
@@ -196,7 +196,7 @@ export default function PublicJoinPage() {
         }
 
         // Round hasn't started yet
-        setWaitingMessage(`Waiting for Round ${r} to begin...`)
+        setWaitingMessage(`Waiting for Round ${r} to begin…`)
         setRoundContext(null)
         return
       }
@@ -435,7 +435,7 @@ export default function PublicJoinPage() {
                   {joining ? (
                     <>
                       <Loader2 className="h-4 w-4 motion-safe:animate-spin" />
-                      Joining...
+                      Joining…
                     </>
                   ) : (
                     <>
@@ -493,7 +493,7 @@ export default function PublicJoinPage() {
                       <div className="flex items-center gap-2 mb-2">
                         <span
                           className="h-2.5 w-2.5 rounded-full"
-                          style={{ backgroundColor: msg.color || '#6B7280' }}
+                          style={{ backgroundColor: msg.color || 'rgb(var(--ash))' }}
                         />
                         <span className="text-sm font-medium text-ink">{msg.agent_name}</span>
                         <span className="text-xs text-ash">Round {msg.round}</span>
@@ -520,7 +520,7 @@ export default function PublicJoinPage() {
                       <div className="flex items-center gap-2 mb-2">
                         <span
                           className="h-2.5 w-2.5 rounded-full"
-                          style={{ backgroundColor: msg.color || '#6B7280' }}
+                          style={{ backgroundColor: msg.color || 'rgb(var(--ash))' }}
                         />
                         <span className="text-sm font-medium text-ink">{msg.agent_name}</span>
                         <span className="text-xs text-ash">Round {msg.round}</span>
@@ -557,7 +557,7 @@ export default function PublicJoinPage() {
                   {submitting ? (
                     <>
                       <Loader2 className="h-4 w-4 motion-safe:animate-spin" />
-                      Submitting...
+                      Submitting…
                     </>
                   ) : (
                     <>

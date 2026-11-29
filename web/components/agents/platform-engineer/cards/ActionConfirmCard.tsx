@@ -143,7 +143,7 @@ export function ActionConfirmCard({ config, status, onConfirm, onCancel }: Props
         <div className="relative mt-5 rounded-[1.25rem] border border-paper-dim bg-white/86 p-4 shadow-soft">
           <div className="flex items-center gap-2 text-sm font-medium text-ink">
             <Loader2 className="h-4 w-4 motion-safe:animate-spin text-leaf" />
-            Creating agent...
+            Creating agent…
           </div>
           <div className="mt-3 h-2 overflow-hidden rounded-full bg-sand-deep">
             <div className="bg-forest h-full w-2/3 motion-safe:animate-pulse rounded-full" />

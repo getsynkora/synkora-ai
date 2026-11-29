@@ -222,7 +222,7 @@ export default function AgentWidgetsPage() {
                     </div>
                     <div className="flex items-center gap-2">
                       <Key className="w-3.5 h-3.5" />
-                      <span className="font-mono">
+                      <span>
                         Created: {new Date(widget.created_at).toLocaleDateString()}
                       </span>
                     </div>

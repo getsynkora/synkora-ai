@@ -170,12 +170,12 @@ export default function SubscriptionManagementPage() {
               <button
                 onClick={handleResume}
                 disabled={resuming}
-                className="flex items-center rounded-lg bg-leaf px-4 py-2 text-sm font-medium text-white hover:bg-forest disabled:opacity-50"
+                className="flex items-center rounded-lg bg-ink px-4 py-2 text-sm font-medium text-paper hover:bg-bark disabled:opacity-50"
               >
                 {resuming ? (
                   <>
                     <Loader2 className="mr-2 h-4 w-4 motion-safe:animate-spin" />
-                    Resuming...
+                    Resuming…
                   </>
                 ) : (
                   <>
@@ -193,7 +193,7 @@ export default function SubscriptionManagementPage() {
                 {cancelling ? (
                   <>
                     <Loader2 className="mr-2 h-4 w-4 motion-safe:animate-spin" />
-                    Cancelling...
+                    Cancelling…
                   </>
                 ) : (
                   <>

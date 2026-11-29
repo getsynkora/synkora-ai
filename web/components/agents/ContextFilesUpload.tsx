@@ -325,7 +325,7 @@ export default function ContextFilesUpload({ agentName, onUploadComplete }: Cont
         return (
           <span className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-gold bg-sand-deep rounded-full">
             <Loader2 className="w-3 h-3 motion-safe:animate-spin" />
-            Extracting...
+            Extracting…
           </span>
         )
       case 'COMPLETED':
@@ -717,7 +717,7 @@ export default function ContextFilesUpload({ agentName, onUploadComplete }: Cont
             {uploading ? (
               <>
                 <Loader2 className="w-5 h-5 motion-safe:animate-spin" />
-                Uploading...
+                Uploading…
               </>
             ) : (
               <>

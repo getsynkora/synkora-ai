@@ -140,7 +140,7 @@ export default function PlanLimitsCard({ limits, showUpgradePrompt = true }: Pla
                 Need more resources?
               </h4>
               <p className="mt-1 text-xs text-ink-soft">
-                Upgrade your plan to unlock higher limits and premium features.
+                Upgrade your plan for higher limits and premium features.
               </p>
               <Link
                 href="/billing/subscription"

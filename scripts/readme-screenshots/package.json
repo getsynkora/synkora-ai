@@ -1,0 +1,12 @@
+{
+  "name": "synkora-readme-screenshots",
+  "private": true,
+  "type": "module",
+  "description": "Retakes the README screenshots in web/public/images from a running Synkora",
+  "scripts": {
+    "capture": "node capture.mjs"
+  },
+  "dependencies": {
+    "puppeteer-core": "23.11.1"
+  }
+}

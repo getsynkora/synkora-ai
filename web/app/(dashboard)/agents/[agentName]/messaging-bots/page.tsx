@@ -250,13 +250,11 @@ export default function MessagingBotsPage() {
                               </span>
                             )}
                           </div>
-                          <div className="mt-1.5 flex flex-col sm:flex-row sm:flex-wrap sm:space-x-3 text-xs text-ink-mute gap-0.5">
+                          <div className="mt-1.5 flex flex-col sm:flex-row sm:flex-wrap text-xs text-ink-mute gap-0.5 sm:gap-x-4">
                             <span>Phone: {bot.phone_number_id}</span>
-                            <span className="hidden sm:inline">•</span>
                             <span>Created: {formatDate(bot.created_at)}</span>
                             {bot.last_message_at && (
                               <>
-                                <span className="hidden sm:inline">•</span>
                                 <span>Last message: {formatDate(bot.last_message_at)}</span>
                               </>
                             )}
@@ -336,13 +334,11 @@ export default function MessagingBotsPage() {
                               </span>
                             )}
                           </div>
-                          <div className="mt-1.5 flex flex-col sm:flex-row sm:flex-wrap sm:space-x-3 text-xs text-ink-mute gap-0.5">
+                          <div className="mt-1.5 flex flex-col sm:flex-row sm:flex-wrap text-xs text-ink-mute gap-0.5 sm:gap-x-4">
                             <span>App ID: {bot.app_id.substring(0, 20)}...</span>
-                            <span className="hidden sm:inline">•</span>
                             <span>Created: {formatDate(bot.created_at)}</span>
                             {bot.last_message_at && (
                               <>
-                                <span className="hidden sm:inline">•</span>
                                 <span>Last message: {formatDate(bot.last_message_at)}</span>
                               </>
                             )}

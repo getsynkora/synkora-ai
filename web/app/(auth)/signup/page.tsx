@@ -108,22 +108,22 @@ export default function SignUpPage() {
       icon: Bot,
       title: t('agentsTitle'),
       description: t('agentsDescription'),
-      className: 'border-ink/10 bg-white',
-      iconClassName: 'bg-sand-deep text-ink',
+      className: 'border-white/10 bg-night',
+      iconClassName: 'bg-lime/[0.14] text-lime',
     },
     {
       icon: Database,
       title: t('knowledgeTitle'),
       description: t('knowledgeDescription'),
-      className: 'border-ink/10 bg-white',
-      iconClassName: 'bg-sand-deep text-ink',
+      className: 'border-white/10 bg-night',
+      iconClassName: 'bg-lime/[0.14] text-lime',
     },
     {
       icon: Workflow,
       title: t('workflowsTitle'),
       description: t('workflowsDescription'),
-      className: 'border-ink/10 bg-white',
-      iconClassName: 'bg-sand-deep text-ink',
+      className: 'border-white/10 bg-night',
+      iconClassName: 'bg-lime/[0.14] text-lime',
     },
   ]
 
@@ -337,14 +337,14 @@ export default function SignUpPage() {
           </div>
         </div>
 
-        <div className="relative hidden overflow-hidden rounded-[2.25rem] border border-black/10 bg-sand p-10 text-ink lg:flex lg:flex-col lg:justify-between">
+        <div className="relative hidden overflow-hidden rounded-[2.25rem] bg-ink p-14 text-paper lg:flex lg:flex-col lg:justify-between">
 
           <div className="relative z-10">
-            <h2 className="max-w-xl text-5xl font-semibold leading-tight text-ink">
+            <h2 className="max-w-xl text-5xl font-semibold leading-tight text-paper">
               {t('setupLine1')}
-              <span className="block text-leaf">{t('setupLine2')}</span>
+              <span className="block text-lime">{t('setupLine2')}</span>
             </h2>
-            <p className="mt-6 max-w-md text-xl leading-relaxed text-ink-soft">
+            <p className="mt-6 max-w-md text-xl leading-relaxed text-paper-dim">
               {t('setupBody')}
             </p>
           </div>
@@ -358,31 +358,31 @@ export default function SignUpPage() {
                   <div className={`flex h-11 w-11 items-center justify-center rounded-2xl ${item.iconClassName}`}>
                     <Icon className="h-5 w-5" />
                   </div>
-                  <div className="mt-4 text-sm font-semibold text-ink">{item.title}</div>
-                  <div className="mt-1 text-xs leading-relaxed text-ink-soft">{item.description}</div>
+                  <div className="mt-4 text-sm font-semibold text-paper">{item.title}</div>
+                  <div className="mt-1 text-xs leading-relaxed text-paper-dim">{item.description}</div>
                 </div>
               )
             })}
-            <div className="rounded-[1.5rem] border border-ink/10 bg-white p-4">
-              <div className="text-xs font-semibold text-ink-mute">
+            <div className="rounded-[1.5rem] border border-white/10 bg-night p-4">
+              <div className="text-xs font-semibold text-ash">
                 {t('launchProfile')}
               </div>
               <div className="mt-4 space-y-3">
-                <div className="flex items-center justify-between gap-3 text-sm text-ink">
+                <div className="flex items-center justify-between gap-3 text-sm text-paper">
                   <span>{t('modelKeys')}</span>
-                  <span className="rounded-full bg-white px-2.5 py-1 text-[11px] font-semibold text-leaf">
+                  <span className="rounded-full bg-night px-2.5 py-1 text-[11px] font-semibold text-lime">
                     {t('optional')}
                   </span>
                 </div>
-                <div className="flex items-center justify-between gap-3 text-sm text-ink">
+                <div className="flex items-center justify-between gap-3 text-sm text-paper">
                   <span>{t('openSource')}</span>
-                  <span className="rounded-full bg-white px-2.5 py-1 text-[11px] font-semibold text-leaf">
+                  <span className="rounded-full bg-night px-2.5 py-1 text-[11px] font-semibold text-lime">
                     {t('flexible')}
                   </span>
                 </div>
-                <div className="flex items-center justify-between gap-3 text-sm text-ink">
+                <div className="flex items-center justify-between gap-3 text-sm text-paper">
                   <span>{t('selfHost')}</span>
-                  <span className="rounded-full bg-white px-2.5 py-1 text-[11px] font-semibold text-leaf">
+                  <span className="rounded-full bg-night px-2.5 py-1 text-[11px] font-semibold text-lime">
                     {t('secure')}
                   </span>
                 </div>
@@ -391,17 +391,17 @@ export default function SignUpPage() {
           </div>
 
 
-          <div className="relative z-10 flex flex-wrap gap-6 text-sm text-ink-mute">
+          <div className="relative z-10 flex flex-wrap gap-6 text-sm text-ash">
             <div className="flex items-center gap-2">
-              <CheckCircle2 className="h-4 w-4 text-leaf" />
+              <CheckCircle2 className="h-4 w-4 text-lime" />
               <span>{t('bringKeys')}</span>
             </div>
             <div className="flex items-center gap-2">
-              <CheckCircle2 className="h-4 w-4 text-leaf" />
+              <CheckCircle2 className="h-4 w-4 text-lime" />
               <span>{t('openSource')}</span>
             </div>
             <div className="flex items-center gap-2">
-              <CheckCircle2 className="h-4 w-4 text-leaf" />
+              <CheckCircle2 className="h-4 w-4 text-lime" />
               <span>{t('selfHostReady')}</span>
             </div>
           </div>

@@ -1,8 +1,8 @@
 'use client'
 
 import { useState, useEffect } from 'react'
-import { Zap } from 'lucide-react'
 import toast from 'react-hot-toast'
+import { SynkoraMark } from '@/components/brand/SynkoraMark'
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5001'
 
@@ -127,11 +127,11 @@ export default function CountdownPage() {
         <div className="flex flex-col items-center gap-3 mb-12">
           <div className="flex items-center gap-3">
             <div className="w-12 h-12 bg-ink rounded-xl flex items-center justify-center">
-              <Zap className="w-7 h-7 text-white" />
+              <SynkoraMark className="h-8 w-8 text-lime" />
             </div>
             <span className="text-3xl font-bold text-white">Synkora</span>
           </div>
-          <span className="text-ink-mute text-sm tracking-wide">No-Code AI Agent Platform</span>
+          <span className="text-paper-dim text-sm tracking-wide">No-Code AI Agent Platform</span>
         </div>
 
         {/* Headline with rotating role */}
@@ -142,7 +142,7 @@ export default function CountdownPage() {
           <div className="h-[50px] md:h-[75px] flex items-center justify-center overflow-hidden">
             <span
               key={currentRole}
-              className="text-4xl md:text-6xl font-black text-transparent bg-clip-text bg-ink whitespace-nowrap"
+              className="text-4xl md:text-6xl font-black text-lime whitespace-nowrap"
             >
               {roles[currentRole]}
             </span>

@@ -170,7 +170,7 @@ function HandoffCard({
             <button
               onClick={resolve}
               disabled={resolving}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-[0.35rem] bg-leaf text-white hover:bg-forest disabled:opacity-50 transition-colors"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-[0.35rem] bg-ink text-paper hover:bg-bark disabled:opacity-50 transition-colors"
             >
               <CheckCircle className="w-3.5 h-3.5" />
               {resolving ? 'Resolving…' : 'Resolve'}

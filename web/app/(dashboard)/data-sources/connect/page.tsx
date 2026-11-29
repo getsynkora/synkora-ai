@@ -1214,7 +1214,7 @@ function ConnectDataSourceContent() {
                 {loading ? (
                   <span className="flex items-center gap-2">
                     <LoadingSpinner size="sm" />
-                    Connecting...
+                    Connecting…
                   </span>
                 ) : (
                   'Connect Data Source'

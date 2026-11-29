@@ -741,7 +741,7 @@ export default function KnowledgeBaseDetailsPage() {
                     {searching ? (
                       <>
                         <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full motion-safe:animate-spin" />
-                        Searching...
+                        Searching…
                       </>
                     ) : (
                       <>
@@ -935,7 +935,7 @@ export default function KnowledgeBaseDetailsPage() {
                 {deleting ? (
                   <>
                     <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full motion-safe:animate-spin" />
-                    Deleting...
+                    Deleting…
                   </>
                 ) : (
                   <>
@@ -1026,7 +1026,7 @@ export default function KnowledgeBaseDetailsPage() {
                 {addingContent ? (
                   <>
                     <Loader2 className="w-4 h-4 motion-safe:animate-spin" />
-                    Adding...
+                    Adding…
                   </>
                 ) : (
                   'Add Content'
@@ -1246,7 +1246,7 @@ export default function KnowledgeBaseDetailsPage() {
                 {addingContent ? (
                   <>
                     <Loader2 className="w-4 h-4 motion-safe:animate-spin" />
-                    Crawling...
+                    Crawling…
                   </>
                 ) : (
                   'Crawl Website'

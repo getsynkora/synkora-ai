@@ -164,7 +164,7 @@ export default function SkillEditor({ fileId, filename, onClose, onSave }: Skill
               {saving ? (
                 <>
                   <Loader2 className="w-4 h-4 motion-safe:animate-spin" />
-                  Saving...
+                  Saving…
                 </>
               ) : (
                 <>

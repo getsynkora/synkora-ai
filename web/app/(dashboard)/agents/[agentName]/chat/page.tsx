@@ -17,6 +17,7 @@ import { postFeedback } from '@/lib/api/eval'
 import { useAgentLLMConfigs } from '@/hooks/useAgentLLMConfigs'
 import { useChatTransport } from '@/components/chat/hooks/useChatTransport'
 import { createStreamTextBatcher } from '@/lib/streamTextBatcher'
+import { SynkoraMark } from '@/components/brand/SynkoraMark'
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5001'
 
@@ -945,7 +946,7 @@ export default function AdvancedChatPage() {
 
   // Render widget based on type
   const renderWidget = (widget: any) => {
-    const primaryColor = chatConfig?.chat_primary_color || '#ff444f'
+    const primaryColor = chatConfig?.chat_primary_color || '#08240f'
     
     switch (widget.type) {
       case 'profile':
@@ -1198,18 +1199,18 @@ export default function AdvancedChatPage() {
         }
 
         .custom-scrollbar-container ::-webkit-scrollbar-thumb {
-          background: ${chatConfig?.chat_primary_color || '#ff444f'};
+          background: ${chatConfig?.chat_primary_color || '#08240f'};
           border-radius: 3px;
         }
 
         .custom-scrollbar-container ::-webkit-scrollbar-thumb:hover {
-          background: ${chatConfig?.chat_primary_color ? `${chatConfig.chat_primary_color}dd` : '#ff444f'};
+          background: ${chatConfig?.chat_primary_color ? `${chatConfig.chat_primary_color}dd` : '#08240f'};
         }
 
         /* Firefox scrollbar */
         .custom-scrollbar-container * {
           scrollbar-width: thin;
-          scrollbar-color: ${chatConfig?.chat_primary_color || '#ff444f'} transparent;
+          scrollbar-color: ${chatConfig?.chat_primary_color || '#08240f'} transparent;
         }
       `}</style>
 
@@ -1246,9 +1247,7 @@ export default function AdvancedChatPage() {
                 {/* Synkora Logo */}
                 <div className="flex justify-center mb-4">
                   <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-ink">
-                    <svg aria-hidden="true" className="w-4 h-4 text-white" viewBox="0 0 24 24" fill="currentColor">
-                      <path d="M13 10V3L4 14h7v7l9-11h-7z" />
-                    </svg>
+                    <SynkoraMark className="h-5 w-5 text-lime" />
                   </div>
                 </div>
 
@@ -1380,7 +1379,7 @@ export default function AdvancedChatPage() {
 
               {/* Compact Chat Header */}
               <div className="flex-shrink-0 border-b border-sand-deep px-3 py-2.5 sm:px-4" style={{
-                background: `linear-gradient(135deg, ${chatConfig?.chat_primary_color || '#ff444f'}15, ${chatConfig?.chat_primary_color || '#ff444f'}05)`
+                background: `linear-gradient(135deg, ${chatConfig?.chat_primary_color || '#08240f'}15, ${chatConfig?.chat_primary_color || '#08240f'}05)`
               }}>
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2.5">
@@ -1396,7 +1395,7 @@ export default function AdvancedChatPage() {
                     </button>
                     <div 
                       className="flex h-9 w-9 items-center justify-center rounded-full text-sm font-bold text-white shadow-md"
-                      style={{ background: `linear-gradient(135deg, ${chatConfig?.chat_primary_color || '#ff444f'}, ${chatConfig?.chat_primary_color || '#ff444f'}dd)` }}
+                      style={{ background: `linear-gradient(135deg, ${chatConfig?.chat_primary_color || '#08240f'}, ${chatConfig?.chat_primary_color || '#08240f'}dd)` }}
                     >
                       {agent?.avatar ? (
                         <img src={agent.avatar} alt={agent.agent_name} className="w-full h-full rounded-full object-cover" />
@@ -1414,7 +1413,7 @@ export default function AdvancedChatPage() {
                       value={selectedSource}
                       onChange={(e) => handleSourceChange(e.target.value as PlatformSource)}
                       className="hidden max-w-[120px] rounded-lg border border-black/10 bg-white/85 px-2 py-1 text-[11px] font-medium focus:outline-none focus:ring-2 sm:block"
-                      style={{ '--tw-ring-color': '#8a445c' } as React.CSSProperties}
+                      style={{ '--tw-ring-color': 'rgb(var(--lime))' } as React.CSSProperties}
                     >
                       {PLATFORM_TABS.map((tab) => (
                         <option key={tab.value} value={tab.value}>
@@ -1428,7 +1427,7 @@ export default function AdvancedChatPage() {
                         onChange={(e) => setSelectedModelId(e.target.value)}
                         className="hidden max-w-[132px] rounded-lg border border-black/10 bg-white/85 px-2 py-1 text-[11px] focus:outline-none focus:ring-2 sm:block"
                         style={{
-                          '--tw-ring-color': chatConfig?.chat_primary_color || '#ff444f'
+                          '--tw-ring-color': chatConfig?.chat_primary_color || '#08240f'
                         } as React.CSSProperties}
                       >
                         {llmConfigs.map((config) => (

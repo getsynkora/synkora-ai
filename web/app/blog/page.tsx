@@ -50,7 +50,7 @@ export default async function BlogPage({
                   key={post.slug}
                   href={`/blog/${post.slug}`}
                   className="group flex items-start gap-5 px-8 py-7 transition-colors hover:bg-sand-deep"
-                  style={{ borderTop: i === 0 ? 'none' : '1px solid #d8d2c8' }}
+                  style={{ borderTop: i === 0 ? 'none' : '1px solid rgb(var(--line))' }}
                 >
                   <div className="mt-0.5 shrink-0 text-night transition-colors group-hover:text-leaf">
                     <svg width="28" height="28" viewBox="0 0 32 32" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">

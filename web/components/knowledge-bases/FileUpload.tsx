@@ -293,7 +293,7 @@ export default function FileUpload({ onUploadComplete, onUpload }: FileUploadPro
             {uploading ? (
               <>
                 <Loader2 className="w-5 h-5 motion-safe:animate-spin" />
-                Uploading...
+                Uploading…
               </>
             ) : (
               <>

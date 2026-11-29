@@ -106,49 +106,49 @@ function SignInContent() {
       icon: Bot,
       title: t('agentsTitle'),
       description: t('agentsDescription'),
-      className: 'border-ink/10 bg-white',
-      iconClassName: 'bg-sand-deep text-ink',
+      className: 'border-white/10 bg-night',
+      iconClassName: 'bg-lime/[0.14] text-lime',
     },
     {
       icon: Workflow,
       title: t('workflowsTitle'),
       description: t('workflowsDescription'),
-      className: 'border-ink/10 bg-white',
-      iconClassName: 'bg-sand-deep text-ink',
+      className: 'border-white/10 bg-night',
+      iconClassName: 'bg-lime/[0.14] text-lime',
     },
     {
       icon: Layers3,
       title: t('knowledgeTitle'),
       description: t('knowledgeDescription'),
-      className: 'border-ink/10 bg-white',
-      iconClassName: 'bg-sand-deep text-ink',
+      className: 'border-white/10 bg-night',
+      iconClassName: 'bg-lime/[0.14] text-lime',
     },
   ]
 
   return (
     <AuthPageFrame>
       <div className="grid gap-6 lg:min-h-[calc(100vh-10rem)] lg:grid-cols-[1.08fr_0.92fr]">
-        <div className="relative hidden overflow-hidden rounded-[2.25rem] border border-black/10 bg-sand p-10 text-ink lg:flex lg:flex-col lg:justify-between">
+        <div className="relative hidden overflow-hidden rounded-[2.25rem] bg-ink p-14 text-paper lg:flex lg:flex-col lg:justify-between">
 
           <div className="relative z-10">
 
-            <h2 className="max-w-xl text-4xl font-semibold leading-tight text-ink">
+            <h2 className="max-w-xl text-4xl font-semibold leading-tight text-paper">
               {t('heroLine1')}
-              <span className="block text-leaf">{t('heroLine2')}</span>
+              <span className="block text-lime">{t('heroLine2')}</span>
             </h2>
-            <p className="mt-5 max-w-xl text-lg leading-relaxed text-ink-soft">
+            <p className="mt-5 max-w-xl text-lg leading-relaxed text-paper-dim">
               {t('heroBody')}
             </p>
           </div>
 
           <div className="relative z-10 my-10 space-y-4">
-            <div className="rounded-[1.85rem] border border-ink/10 bg-white p-6">
+            <div className="rounded-[1.85rem] border border-white/10 bg-night p-6">
               <div className="flex items-start justify-between gap-4">
                 <div>
-                  <div className="text-sm font-semibold text-ink-mute">
+                  <div className="text-sm font-semibold text-ash">
                     {t('sessionReadyTitle')}
                   </div>
-                  <p className="mt-3 max-w-lg text-base leading-relaxed text-ink-soft">
+                  <p className="mt-3 max-w-lg text-base leading-relaxed text-paper-dim">
                     {t('sessionReadyBody')}
                   </p>
                 </div>
@@ -167,8 +167,8 @@ function SignInContent() {
                     <div className={`flex h-11 w-11 items-center justify-center rounded-2xl ${signal.iconClassName}`}>
                       <Icon className="h-5 w-5" />
                     </div>
-                    <div className="mt-4 text-base font-semibold text-ink">{signal.title}</div>
-                    <div className="mt-2 text-sm leading-relaxed text-ink-soft">{signal.description}</div>
+                    <div className="mt-4 text-base font-semibold text-paper">{signal.title}</div>
+                    <div className="mt-2 text-sm leading-relaxed text-paper-dim">{signal.description}</div>
                   </div>
                 )
               })}
@@ -176,13 +176,13 @@ function SignInContent() {
           </div>
 
           <div className="relative z-10 flex flex-wrap gap-3 pt-2">
-            <div className="rounded-full border border-ink/10 bg-white px-4 py-2 text-sm font-medium text-ink">
+            <div className="rounded-full border border-white/10 bg-night px-4 py-2 text-sm font-medium text-paper">
               {t('bringKeys')}
             </div>
-            <div className="rounded-full border border-ink/10 bg-white px-4 py-2 text-sm font-medium text-ink">
+            <div className="rounded-full border border-white/10 bg-night px-4 py-2 text-sm font-medium text-paper">
               {t('openSource')}
             </div>
-            <div className="rounded-full border border-ink/10 bg-white px-4 py-2 text-sm font-medium text-ink">
+            <div className="rounded-full border border-white/10 bg-night px-4 py-2 text-sm font-medium text-paper">
               {t('selfHost')}
             </div>
           </div>

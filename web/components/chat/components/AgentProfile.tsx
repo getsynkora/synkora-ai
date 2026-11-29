@@ -180,7 +180,7 @@ export function AgentProfile({
               />
               
               {/* Menu */}
-              <div className="absolute right-0 top-full mt-2 bg-white rounded-lg shadow-xl border border-line py-2 min-w-[200px] z-[9999]">
+              <div className="absolute right-0 top-full mt-2 bg-white rounded-lg border border-line py-2 min-w-[200px] z-[9999]">
                 <button
                   onClick={copyShareLink}
                   className="w-full px-4 py-2 text-left text-sm text-ink-soft hover:bg-sand flex items-center gap-3"

@@ -452,7 +452,7 @@ export default function AgentViewPage() {
             {webCallEnabled && (
               <button
                 onClick={() => setShowCallModal(true)}
-                className="inline-flex items-center gap-2 rounded-[0.35rem] bg-leaf px-5 py-3 text-[13px] font-medium text-white transition-transform motion-reduce:transition-none hover:-translate-y-0.5 md:text-[14px]"
+                className="inline-flex items-center gap-2 rounded-[0.35rem] bg-ink px-5 py-3 text-[13px] font-medium text-paper transition-transform motion-reduce:transition-none hover:-translate-y-0.5 md:text-[14px]"
               >
                 <Phone className="h-4 w-4" />
                 Call Agent
@@ -689,7 +689,7 @@ export default function AgentViewPage() {
         <div className="mb-6 grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4">
           <div className="dashboard-panel p-5 transition-[color,background-color,border-color,box-shadow,opacity,transform] duration-300 hover:-translate-y-1">
             <div className="mb-3 flex items-center justify-between">
-              <div className="flex h-9 w-9 items-center justify-center rounded-full bg-blush-wash">
+              <div className="flex h-9 w-9 items-center justify-center rounded-full bg-leaf-wash">
                 <Activity className="h-4 w-4 text-ink" />
               </div>
               <TrendingUp className="h-4 w-4 text-ash" />
@@ -812,7 +812,7 @@ export default function AgentViewPage() {
           <div className="dashboard-panel p-5">
             <div className="mb-4 flex items-center justify-between">
               <div className="flex items-center gap-2">
-                <div className="flex h-9 w-9 items-center justify-center rounded-full bg-blush-wash">
+                <div className="flex h-9 w-9 items-center justify-center rounded-full bg-leaf-wash">
                   <Sparkles className="h-4 w-4 text-ink" />
                 </div>
                 <h2 className="text-[1rem] font-semibold text-ink md:text-[1.1rem]">Default AI Model</h2>
@@ -906,7 +906,7 @@ export default function AgentViewPage() {
         {agent.tools_config && agent.tools_config.tools && agent.tools_config.tools.length > 0 && (
           <div className="dashboard-panel mb-4 p-5">
             <div className="mb-3 flex items-center gap-2">
-                <div className="flex h-8 w-8 items-center justify-center rounded-full bg-blush-wash">
+                <div className="flex h-8 w-8 items-center justify-center rounded-full bg-leaf-wash">
                   <Settings className="h-4 w-4 text-ink" />
               </div>
               <h2 className="text-[1rem] font-semibold text-ink md:text-[1.1rem]">Configured Tools</h2>
@@ -1036,7 +1036,7 @@ export default function AgentViewPage() {
                     toast.error('Failed to start call. Check Vapi configuration.')
                   }
                 }}
-                className="px-6 py-3 bg-leaf text-white rounded-full font-medium hover:bg-forest text-sm"
+                className="px-6 py-3 bg-ink text-paper rounded-full font-medium hover:bg-bark text-sm"
               >
                 Start Call
               </button>

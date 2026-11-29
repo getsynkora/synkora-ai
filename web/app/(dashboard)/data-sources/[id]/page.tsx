@@ -410,7 +410,7 @@ export default function DataSourceDetailsPage() {
 
             <div className="flex items-center gap-2 flex-wrap">
               {isWebhookSource && !isActive && hasSigningSecret && (
-                <button onClick={handleActivate} disabled={activating} className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-leaf rounded-lg hover:bg-forest transition-colors disabled:opacity-50">
+                <button onClick={handleActivate} disabled={activating} className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-paper bg-ink rounded-lg hover:bg-bark transition-colors disabled:opacity-50">
                   {activating ? <RefreshCw className="w-4 h-4 motion-safe:animate-spin" /> : <Zap className="w-4 h-4" />}
                   Activate
                 </button>
@@ -649,7 +649,7 @@ export default function DataSourceDetailsPage() {
                         <button onClick={handleDeactivate} disabled={activating} className="text-sm text-warn hover:text-gold font-medium">Deactivate</button>
                       </div>
                     ) : (
-                      <button onClick={handleActivate} disabled={activating || !hasSigningSecret} className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold text-white bg-leaf rounded-lg hover:bg-forest disabled:opacity-50 disabled:cursor-not-allowed transition-colors">
+                      <button onClick={handleActivate} disabled={activating || !hasSigningSecret} className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold text-paper bg-ink rounded-lg hover:bg-bark disabled:opacity-50 disabled:cursor-not-allowed transition-colors">
                         {activating ? <RefreshCw className="w-4 h-4 motion-safe:animate-spin" /> : <Zap className="w-4 h-4" />}
                         {!hasSigningSecret ? 'Save signing secret first' : 'Activate Webhook'}
                       </button>

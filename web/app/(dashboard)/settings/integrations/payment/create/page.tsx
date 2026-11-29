@@ -569,7 +569,7 @@ export default function CreatePaymentIntegrationPage() {
               {testing ? (
                 <>
                   <LoadingSpinner size="sm" />
-                  Testing...
+                  Testing…
                 </>
               ) : (
                 'Test Connection'
@@ -593,7 +593,7 @@ export default function CreatePaymentIntegrationPage() {
                 {loading ? (
                   <>
                     <LoadingSpinner size="sm" />
-                    Creating...
+                    Creating…
                   </>
                 ) : (
                   <>

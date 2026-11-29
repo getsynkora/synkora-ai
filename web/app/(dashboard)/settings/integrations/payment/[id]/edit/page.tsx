@@ -435,7 +435,7 @@ export default function EditPaymentIntegrationPage() {
               {testing ? (
                 <>
                   <LoadingSpinner />
-                  Testing...
+                  Testing…
                 </>
               ) : (
                 <>
@@ -474,7 +474,7 @@ export default function EditPaymentIntegrationPage() {
               {saving ? (
                 <>
                   <LoadingSpinner />
-                  Saving...
+                  Saving…
                 </>
               ) : (
                 <>

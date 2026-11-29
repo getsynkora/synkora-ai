@@ -551,7 +551,7 @@ export default function EditIntegrationPage() {
               {testing ? (
                 <>
                   <LoadingSpinner />
-                  Testing...
+                  Testing…
                 </>
               ) : (
                 <>
@@ -584,12 +584,12 @@ export default function EditIntegrationPage() {
             <button
               type="submit"
               disabled={saving}
-              className="flex items-center gap-2 px-6 py-2 bg-leaf text-white rounded-lg hover:bg-forest transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+              className="flex items-center gap-2 px-6 py-2 bg-ink text-paper rounded-lg hover:bg-bark transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
             >
               {saving ? (
                 <>
                   <LoadingSpinner />
-                  Saving...
+                  Saving…
                 </>
               ) : (
                 <>

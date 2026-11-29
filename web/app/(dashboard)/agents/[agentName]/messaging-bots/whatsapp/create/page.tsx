@@ -421,7 +421,7 @@ export default function CreateWhatsAppBotPage() {
                     {submitting ? (
                       <>
                         <div className="h-4 w-4 motion-safe:animate-spin rounded-full border-b-2 border-white"></div>
-                        Creating...
+                        Creating…
                       </>
                     ) : (
                       "Create WhatsApp Bot"
@@ -487,7 +487,7 @@ export default function CreateWhatsAppBotPage() {
                   {startingQR ? (
                     <>
                       <div className="h-4 w-4 motion-safe:animate-spin rounded-full border-b-2 border-white"></div>
-                      Starting...
+                      Starting…
                     </>
                   ) : (
                     <>

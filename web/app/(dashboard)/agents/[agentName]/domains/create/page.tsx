@@ -120,7 +120,7 @@ export default function CreateDomainPage() {
               
               <div className="space-y-5">
                 <div className="flex gap-3">
-                  <div className="flex-shrink-0 w-8 h-8 bg-blush-wash text-leaf rounded-full flex items-center justify-center font-semibold text-sm shadow-sm">
+                  <div className="flex-shrink-0 w-8 h-8 bg-leaf-wash text-leaf rounded-full flex items-center justify-center font-semibold text-sm shadow-sm">
                     1
                   </div>
                   <div className="flex-1">
@@ -155,7 +155,7 @@ export default function CreateDomainPage() {
                 </div>
 
                 <div className="flex gap-3">
-                  <div className="flex-shrink-0 w-8 h-8 bg-blush-wash text-leaf rounded-full flex items-center justify-center font-semibold text-sm shadow-sm">
+                  <div className="flex-shrink-0 w-8 h-8 bg-leaf-wash text-leaf rounded-full flex items-center justify-center font-semibold text-sm shadow-sm">
                     2
                   </div>
                   <div className="flex-1">
@@ -167,7 +167,7 @@ export default function CreateDomainPage() {
                 </div>
 
                 <div className="flex gap-3">
-                  <div className="flex-shrink-0 w-8 h-8 bg-blush-wash text-leaf rounded-full flex items-center justify-center font-semibold text-sm shadow-sm">
+                  <div className="flex-shrink-0 w-8 h-8 bg-leaf-wash text-leaf rounded-full flex items-center justify-center font-semibold text-sm shadow-sm">
                     3
                   </div>
                   <div className="flex-1">
@@ -179,7 +179,7 @@ export default function CreateDomainPage() {
                 </div>
 
                 <div className="flex gap-3">
-                  <div className="flex-shrink-0 w-8 h-8 bg-blush-wash text-leaf rounded-full flex items-center justify-center font-semibold text-sm shadow-sm">
+                  <div className="flex-shrink-0 w-8 h-8 bg-leaf-wash text-leaf rounded-full flex items-center justify-center font-semibold text-sm shadow-sm">
                     4
                   </div>
                   <div className="flex-1">

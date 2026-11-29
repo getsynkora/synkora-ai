@@ -412,7 +412,7 @@ export default function EditAppStoreSourcePage() {
               {saving ? (
                 <>
                   <div className="w-5 h-5 border-2 border-white border-t-transparent rounded-full motion-safe:animate-spin" />
-                  Saving...
+                  Saving…
                 </>
               ) : (
                 <>

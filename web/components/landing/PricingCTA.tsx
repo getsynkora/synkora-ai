@@ -147,7 +147,7 @@ export function PricingCTA({ agentSlug, agentName, pricingId, tiers, trialMessag
       {error && <p className="text-leaf text-sm text-center">{error}</p>}
       {trialMessages > 0 && (
         <p className="text-ash text-xs text-center">
-          First {trialMessages} messages free, no credit card required
+          The first {trialMessages} messages are free
         </p>
       )}
     </div>

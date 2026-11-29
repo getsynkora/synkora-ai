@@ -27,7 +27,7 @@ export function TeamMembersList({
 
   const getRoleBadgeColor = (role: UserRole) => {
     const colorMap: Record<UserRole, string> = {
-      owner: 'bg-blush-wash text-wine',
+      owner: 'bg-ink text-lime',
       admin: 'bg-sky-wash text-azure',
       editor: 'bg-leaf-wash text-forest',
       member: 'bg-sand text-ink',

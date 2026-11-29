@@ -34,12 +34,13 @@ const slugify = (text: string): string =>
     .replace(/^-+|-+$/g, '')
 
 const PreBuiltAgentCard = ({ agent }: { agent: PublicAgent }) => {
-  const getRating = () => {
+  // The share of likes, out of 5; no votes means no rating rather than a made-up one
+  const getRating = (): number | null => {
     const total = agent.likes_count + agent.dislikes_count
-    if (total === 0) return 4.5
-    const ratio = agent.likes_count / total
-    return Math.round((3 + ratio * 2) * 10) / 10
+    if (total === 0) return null
+    return Math.round((agent.likes_count / total) * 50) / 10
   }
+  const rating = getRating()
 
   return (
     <Link href={`/a/${agent.slug || slugify(agent.agent_name)}`}>
@@ -62,10 +63,10 @@ const PreBuiltAgentCard = ({ agent }: { agent: PublicAgent }) => {
         <div className="p-6 flex-1 flex flex-col">
           <div className="flex items-start justify-between gap-3 mb-1">
             <h3 className="line-clamp-1 text-lg font-semibold tracking-[-0.03em] text-ink">{agent.agent_name}</h3>
-            {getRating() > 0 && (
-              <div className="flex shrink-0 items-center gap-1 text-honey">
-                <Star className="h-4 w-4 fill-current" />
-                <span className="text-sm font-semibold">{getRating().toFixed(1)}</span>
+            {rating !== null && (
+              <div className="flex shrink-0 items-center gap-1">
+                <Star className="h-4 w-4 fill-current text-honey" aria-hidden="true" />
+                <span className="text-sm font-semibold text-ink">{rating.toFixed(1)}</span>
               </div>
             )}
           </div>
@@ -85,7 +86,7 @@ const PreBuiltAgentCard = ({ agent }: { agent: PublicAgent }) => {
             </div>
             <div>
               <p className="mb-0.5 text-xs text-ink-mute">Rating</p>
-              <p className="text-xl font-semibold text-ink">{getRating().toFixed(1)}</p>
+              <p className="text-xl font-semibold text-ink">{rating !== null ? rating.toFixed(1) : '–'}</p>
             </div>
           </div>
           <div className="flex items-center gap-3 mt-auto">

@@ -186,12 +186,7 @@ export default function IntegrationsPage() {
                 <div className=" bg-cream p-8 sm:p-12 flex flex-col items-center justify-center">
                   <div className="bg-ink rounded-2xl overflow-hidden shadow-2xl w-full max-w-xs font-mono text-xs">
                     <div className="bg-ink px-4 py-2.5 flex items-center gap-2">
-                      <div className="flex gap-1.5">
-                        <div className="w-2.5 h-2.5 rounded-full bg-hotpink" />
-                        <div className="w-2.5 h-2.5 rounded-full bg-honey" />
-                        <div className="w-2.5 h-2.5 rounded-full bg-mint" />
-                      </div>
-                      <span className="text-ash text-xs ml-2">index.html</span>
+                      <span className="text-paper-dim text-xs">index.html</span>
                     </div>
                     <div className="p-4 leading-relaxed">
                       <pre className="text-mint whitespace-pre-wrap text-[10.5px] leading-relaxed">{widgetSnippet}</pre>
@@ -250,18 +245,7 @@ export default function IntegrationsPage() {
                   </div>
                 </div>
                 <div className=" bg-white p-8 sm:p-12 flex flex-col justify-center">
-                  <div className="bg-white rounded-2xl shadow-xl overflow-hidden border border-sand max-w-xs mx-auto w-full">
-                    <div className="bg-sand px-3 py-2 flex items-center gap-2 border-b border-line">
-                      <div className="flex gap-1.5">
-                        <div className="w-2.5 h-2.5 rounded-full bg-hotpink" />
-                        <div className="w-2.5 h-2.5 rounded-full bg-honey" />
-                        <div className="w-2.5 h-2.5 rounded-full bg-mint" />
-                      </div>
-                      <div className="flex-1 bg-white rounded text-xs text-ash px-2 py-0.5 text-center">your-site.com</div>
-                        <div className="w-5 h-5 bg-ink rounded flex items-center justify-center">
-                          <Zap className="w-3 h-3 text-white" />
-                        </div>
-                    </div>
+                  <div className="bg-white rounded-2xl overflow-hidden border border-sand max-w-xs mx-auto w-full">
                     <div className="p-4">
                       <div className="flex items-center gap-2 mb-3">
                         <div className="w-6 h-6 bg-ink rounded-lg flex items-center justify-center">
@@ -271,7 +255,7 @@ export default function IntegrationsPage() {
                       </div>
                       <div className="bg-cream rounded-lg p-3 mb-3 text-xs text-ink-mute italic">"Summarize the selected text…"</div>
                       <div className="bg-sky-wash border border-sky-wash rounded-lg p-3 text-xs text-ink-soft leading-relaxed">
-                        Here's a concise summary: The article covers three main topics...
+                        Here's a concise summary: The article covers three main topics…
                       </div>
                       <div className="mt-3 flex gap-2">
                         <div className="flex-1 bg-sand rounded-lg h-7 text-xs text-ash flex items-center px-2">Ask follow-up…</div>
@@ -299,12 +283,7 @@ export default function IntegrationsPage() {
                 <div className=" bg-cream p-8 sm:p-12 flex flex-col justify-center order-2 lg:order-1">
                   <div className="bg-ink rounded-2xl overflow-hidden shadow-2xl max-w-xs mx-auto w-full font-mono text-xs">
                     <div className="bg-ink px-4 py-2.5 flex items-center gap-2">
-                      <div className="flex gap-1.5">
-                        <div className="w-2.5 h-2.5 rounded-full bg-hotpink" />
-                        <div className="w-2.5 h-2.5 rounded-full bg-honey" />
-                        <div className="w-2.5 h-2.5 rounded-full bg-mint" />
-                      </div>
-                      <span className="text-ash text-xs ml-2">pubspec.yaml</span>
+                      <span className="text-paper-dim text-xs">pubspec.yaml</span>
                     </div>
                     <div className="p-4 leading-relaxed">
                       <div className="text-ink-mute mb-1"># Add to pubspec.yaml</div>

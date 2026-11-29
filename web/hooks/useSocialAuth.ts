@@ -11,7 +11,6 @@ import {
 import {
   getLoginUrl,
   getLinkedProviders,
-  linkProvider,
   unlinkProvider,
   getProviderStatus,
 } from '@/lib/api/social-auth';
@@ -78,23 +77,11 @@ export function useSocialAuth(): UseSocialAuthReturn {
     }
   }, []);
 
+  // Linking goes through the provider's OAuth sign-in: the API only links a provider whose ownership it verified.
   const linkSocialProvider = useCallback(async (data: LinkProviderRequest) => {
-    try {
-      setLoading(true);
-      setError(null);
-      
-      await linkProvider(data);
-      
-      // Refresh linked providers list
-      await fetchLinkedProviders();
-    } catch (err) {
-      const message = err instanceof Error ? err.message : 'Failed to link provider';
-      setError(message);
-      throw err;
-    } finally {
-      setLoading(false);
-    }
-  }, [fetchLinkedProviders]);
+    const { authorization_url } = await getLoginUrl(data.provider, data.redirect_url);
+    window.location.href = authorization_url;
+  }, []);
 
   const unlinkSocialProvider = useCallback(async (provider: SocialProvider) => {
     try {

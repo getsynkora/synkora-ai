@@ -6,8 +6,9 @@ export async function toggleSubscriptions(agentId: string): Promise<{ agent_id: 
 }
 
 export async function getSubscribers(agentId: string): Promise<any[]> {
+  // The API pages the list: { items, total, page, page_size }
   const { data } = await apiClient.axios.get(`/api/v1/agents/${agentId}/subscribers`)
-  return data
+  return Array.isArray(data) ? data : (data?.items ?? [])
 }
 
 export async function deleteSubscriber(agentId: string, subscriptionId: string): Promise<void> {

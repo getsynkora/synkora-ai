@@ -520,7 +520,7 @@ export default function DatabaseConnectionsPage() {
                 {deleting ? (
                   <>
                     <div className="h-4 w-4 motion-safe:animate-spin rounded-full border-2 border-white border-t-transparent" />
-                    Deleting...
+                    Deleting…
                   </>
                 ) : (
                   <>

@@ -180,12 +180,12 @@ export default function TestRunsPage({ params }: { params: Promise<{ id: string 
                 <button
                   onClick={handleStartTest}
                   disabled={starting}
-                  className="inline-flex items-center gap-2 px-5 py-2.5 bg-leaf text-white rounded-xl transition-[color,background-color,border-color,box-shadow,opacity,transform] shadow-sm hover:shadow-md font-medium disabled:opacity-50"
+                  className="inline-flex items-center gap-2 px-5 py-2.5 bg-ink text-paper rounded-xl transition-[color,background-color,border-color,box-shadow,opacity,transform] shadow-sm hover:shadow-md font-medium disabled:opacity-50"
                 >
                   {starting ? (
                     <>
                       <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full motion-safe:animate-spin" />
-                      Starting...
+                      Starting…
                     </>
                   ) : (
                     <>
@@ -248,7 +248,7 @@ export default function TestRunsPage({ params }: { params: Promise<{ id: string 
               <button
                 onClick={handleStartTest}
                 disabled={starting}
-                className="inline-flex items-center gap-2 px-6 py-3 bg-leaf text-white rounded-xl transition-[color,background-color,border-color,box-shadow,opacity,transform] shadow-sm hover:shadow-md font-medium"
+                className="inline-flex items-center gap-2 px-6 py-3 bg-ink text-paper rounded-xl transition-[color,background-color,border-color,box-shadow,opacity,transform] shadow-sm hover:shadow-md font-medium"
               >
                 <Play className="w-5 h-5" />
                 Start First Test Run

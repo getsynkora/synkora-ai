@@ -318,9 +318,9 @@ export function AgentBuilderSidebar({ onInsertContent, currentContext }: AgentBu
                   <div className="flex justify-start">
                     <div className="bg-sand rounded-lg p-3">
                       <div className="flex gap-1">
-                        <div className="w-2 h-2 rounded-full bg-ash motion-safe:animate-bounce" />
-                        <div className="w-2 h-2 rounded-full bg-ash motion-safe:animate-bounce" style={{ animationDelay: '0.1s' }} />
-                        <div className="w-2 h-2 rounded-full bg-ash motion-safe:animate-bounce" style={{ animationDelay: '0.2s' }} />
+                        <div className="w-2 h-2 rounded-full bg-ash motion-safe:animate-pulse" />
+                        <div className="w-2 h-2 rounded-full bg-ash motion-safe:animate-pulse" style={{ animationDelay: '0.1s' }} />
+                        <div className="w-2 h-2 rounded-full bg-ash motion-safe:animate-pulse" style={{ animationDelay: '0.2s' }} />
                       </div>
                     </div>
                   </div>

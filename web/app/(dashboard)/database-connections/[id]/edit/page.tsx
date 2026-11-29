@@ -788,7 +788,7 @@ export default function EditDatabaseConnectionPage() {
                 {testing ? (
                   <>
                     <Loader2 className="h-4 w-4 motion-safe:animate-spin" />
-                    Testing...
+                    Testing…
                   </>
                 ) : (
                   <>
@@ -813,7 +813,7 @@ export default function EditDatabaseConnectionPage() {
                   {saving ? (
                     <>
                       <Loader2 className="h-4 w-4 motion-safe:animate-spin" />
-                      Saving...
+                      Saving…
                     </>
                   ) : (
                     <>

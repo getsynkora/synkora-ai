@@ -2,6 +2,7 @@
 
 import React from 'react';
 import { ProviderIcon } from './ProviderIcon';
+import { getLoginUrl } from '@/lib/api/social-auth';
 import { SocialProvider } from '@/types/social-auth';
 
 interface SocialAuthProviderCardProps {
@@ -65,9 +66,10 @@ export const SocialAuthProviderCard: React.FC<SocialAuthProviderCardProps> = ({
             </button>
           ) : (
             <button
-              onClick={() => {
-                // Trigger OAuth flow - will be handled by the page
-                window.location.href = `/api/v1/auth/social/${provider}`;
+              onClick={async () => {
+                // Linking is the provider's OAuth sign-in, returning here afterwards
+                const { authorization_url } = await getLoginUrl(provider, window.location.href);
+                window.location.href = authorization_url;
               }}
               className="px-3 py-1.5 text-sm font-medium text-azure hover:text-azure dark:text-steel dark:hover:text-steel hover:bg-sky-wash dark:hover:bg-azure/20 rounded-md transition-colors"
             >

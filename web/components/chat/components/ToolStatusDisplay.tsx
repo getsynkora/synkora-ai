@@ -249,7 +249,7 @@ export function ToolStatusDisplay({
                     className="text-xs font-medium motion-safe:animate-pulse"
                     style={{ color: primaryColor }}
                   >
-                    Running...
+                    Running…
                   </span>
                 )}
 

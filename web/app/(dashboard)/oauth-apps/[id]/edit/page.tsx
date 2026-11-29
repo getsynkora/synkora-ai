@@ -446,7 +446,7 @@ export default function EditOAuthAppPage() {
               {saving ? (
                 <span className="flex items-center justify-center gap-2">
                   <LoadingSpinner size="sm" />
-                  Saving...
+                  Saving…
                 </span>
               ) : (
                 'Save Changes'

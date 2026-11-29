@@ -1,6 +1,7 @@
 'use client'
 
 import { ChatConfigResponse } from '@/lib/api/chat-config'
+import { SynkoraMark } from '@/components/brand/SynkoraMark'
 
 interface ChatFooterProps {
   chatConfig?: ChatConfigResponse | null
@@ -30,20 +31,7 @@ export function ChatFooter({ chatConfig }: ChatFooterProps) {
                 border: `1px solid ${primaryColor}20`,
               }}
             >
-              <svg aria-hidden="true" 
-                className="w-4 h-4" 
-                fill="none" 
-                stroke="currentColor" 
-                viewBox="0 0 24 24"
-                style={{ color: primaryColor }}
-              >
-                <path 
-                  strokeLinecap="round" 
-                  strokeLinejoin="round" 
-                  strokeWidth={2} 
-                  d="M13 10V3L4 14h7v7l9-11h-7z" 
-                />
-              </svg>
+              <span style={{ color: primaryColor }}><SynkoraMark className="h-4 w-4" /></span>
             </div>
             <span className="text-sm font-medium text-ink-soft">
               {footerText}
