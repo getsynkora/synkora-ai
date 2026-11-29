@@ -1780,6 +1780,15 @@ async def widget_chat(request: WidgetChatRequest, http_request: Request, db: Asy
                     db.add(_user_msg)
                     _hc.increment_message_count()
                     await db.commit()
+                    # Tell the workspace's webhooks, so an inbox outside Synkora updates without polling
+                    from src.services.outbound_webhooks import EVENT_HANDOFF_MESSAGE, emit_event
+
+                    await emit_event(
+                        db,
+                        widget.tenant_id,
+                        EVENT_HANDOFF_MESSAGE,
+                        {"conversation_id": resolved_conversation_id, "agent_id": str(_hc.agent_id)},
+                    )
                     # Broadcast so operator inbox sees the new message in real time
                     try:
                         from src.core.websocket import connection_manager as _cm

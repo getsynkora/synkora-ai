@@ -150,3 +150,75 @@ class TestHandoffHelpersRunConcurrentlyWithoutSharingASession:
         assert results == [None, None]
         assert len(seen_sessions) == 2
         assert all(s is not shared_session for s in seen_sessions)
+
+
+class _HandoffSession:
+    """A session holding one conversation and its agent's tenant."""
+
+    def __init__(self, conversation, tenant_id):
+        from unittest.mock import MagicMock
+
+        self.conversation = conversation
+        self.tenant_id = tenant_id
+        self.committed = False
+        self._result = MagicMock()
+        self._result.scalar_one_or_none.return_value = conversation
+        self._result.scalars.return_value.all.return_value = []
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc_info):
+        return False
+
+    async def execute(self, *args, **kwargs):
+        return self._result
+
+    async def commit(self):
+        self.committed = True
+
+    async def scalar(self, *args, **kwargs):
+        return self.tenant_id
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+class TestHandoffTellsTheWorkspacesWebhooks:
+    async def _run(self, status):
+        import uuid
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+
+        from src.services.agents.tool_registrations import handoff_tools_registry as module
+
+        conversation = SimpleNamespace(id=uuid.uuid4(), agent_id=uuid.uuid4(), handoff_status=status)
+        tenant_id = uuid.uuid4()
+        session = _HandoffSession(conversation, tenant_id)
+        runtime_context = _FakeRuntimeContext(
+            db_session=_PoisonedSession(), shared_state={"conversation_id": str(conversation.id)}
+        )
+        helpers = [name for name in dir(module) if name.startswith("_try_create_")]
+        patches = [patch.object(module, name, AsyncMock(return_value=None)) for name in helpers]
+        for p in patches:
+            p.start()
+        try:
+            with (
+                patch("src.core.database.get_async_session_factory", return_value=lambda: session),
+                patch("src.services.outbound_webhooks.emit_event", new=AsyncMock(return_value=1)) as emit,
+            ):
+                await module.handoff_to_human("rider wants a refund", {"_runtime_context": runtime_context})
+        finally:
+            for p in patches:
+                p.stop()
+        return emit, conversation, tenant_id
+
+    async def test_a_new_handoff_sends_handoff_created_to_the_agents_tenant(self):
+        emit, conversation, tenant_id = await self._run("none")
+        emit.assert_awaited_once()
+        _db, sent_tenant, event_type, data = emit.await_args.args
+        assert (sent_tenant, event_type) == (tenant_id, "handoff.created")
+        assert data == {"conversation_id": str(conversation.id), "agent_id": str(conversation.agent_id)}
+
+    async def test_an_already_active_handoff_sends_nothing(self):
+        emit, _conversation, _tenant = await self._run("active")
+        emit.assert_not_awaited()

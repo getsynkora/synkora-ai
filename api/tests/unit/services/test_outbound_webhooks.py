@@ -442,3 +442,10 @@ class TestThresholds:
 
     async def test_a_pool_with_no_allowance_never_alerts(self):
         assert await self._announced(self._service(), 1, 0) == []
+
+
+@pytest.mark.unit
+def test_handoff_events_can_be_subscribed_to():
+    from src.services.outbound_webhooks import SUBSCRIBABLE_EVENTS
+
+    assert {"handoff.created", "handoff.message"} <= SUBSCRIBABLE_EVENTS

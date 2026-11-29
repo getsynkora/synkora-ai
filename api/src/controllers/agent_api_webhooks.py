@@ -5,7 +5,8 @@ Authentication: ``Authorization: Bearer <agent api key>`` with the ``webhooks:ma
 Endpoints are registered on the key's own tenant. If that tenant manages customer tenants, it also
 receives their events, with ``tenant_id`` and ``tenant_external_ref`` in each payload.
 
-Events: ``usage.threshold`` (a message pool reached 80% or 100%), ``subscription.updated``.
+Events: ``usage.threshold`` (a message pool reached 80% or 100%), ``subscription.updated``, ``handoff.created``
+(a conversation was handed to a human) and ``handoff.message`` (the person in it wrote again).
 Each delivery is signed: ``X-Synkora-Signature: t=<seconds>,v1=<hex HMAC-SHA256 of "<t>.<body>">``,
 using the secret returned when the endpoint was created.
 """
