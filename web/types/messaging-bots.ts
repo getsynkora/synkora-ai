@@ -18,6 +18,12 @@ export interface WhatsAppBot {
   last_message_at?: string;
   created_at: string;
   updated_at: string;
+  /** Webhook calls must carry Meta's signature (an app secret is saved). */
+  signature_check?: boolean;
+  /** Sender sign-in: widget whose identity secret verifies senders, and the endpoint giving their identity. */
+  identity_widget_id?: string | null;
+  identity_token_url?: string | null;
+  has_identity_token_headers?: boolean;
 }
 
 // QR Device-Link Session Types
@@ -51,6 +57,11 @@ export interface UpdateWhatsAppBotRequest {
   verify_token?: string;
   webhook_url?: string;
   is_active?: boolean;
+  /** For these, an empty value clears the setting. */
+  app_secret?: string;
+  identity_widget_id?: string;
+  identity_token_url?: string;
+  identity_token_headers?: Record<string, string>;
 }
 
 // Teams Bot Types

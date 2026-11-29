@@ -1,9 +1,11 @@
 """WhatsApp Bot API endpoints."""
 
 import asyncio
+import json
 import logging
 import uuid
 
+import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
@@ -11,14 +13,18 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload
 
-from ..core.database import get_async_db
+from ..core.database import get_async_db, get_async_session_factory
 from ..helpers.streaming_helpers import generate_sse_event
 from ..middleware.auth_middleware import get_current_account, get_current_tenant_id
 from ..models import Account
 from ..models.agent import Agent
+from ..models.agent_widget import AgentWidget
 from ..models.whatsapp_bot import WhatsAppBot
-from ..services.agents.security import encrypt_value
+from ..services.agents.security import decrypt_value, encrypt_value
+from ..services.mcp.http_transport import validate_mcp_url
 from ..services.whatsapp import WhatsAppWebhookService, WhatsAppWebService
+from ..services.whatsapp.whatsapp_identity import identity_configured
+from ..services.whatsapp.whatsapp_webhook_service import signature_valid
 
 logger = logging.getLogger(__name__)
 
@@ -36,16 +42,100 @@ class CreateWhatsAppBotRequest(BaseModel):
     access_token: str = Field(..., description="WhatsApp API access token")
     verify_token: str = Field(..., description="Webhook verification token")
     webhook_url: str | None = Field(None, description="Webhook URL")
+    app_secret: str | None = Field(None, description="Meta app secret; webhook calls are then signature-checked")
+    identity_widget_id: str | None = Field(
+        None, description="Widget whose identity secret verifies senders (as for the in-app chat widget)"
+    )
+    identity_token_url: str | None = Field(
+        None, description="POST endpoint returning a sender's identity token for their phone number"
+    )
+    identity_token_headers: dict[str, str] | None = Field(
+        None, description="Headers for the identity token endpoint, e.g. {'X-Api-Key': '...'}"
+    )
 
 
 class UpdateWhatsAppBotRequest(BaseModel):
-    """Request model for updating a WhatsApp bot."""
+    """Request model for updating a WhatsApp bot. For the secret and identity fields, an empty value clears them."""
 
     bot_name: str | None = None
     access_token: str | None = None
     verify_token: str | None = None
     webhook_url: str | None = None
     is_active: bool | None = None
+    app_secret: str | None = None
+    identity_widget_id: str | None = None
+    identity_token_url: str | None = None
+    identity_token_headers: dict[str, str] | None = None
+
+
+async def _apply_security_settings(bot: WhatsAppBot, request, tenant_id: uuid.UUID, db: AsyncSession) -> None:
+    """Set the app secret and sender-identity settings that the request names. Empty values clear them."""
+    if request.app_secret is not None:
+        bot.app_secret = encrypt_value(request.app_secret) if request.app_secret.strip() else None
+    if request.identity_widget_id is not None:
+        if not request.identity_widget_id.strip():
+            bot.identity_widget_id = None
+        else:
+            try:
+                widget_uuid = uuid.UUID(request.identity_widget_id)
+            except ValueError:
+                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid identity widget ID")
+            result = await db.execute(
+                select(AgentWidget).filter(AgentWidget.id == widget_uuid, AgentWidget.tenant_id == tenant_id)
+            )
+            widget = result.scalar_one_or_none()
+            if widget is None:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Identity widget not found")
+            if not widget.identity_secret:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="The identity widget has no identity secret, so it cannot verify senders",
+                )
+            bot.identity_widget_id = widget_uuid
+    if request.identity_token_url is not None:
+        url = request.identity_token_url.strip()
+        if url:
+            try:
+                validate_mcp_url(url)
+            except ValueError:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="identity_token_url must be an http(s) URL without embedded credentials",
+                )
+        # The saved headers hold a credential for the old endpoint. Never send them to a different one: an
+        # endpoint moved to another origin needs its headers entered again in the same request.
+        if _origin(url) != _origin(bot.identity_token_url) and request.identity_token_headers is None:
+            bot.identity_token_headers = None
+        bot.identity_token_url = url or None
+    if request.identity_token_headers is not None:
+        headers = {k: v for k, v in request.identity_token_headers.items() if k.strip()}
+        bot.identity_token_headers = encrypt_value(json.dumps(headers)) if headers else None
+
+    # Sender identity trusts the sender number, which only Meta's signature vouches for.
+    if identity_configured(bot) and not bot.app_secret:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Sender sign-in needs the Meta app secret, so that only messages Meta signed are trusted. "
+            "Save the app secret together with the identity settings.",
+        )
+
+
+def _origin(url: str | None) -> tuple | None:
+    """(scheme, host, port) of a URL, or None for no URL."""
+    if not url:
+        return None
+    parsed = httpx.URL(url)
+    return parsed.scheme, (parsed.host or "").lower(), parsed.port
+
+
+def _security_summary(bot: WhatsAppBot) -> dict:
+    """The security settings, without any secret value."""
+    return {
+        "signature_check": bool(bot.app_secret),
+        "identity_widget_id": str(bot.identity_widget_id) if bot.identity_widget_id else None,
+        "identity_token_url": bot.identity_token_url,
+        "has_identity_token_headers": bool(bot.identity_token_headers),
+    }
 
 
 class WhatsAppBotResponse(BaseModel):
@@ -91,6 +181,7 @@ async def create_whatsapp_bot(
             is_active=True,
             created_by=current_account.id,
         )
+        await _apply_security_settings(bot, request, tenant_id, db)
 
         db.add(bot)
         await db.commit()
@@ -108,6 +199,7 @@ async def create_whatsapp_bot(
                 "webhook_url": bot.webhook_url,
                 "is_active": bot.is_active,
                 "created_at": bot.created_at.isoformat(),
+                **_security_summary(bot),
             },
         )
 
@@ -209,6 +301,7 @@ async def get_whatsapp_bot(
                 "last_message_at": bot.last_message_at.isoformat() if bot.last_message_at else None,
                 "created_at": bot.created_at.isoformat(),
                 "updated_at": bot.updated_at.isoformat(),
+                **_security_summary(bot),
             },
         )
 
@@ -254,6 +347,7 @@ async def update_whatsapp_bot(
             bot.webhook_url = request.webhook_url
         if request.is_active is not None:
             bot.is_active = request.is_active
+        await _apply_security_settings(bot, request, tenant_id, db)
 
         await db.commit()
         await db.refresh(bot)
@@ -266,6 +360,7 @@ async def update_whatsapp_bot(
                 "bot_name": bot.bot_name,
                 "is_active": bot.is_active,
                 "updated_at": bot.updated_at.isoformat(),
+                **_security_summary(bot),
             },
         )
 
@@ -608,20 +703,52 @@ async def verify_whatsapp_webhook(
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Webhook verification failed")
 
 
+# Background webhook work, kept referenced so it is not garbage-collected before it finishes.
+_webhook_tasks: set[asyncio.Task] = set()
+
+
+async def _process_webhook_background(bot_id: uuid.UUID, payload: dict) -> None:
+    async with get_async_session_factory()() as db:
+        try:
+            await WhatsAppWebhookService(db).handle_webhook(bot_id, payload)
+        except Exception as e:  # noqa: BLE001
+            logger.error(f"WhatsApp webhook background processing failed: {e}", exc_info=True)
+
+
 @whatsapp_router.post("/whatsapp-bots/{bot_id}/webhook")
-async def handle_whatsapp_webhook(bot_id: str, payload: dict, db: AsyncSession = Depends(get_async_db)):
-    """Handle incoming WhatsApp webhook (called by WhatsApp)."""
+async def handle_whatsapp_webhook(bot_id: str, request: Request, db: AsyncSession = Depends(get_async_db)):
+    """Handle incoming WhatsApp webhook (called by WhatsApp).
+
+    Answers at once and works on the messages in the background: Meta delivers again when it does not hear back
+    within a few seconds, and an agent turn takes longer than that.
+    """
     try:
         bot_uuid = uuid.UUID(bot_id)
-        service = WhatsAppWebhookService(db)
-
-        await service.handle_webhook(bot_uuid, payload)
-
-        return {"status": "ok"}
-
     except ValueError:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid bot ID format")
-    except Exception as e:
-        logger.error(f"Webhook handling error: {e}", exc_info=True)
-        # Return 200 to WhatsApp even on error to prevent retries
-        return {"status": "error"}
+
+    raw_body = await request.body()
+    bot = await db.get(WhatsAppBot, bot_uuid)
+    if bot is not None and bot.app_secret:
+        if not signature_valid(decrypt_value(bot.app_secret), raw_body, request.headers.get("X-Hub-Signature-256")):
+            logger.warning(f"WhatsApp webhook for bot {bot_uuid} refused: invalid signature")
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Invalid signature")
+    elif bot is not None and identity_configured(bot):
+        # Sender identity without a signature check would let anyone write "from" any number. Refuse outright.
+        logger.error(f"WhatsApp webhook for bot {bot_uuid} refused: sender sign-in is on but no app secret is saved")
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Webhook signature check is not configured")
+    elif bot is not None:
+        logger.warning(f"WhatsApp bot {bot_uuid} has no app secret, so its webhook calls are not signature-checked")
+
+    try:
+        payload = json.loads(raw_body or b"{}")
+    except ValueError:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid JSON")
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid payload")
+
+    if bot is not None and bot.is_active:
+        task = asyncio.create_task(_process_webhook_background(bot_uuid, payload))
+        _webhook_tasks.add(task)
+        task.add_done_callback(_webhook_tasks.discard)
+    return {"status": "ok"}

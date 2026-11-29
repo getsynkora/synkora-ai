@@ -1,9 +1,11 @@
 """WhatsApp Business API webhook service."""
 
+import hashlib
 import hmac
 import json
 import logging
 from datetime import UTC, datetime
+from typing import Any
 from uuid import UUID
 
 import httpx
@@ -12,14 +14,25 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...models.agent import Agent
 from ...models.conversation import Conversation, ConversationStatus
-from ...models.message import Message
 from ...models.whatsapp_bot import WhatsAppBot, WhatsAppConversation
 from ...services.agents.security import decrypt_value
+from . import whatsapp_format as fmt
+from .whatsapp_identity import SenderIdentity, resolve_sender
 
 logger = logging.getLogger(__name__)
 
 WHATSAPP_API_VERSION = "v21.0"
 WHATSAPP_API_URL = f"https://graph.facebook.com/{WHATSAPP_API_VERSION}"
+
+SEEN_SECONDS = 24 * 60 * 60  # Meta retries a delivery for up to a day
+OPTIONS_SECONDS = 24 * 60 * 60  # the options a user can answer with a number (the 24-hour reply window)
+SENDER_LOCK_SECONDS = 180  # one reply at a time per sender, so messages are answered in order
+SENDER_LOCK_WAIT_SECONDS = 120
+SORRY_TEXT = "Sorry, something went wrong. Please try again."
+HANDOFF_TEXT = "A human support agent is currently handling your request. They will respond shortly."
+
+# Message types that never need an answer (a reaction to a message, Meta system notices).
+_SILENT_TYPES = {"reaction", "system", "ephemeral", "unsupported", None}
 
 # Module-level singleton — reused across requests so the in-process agent registry stays warm.
 _whatsapp_chat_service = None
@@ -37,6 +50,50 @@ def _get_whatsapp_chat_service():
             agent_loader=AgentLoaderService(AgentManager()), chat_service=ChatService()
         )
     return _whatsapp_chat_service
+
+
+def _redis():
+    try:
+        from src.config.redis import get_redis_async
+
+        return get_redis_async()
+    except Exception as e:  # noqa: BLE001 - the bot still answers without Redis, just without its extras
+        logger.warning("Redis unavailable for WhatsApp: %s", e)
+        return None
+
+
+def signature_valid(app_secret: str, raw_body: bytes, header: str | None) -> bool:
+    """Whether X-Hub-Signature-256 is Meta's HMAC-SHA256 of the raw body with the app secret."""
+    if not app_secret or not header or not header.startswith("sha256="):
+        return False
+    expected = hmac.new(app_secret.encode(), raw_body, hashlib.sha256).hexdigest()
+    return hmac.compare_digest(expected, header[len("sha256=") :])
+
+
+class _SenderLock:
+    """Answer one sender's messages one at a time. Without Redis, or if the wait runs out, carry on unlocked."""
+
+    def __init__(self, redis, name: str):
+        self._lock = (
+            redis.lock(name, timeout=SENDER_LOCK_SECONDS, blocking_timeout=SENDER_LOCK_WAIT_SECONDS) if redis else None
+        )
+        self._held = False
+
+    async def __aenter__(self):
+        if self._lock is not None:
+            try:
+                self._held = bool(await self._lock.acquire())
+            except Exception as e:  # noqa: BLE001
+                logger.debug("WhatsApp sender lock unavailable: %s", e)
+        return self
+
+    async def __aexit__(self, *exc):
+        if self._held:
+            try:
+                await self._lock.release()
+            except Exception as e:  # noqa: BLE001
+                logger.debug("WhatsApp sender lock release failed: %s", e)
+        return False
 
 
 class WhatsAppWebhookService:
@@ -78,7 +135,7 @@ class WhatsAppWebhookService:
 
     async def handle_webhook(self, bot_id: UUID, payload: dict):
         """
-        Handle incoming WhatsApp webhook.
+        Handle incoming WhatsApp webhook: every message in every entry and change.
 
         Args:
             bot_id: WhatsApp bot ID
@@ -90,18 +147,62 @@ class WhatsAppWebhookService:
                 logger.warning(f"WhatsApp bot {bot_id} not found or inactive")
                 return
 
-            # Parse WhatsApp webhook payload
-            entry = payload.get("entry", [{}])[0]
-            changes = entry.get("changes", [{}])[0]
-            value = changes.get("value", {})
-            messages = value.get("messages", [])
-
-            for message in messages:
-                await self._process_message(bot, message, value)
+            for entry in payload.get("entry") or []:
+                for change in entry.get("changes") or []:
+                    value = change.get("value") or {}
+                    for message in value.get("messages") or []:
+                        await self._process_message(bot, message, value)
 
         except Exception as e:
             logger.error(f"Error handling WhatsApp webhook: {str(e)}")
             await self.db_session.rollback()
+
+    async def _first_delivery(self, redis, bot: WhatsAppBot, message_id: str | None) -> bool:
+        """False when this message was already handled (Meta delivers again when it does not hear back in time)."""
+        if not message_id or redis is None:
+            return True
+        try:
+            return bool(await redis.set(f"whatsapp:seen:{bot.id}:{message_id}", "1", nx=True, ex=SEEN_SECONDS))
+        except Exception as e:  # noqa: BLE001
+            logger.debug("WhatsApp dedupe unavailable: %s", e)
+            return True
+
+    @staticmethod
+    def _options_key(bot: WhatsAppBot, phone: str) -> str:
+        return f"whatsapp:options:{bot.id}:{phone}"
+
+    async def _offered_options(self, redis, bot: WhatsAppBot, phone: str) -> list[str]:
+        if redis is None:
+            return []
+        try:
+            raw = await redis.get(self._options_key(bot, phone))
+            options = json.loads(raw) if raw else []
+            return [str(o) for o in options] if isinstance(options, list) else []
+        except Exception as e:  # noqa: BLE001
+            logger.debug("WhatsApp options read failed: %s", e)
+            return []
+
+    async def _remember_options(self, redis, bot: WhatsAppBot, phone: str, options: list[str]) -> None:
+        if redis is None:
+            return
+        try:
+            if options:
+                await redis.set(self._options_key(bot, phone), json.dumps(options), ex=OPTIONS_SECONDS)
+            else:
+                await redis.delete(self._options_key(bot, phone))
+        except Exception as e:  # noqa: BLE001
+            logger.debug("WhatsApp options write failed: %s", e)
+
+    @staticmethod
+    def _chosen_text(text: str, meta: dict[str, Any], options: list[str]) -> str:
+        """The option a tap or a typed number stands for, so the agent gets "New Order" rather than "2"."""
+        if meta.get("reply_id"):
+            return fmt.option_from_reply_id(meta["reply_id"], options) or text
+        if meta.get("message_type") == "text":
+            index = fmt.choice_index(text, options)
+            if index is not None:
+                return options[index]
+        return text
 
     async def _process_message(self, bot: WhatsAppBot, message: dict, value: dict):
         """
@@ -113,70 +214,73 @@ class WhatsAppWebhookService:
             value: Value object containing context
         """
         try:
-            message_type = message.get("type")
             from_number = message.get("from")
             message_id = message.get("id")
-            message.get("timestamp")
-
-            # Extract message text based on type
-            text = ""
-            if message_type == "text":
-                text = message.get("text", {}).get("body", "")
-            elif message_type == "interactive":
-                interactive = message.get("interactive", {})
-                if "button_reply" in interactive:
-                    text = interactive["button_reply"].get("title", "")
-                elif "list_reply" in interactive:
-                    text = interactive["list_reply"].get("title", "")
-
-            if not text:
-                logger.debug(f"No text content in WhatsApp message type {message_type}")
+            if not from_number:
                 return
 
-            # Feedback: intercept 👍/👎 as per-message satisfaction signal
-            _stripped = text.strip()
-            if _stripped in ("👍", "👎", ":thumbsup:", ":thumbsdown:", "+1", "-1"):
-                try:
-                    from sqlalchemy import select
-
-                    from src.models.message import Message
-                    from src.services.eval.feedback_service import record_feedback
-
-                    # Scope to conversations belonging to this bot's user, not globally
-                    _conv_q = select(WhatsAppConversation.conversation_id).where(
-                        WhatsAppConversation.whatsapp_bot_id == bot.id,
-                        WhatsAppConversation.whatsapp_user_id == from_number,
-                    )
-                    _msg_result = await self.db_session.execute(
-                        select(Message)
-                        .filter(
-                            Message.role == "assistant",
-                            Message.conversation_id.in_(_conv_q),
-                        )
-                        .order_by(Message.created_at.desc())
-                        .limit(1)
-                    )
-                    _last_msg = _msg_result.scalar_one_or_none()
-                    if _last_msg:
-                        _rating = 1 if _stripped in ("👍", ":thumbsup:", "+1") else -1
-                        record_feedback(
-                            message_id=str(_last_msg.id),
-                            agent_id=bot.agent_id,
-                            tenant_id=bot.tenant_id,
-                            channel="whatsapp",
-                            rating=_rating,
-                        )
-                except Exception as _fb_err:
-                    logger.debug("WhatsApp feedback intercept failed: %s", _fb_err)
+            redis = _redis()
+            if not await self._first_delivery(redis, bot, message_id):
+                logger.info(f"WhatsApp message {message_id} already handled for bot {bot.id}")
                 return
 
-            # HITL: Check if this message is a reply to a pending approval request
-            from src.config.redis import get_redis_async
+            text, meta = fmt.inbound_text(message)
+            if not text.strip():
+                if meta.get("message_type") not in _SILENT_TYPES:
+                    await self._send_message(bot, from_number, fmt.UNSUPPORTED_TEXT)
+                return
+
+            async with _SenderLock(redis, f"whatsapp:lock:{bot.id}:{from_number}"):
+                await self._answer(bot, from_number, message_id, text, meta, redis)
+
+        except Exception as e:
+            logger.error(f"Error processing WhatsApp message: {str(e)}")
+            await self.db_session.rollback()
+
+    async def _answer(self, bot: WhatsAppBot, from_number: str, message_id: str | None, text: str, meta, redis):
+        text = self._chosen_text(text, meta, await self._offered_options(redis, bot, from_number))
+
+        # Feedback: intercept 👍/👎 as per-message satisfaction signal
+        _stripped = text.strip()
+        if _stripped in ("👍", "👎", ":thumbsup:", ":thumbsdown:", "+1", "-1"):
+            try:
+                from src.models.message import Message
+                from src.services.eval.feedback_service import record_feedback
+
+                # Scope to conversations belonging to this bot's user, not globally
+                _conv_q = select(WhatsAppConversation.conversation_id).where(
+                    WhatsAppConversation.whatsapp_bot_id == bot.id,
+                    WhatsAppConversation.whatsapp_user_id == from_number,
+                )
+                _msg_result = await self.db_session.execute(
+                    select(Message)
+                    .filter(
+                        Message.role == "assistant",
+                        Message.conversation_id.in_(_conv_q),
+                    )
+                    .order_by(Message.created_at.desc())
+                    .limit(1)
+                )
+                _last_msg = _msg_result.scalar_one_or_none()
+                if _last_msg:
+                    _rating = 1 if _stripped in ("👍", ":thumbsup:", "+1") else -1
+                    record_feedback(
+                        message_id=str(_last_msg.id),
+                        agent_id=bot.agent_id,
+                        tenant_id=bot.tenant_id,
+                        channel="whatsapp",
+                        rating=_rating,
+                    )
+            except Exception as _fb_err:
+                logger.debug("WhatsApp feedback intercept failed: %s", _fb_err)
+            return
+
+        # HITL: Check if this message is a reply to a pending approval request
+        if redis is not None:
             from src.services.human_approval_service import HumanApprovalService
 
-            _redis = get_redis_async()
             _hitl_key = f"hitl:whatsapp:{bot.id}:{from_number}"
-            _approval_id_str = await _redis.get(_hitl_key)
+            _approval_id_str = await redis.get(_hitl_key)
             if _approval_id_str:
                 import uuid as _uuid_mod
 
@@ -191,105 +295,96 @@ class WhatsAppWebhookService:
                         agent_id=bot.agent_id,
                     )
                     _reply = "Got it! Proceeding." if _decision == "approve" else "Got it! Action cancelled."
-                    await _redis.delete(_hitl_key)
+                    await redis.delete(_hitl_key)
                     await self._send_message(bot, from_number, _reply)
                     return
                 else:
                     await self._send_message(bot, from_number, "Reply YES to proceed or NO to cancel.")
                     return
 
-            # Get or create conversation
-            conversation = await self._get_or_create_conversation(bot, from_number, message_text=text)
+        # Get or create conversation
+        conversation = await self._get_or_create_conversation(bot, from_number, message_text=text)
 
-            # Block AI while a human operator is handling this conversation
-            if getattr(conversation, "handoff_status", None) == "active":
-                await self._send_message(
-                    bot,
-                    from_number,
-                    "A human support agent is currently handling your request. They will respond shortly.",
-                )
-                return
+        # Block AI while a human operator is handling this conversation
+        if getattr(conversation, "handoff_status", None) == "active":
+            await self._send_message(bot, from_number, HANDOFF_TEXT)
+            return
 
-            # Save user message
-            user_message = Message(
-                conversation_id=conversation.id,
-                role="user",
-                content=text,
-                message_metadata={
-                    "whatsapp_message_id": message_id,
-                    "whatsapp_user": from_number,
-                    "message_type": message_type,
-                },
-            )
-            self.db_session.add(user_message)
-            conversation.increment_message_count()
+        # Mark message as read and show "typing…" while the agent works
+        await self._mark_as_read(bot, message_id)
+
+        agent = await self.db_session.get(Agent, bot.agent_id)
+        if not agent:
+            logger.error(f"Agent {bot.agent_id} not found for WhatsApp bot {bot.id}")
+            return
+
+        # Who the sender is, from the number Meta reported — never from what they typed.
+        identity = await resolve_sender(bot, from_number, self.db_session, redis)
+        await self._link_conversation(conversation, identity)
+
+        agent_response = await self._agent_reply(
+            bot, agent, conversation, from_number, message_id, text, meta, identity
+        )
+
+        # Send WhatsApp message(s); the stream service has already saved both sides of the turn.
+        options = await self.send_reply(bot, from_number, agent_response or SORRY_TEXT)
+        await self._remember_options(redis, bot, from_number, options)
+
+        bot.last_message_at = datetime.now(UTC)
+        await self.db_session.commit()
+
+        logger.info(f"Processed WhatsApp message from {from_number} for bot {bot.id}")
+
+    async def _link_conversation(self, conversation: Conversation, identity: SenderIdentity) -> None:
+        """Record which account the conversation belongs to, as the widget does for its verified users."""
+        if not identity.registered:
+            return
+        if (conversation.external_user_id, conversation.external_org_id) != (
+            identity.user_id,
+            identity.organization_id,
+        ):
+            conversation.external_user_id = identity.user_id
+            conversation.external_org_id = identity.organization_id
             await self.db_session.commit()
 
-            # Mark message as read
-            await self._mark_as_read(bot, message_id)
+    async def _agent_reply(self, bot, agent, conversation, from_number, message_id, text, meta, identity) -> str:
+        shared_state = {"mcp_user_token": identity.mcp_user_token} if identity.mcp_user_token else None
+        # Tell the agent whether the sender has an account, as host-app context (not something they wrote).
+        page_context = {"channel": "whatsapp", "signed_in": identity.registered} if identity.configured else None
+        message_metadata = {
+            "whatsapp_message_id": message_id,
+            "whatsapp_user": from_number,
+            **{k: v for k, v in meta.items() if v is not None},
+        }
 
-            # Get agent response
-            from ...services.conversation_service import ConversationService
-
-            agent = await self.db_session.get(Agent, bot.agent_id)
-            if not agent:
-                logger.error(f"Agent {bot.agent_id} not found for WhatsApp bot {bot.id}")
-                return
-
-            # Load conversation history with caching support
-            conversation_history = await ConversationService.get_conversation_history_cached(
-                db=self.db_session,
-                conversation_id=conversation.id,
-                limit=30,
-            )
-            logger.info(f"Loaded {len(conversation_history)} messages from WhatsApp conversation history")
-
-            chat_stream_service = _get_whatsapp_chat_service()
-
-            # Collect streamed response
-            response_chunks = []
-            async for event_data in chat_stream_service.stream_agent_response(
-                agent_name=agent.slug or agent.agent_name,
-                message=text,
-                conversation_history=conversation_history,
-                conversation_id=str(conversation.id),
-                attachments=None,
-                llm_config_id=None,
-                db=self.db_session,
-                user_id=str(bot.created_by) if bot.created_by else None,
-                tenant_id=bot.tenant_id,
-                trigger_source="whatsapp",
-                trigger_detail=from_number,
-            ):
-                if event_data.startswith("data: "):
-                    try:
-                        event_json = json.loads(event_data[6:])
-                        if event_json.get("type") == "chunk":
-                            response_chunks.append(event_json.get("content", ""))
-                    except Exception:
-                        pass
-
-            agent_response = "".join(response_chunks)
-
-            # Send WhatsApp message
-            await self._send_message(bot, from_number, agent_response)
-
-            # Save assistant message
-            assistant_message = Message(
-                conversation_id=conversation.id,
-                role="assistant",
-                content=agent_response,
-            )
-            self.db_session.add(assistant_message)
-            conversation.increment_message_count()
-            bot.last_message_at = datetime.now(UTC)
-            await self.db_session.commit()
-
-            logger.info(f"Processed WhatsApp message from {from_number} for bot {bot.id}")
-
-        except Exception as e:
-            logger.error(f"Error processing WhatsApp message: {str(e)}")
-            await self.db_session.rollback()
+        chat_stream_service = _get_whatsapp_chat_service()
+        response_chunks = []
+        # db=None: the stream service loads history, saves the user and assistant messages, and holds no
+        # connection while the model runs.
+        async for event_data in chat_stream_service.stream_agent_response(
+            agent_name=agent.slug or agent.agent_name,
+            message=text,
+            conversation_history=None,
+            conversation_id=str(conversation.id),
+            attachments=None,
+            llm_config_id=None,
+            db=None,
+            user_id=str(bot.created_by) if bot.created_by else None,
+            tenant_id=bot.tenant_id,
+            trigger_source="whatsapp",
+            trigger_detail=from_number,
+            shared_state=shared_state,
+            user_message_metadata=message_metadata,
+            page_context=page_context,
+        ):
+            if event_data.startswith("data: "):
+                try:
+                    event_json = json.loads(event_data[6:])
+                    if event_json.get("type") == "chunk":
+                        response_chunks.append(event_json.get("content", ""))
+                except Exception:
+                    pass
+        return "".join(response_chunks).strip()
 
     async def _get_or_create_conversation(
         self, bot: WhatsAppBot, user_phone: str, message_text: str | None = None
@@ -338,9 +433,39 @@ class WhatsAppWebhookService:
 
         return conversation
 
+    async def _post(self, bot: WhatsAppBot, payload: dict, timeout: float = 30.0) -> httpx.Response:
+        access_token = decrypt_value(bot.access_token)
+        url = f"{WHATSAPP_API_URL}/{bot.phone_number_id}/messages"
+        headers = {"Authorization": f"Bearer {access_token}", "Content-Type": "application/json"}
+        async with httpx.AsyncClient() as client:
+            return await client.post(
+                url, headers=headers, json={"messaging_product": "whatsapp", **payload}, timeout=timeout
+            )
+
+    async def send_reply(self, bot: WhatsAppBot, to_number: str, reply: str) -> list[str]:
+        """Send an agent reply the way users expect on WhatsApp: its options as buttons, a list or numbers.
+
+        Returns the options the user can now answer by number (empty when the reply offered none).
+        """
+        messages, options = fmt.plan_reply(reply)
+        for message in messages:
+            if message["type"] == "text":
+                await self._send_message(bot, to_number, message["text"])
+                continue
+            try:
+                response = await self._post(
+                    bot, {"to": to_number, "type": "interactive", "interactive": message["interactive"]}
+                )
+                response.raise_for_status()
+            except Exception as e:  # noqa: BLE001 - never lose a reply: fall back to the numbered text
+                logger.warning(f"WhatsApp interactive message refused, sending numbered text: {e}")
+                await self._send_message(bot, to_number, message["fallback"])
+        logger.info(f"Sent WhatsApp reply to {to_number}")
+        return options
+
     async def _send_message(self, bot: WhatsAppBot, to_number: str, text: str):
         """
-        Send WhatsApp message via Business API.
+        Send a plain WhatsApp text via Business API, split into several messages when it is too long for one.
 
         Args:
             bot: WhatsAppBot instance
@@ -348,23 +473,8 @@ class WhatsAppWebhookService:
             text: Message text
         """
         try:
-            access_token = decrypt_value(bot.access_token)
-
-            url = f"{WHATSAPP_API_URL}/{bot.phone_number_id}/messages"
-            headers = {"Authorization": f"Bearer {access_token}", "Content-Type": "application/json"}
-
-            # Format text for WhatsApp (max 4096 characters)
-            formatted_text = text[:4096] if len(text) > 4096 else text
-
-            payload = {
-                "messaging_product": "whatsapp",
-                "to": to_number,
-                "type": "text",
-                "text": {"body": formatted_text},
-            }
-
-            async with httpx.AsyncClient() as client:
-                response = await client.post(url, headers=headers, json=payload, timeout=30.0)
+            for chunk in fmt.chunk_text(text):
+                response = await self._post(bot, {"to": to_number, "type": "text", "text": {"body": chunk}})
                 response.raise_for_status()
 
             logger.info(f"Sent WhatsApp message to {to_number}")
@@ -373,24 +483,21 @@ class WhatsAppWebhookService:
             logger.error(f"Failed to send WhatsApp message: {str(e)}")
             raise
 
-    async def _mark_as_read(self, bot: WhatsAppBot, message_id: str):
+    async def _mark_as_read(self, bot: WhatsAppBot, message_id: str | None):
         """
-        Mark WhatsApp message as read.
+        Mark WhatsApp message as read and show the typing indicator.
 
         Args:
             bot: WhatsAppBot instance
             message_id: Message ID to mark as read
         """
+        if not message_id:
+            return
         try:
-            access_token = decrypt_value(bot.access_token)
-
-            url = f"{WHATSAPP_API_URL}/{bot.phone_number_id}/messages"
-            headers = {"Authorization": f"Bearer {access_token}", "Content-Type": "application/json"}
-
-            payload = {"messaging_product": "whatsapp", "status": "read", "message_id": message_id}
-
-            async with httpx.AsyncClient() as client:
-                await client.post(url, headers=headers, json=payload, timeout=10.0)
-
+            await self._post(
+                bot,
+                {"status": "read", "message_id": message_id, "typing_indicator": {"type": "text"}},
+                timeout=10.0,
+            )
         except Exception as e:
             logger.debug(f"Failed to mark WhatsApp message as read: {str(e)}")
