@@ -1524,24 +1524,8 @@ async def widget_chat(request: WidgetChatRequest, http_request: Request, db: Asy
         _mcp_user_token: str | None = None
         if verified_claims is not None:
             try:
-                import time
+                from src.services.security.widget_identity import mint_mcp_user_token
 
-                import jwt as _jwt
-
-                from src.services.agents.security import decrypt_value
-
-                _secret = decrypt_value(widget.identity_secret)
-                _now = int(time.time())
-                _payload = {
-                    "user_id": request.user.id,
-                    "organization_id": request.user.org_id,
-                    "iat": _now,
-                    "exp": _now + 300,  # 5-minute lifetime
-                    "widget_id": str(widget.id),
-                    "name": verified_claims.get("name"),
-                    "email": verified_claims.get("email"),
-                    "org_name": verified_claims.get("org_name"),
-                }
                 if request.user.org_id is None:
                     # Send as a standalone Sentry event (not just a breadcrumb) so it's
                     # visible in Sentry's Issues list without needing an accompanying error.
@@ -1550,7 +1534,7 @@ async def widget_chat(request: WidgetChatRequest, http_request: Request, db: Asy
                         f"(source={request.source}, widget_id={widget.id}, user_id={request.user.id})",
                         level="warning",
                     )
-                _mcp_user_token = _jwt.encode(_payload, _secret, algorithm="HS256")
+                _mcp_user_token = mint_mcp_user_token(widget, request.user.id, request.user.org_id, verified_claims)
             except Exception as _jwt_err:
                 logger.warning(f"Could not generate MCP user JWT for widget {widget.id}: {_jwt_err}")
                 raise HTTPException(503, "Widget identity service is unavailable") from None

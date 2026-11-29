@@ -1,0 +1,277 @@
+"""One WhatsApp message through the bot: dedupe, option numbers, the sender's MCP token, and the reply's buttons."""
+
+import json
+import uuid
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+
+from src.services.whatsapp import whatsapp_format as fmt
+from src.services.whatsapp import whatsapp_webhook_service as svc
+from src.services.whatsapp.whatsapp_identity import NOT_CONFIGURED, SenderIdentity
+
+PHONE = "15551234567"
+
+
+class FakeLock:
+    async def acquire(self):
+        return True
+
+    async def release(self):
+        return None
+
+
+class FakeRedis:
+    def __init__(self):
+        self.store = {}
+
+    async def get(self, key):
+        return self.store.get(key)
+
+    async def set(self, key, value, ex=None, nx=False):
+        if nx and key in self.store:
+            return None
+        self.store[key] = value
+        return True
+
+    async def delete(self, key):
+        self.store.pop(key, None)
+
+    def lock(self, name, timeout=None, blocking_timeout=None):
+        return FakeLock()
+
+
+class FakeStream:
+    """The agent: records what it was given and answers with the next scripted reply."""
+
+    def __init__(self, *replies):
+        self.replies, self.calls = list(replies), []
+
+    async def stream_agent_response(self, **kwargs):
+        self.calls.append(kwargs)
+        yield "data: " + json.dumps({"type": "status", "content": "thinking"})
+        yield "data: " + json.dumps({"type": "chunk", "content": self.replies.pop(0)})
+
+
+def _message(text=None, message_id=None, **extra):
+    message = {"from": PHONE, "id": message_id or f"wamid.{uuid.uuid4().hex}", "type": "text"}
+    if text is not None:
+        message["text"] = {"body": text}
+    message.update(extra)
+    return message
+
+
+@pytest.fixture
+def world():
+    """A bot, its agent and conversation, a fake Redis and agent, and a record of what was sent to Meta."""
+    bot = SimpleNamespace(
+        id=uuid.uuid4(),
+        tenant_id=uuid.uuid4(),
+        agent_id=uuid.uuid4(),
+        created_by=None,
+        is_active=True,
+        access_token="token",
+        phone_number_id="123",
+        last_message_at=None,
+    )
+    conversation = SimpleNamespace(id=uuid.uuid4(), handoff_status=None, external_user_id=None, external_org_id=None)
+    db = AsyncMock()
+    db.get = AsyncMock(return_value=SimpleNamespace(slug="support-agent", agent_name="Support"))
+    sent = []
+
+    async def post(_bot, payload, timeout=30.0):
+        sent.append(payload)
+        response = MagicMock()
+        response.raise_for_status = MagicMock()
+        return response
+
+    service = svc.WhatsAppWebhookService(db)
+    service._get_or_create_conversation = AsyncMock(return_value=conversation)
+    service._post = post
+    redis = FakeRedis()
+    identity = SenderIdentity(
+        configured=True, registered=True, user_id="user-1", organization_id="org-1", mcp_user_token="mcp-jwt"
+    )
+    resolve = AsyncMock(return_value=identity)
+    with patch.object(svc, "_redis", return_value=redis), patch.object(svc, "resolve_sender", resolve):
+        yield SimpleNamespace(
+            bot=bot, service=service, sent=sent, redis=redis, conversation=conversation, resolve=resolve, db=db
+        )
+
+
+def _replies(sent):
+    return [p for p in sent if p.get("type") in ("text", "interactive")]
+
+
+async def test_signed_in_rider_turn_passes_the_mcp_token_and_shows_buttons(world):
+    agent = FakeStream("Welcome back!<options>My Account|New Order|Support</options>")
+    with patch.object(svc, "_get_whatsapp_chat_service", return_value=agent):
+        await world.service._process_message(world.bot, _message("hi", "wamid.1"), {})
+
+    call = agent.calls[0]
+    assert call["shared_state"] == {"mcp_user_token": "mcp-jwt"}
+    assert call["page_context"] == {"channel": "whatsapp", "signed_in": True}
+    assert call["db"] is None  # the stream service saves the turn itself: no second copy
+    assert call["conversation_id"] == str(world.conversation.id)
+    assert call["user_message_metadata"]["whatsapp_message_id"] == "wamid.1"
+    assert world.resolve.await_args.args[1] == PHONE  # identity comes from Meta's sender number
+
+    reply = _replies(world.sent)[-1]
+    assert reply["type"] == "interactive" and reply["to"] == PHONE
+    assert [b["reply"]["title"] for b in reply["interactive"]["action"]["buttons"]] == [
+        "My Account",
+        "New Order",
+        "Support",
+    ]
+    assert (world.conversation.external_user_id, world.conversation.external_org_id) == ("user-1", "org-1")
+    read = world.sent[0]
+    assert read["status"] == "read" and read["typing_indicator"] == {"type": "text"}
+
+
+async def test_typed_number_and_tapped_button_reach_the_agent_as_the_option(world):
+    agent = FakeStream("Menu<options>My Account|New Order|Support</options>", "ok", "ok")
+    with patch.object(svc, "_get_whatsapp_chat_service", return_value=agent):
+        await world.service._process_message(world.bot, _message("hi"), {})
+        await world.service._process_message(world.bot, _message("2"), {})
+    assert agent.calls[1]["message"] == "New Order"
+
+    world.redis.store[f"whatsapp:options:{world.bot.id}:{PHONE}"] = json.dumps(["My Account", "New Order"])
+    tapped = _message(type="interactive", interactive={"button_reply": {"id": "opt_0", "title": "My Account"}})
+    with patch.object(svc, "_get_whatsapp_chat_service", return_value=agent):
+        await world.service._process_message(world.bot, tapped, {})
+    assert agent.calls[2]["message"] == "My Account"
+
+
+async def test_reply_without_options_forgets_the_old_ones(world):
+    agent = FakeStream("Menu<options>A|B</options>", "Plain answer", "x")
+    with patch.object(svc, "_get_whatsapp_chat_service", return_value=agent):
+        await world.service._process_message(world.bot, _message("hi"), {})
+        await world.service._process_message(world.bot, _message("1"), {})
+        await world.service._process_message(world.bot, _message("1"), {})
+    assert [c["message"] for c in agent.calls] == ["hi", "A", "1"]
+
+
+async def test_redelivered_message_is_answered_once(world):
+    agent = FakeStream("Hello", "Hello again")
+    with patch.object(svc, "_get_whatsapp_chat_service", return_value=agent):
+        await world.service._process_message(world.bot, _message("hi", "wamid.same"), {})
+        await world.service._process_message(world.bot, _message("hi", "wamid.same"), {})
+    assert len(agent.calls) == 1
+
+
+async def test_guest_gets_no_token_and_the_agent_knows_they_are_not_signed_in(world):
+    world.resolve.return_value = SenderIdentity(configured=True)
+    agent = FakeStream("Welcome!<options>Sign Up|Sign In|Support</options>")
+    with patch.object(svc, "_get_whatsapp_chat_service", return_value=agent):
+        await world.service._process_message(world.bot, _message("hi"), {})
+    assert agent.calls[0]["shared_state"] is None
+    assert agent.calls[0]["page_context"] == {"channel": "whatsapp", "signed_in": False}
+    assert world.conversation.external_user_id is None
+
+
+async def test_bot_without_identity_settings_behaves_as_before(world):
+    world.resolve.return_value = NOT_CONFIGURED
+    agent = FakeStream("Hello")
+    with patch.object(svc, "_get_whatsapp_chat_service", return_value=agent):
+        await world.service._process_message(world.bot, _message("hi"), {})
+    assert agent.calls[0]["shared_state"] is None
+    assert agent.calls[0]["page_context"] is None
+    assert _replies(world.sent)[-1] == {"to": PHONE, "type": "text", "text": {"body": "Hello"}}
+
+
+async def test_unreadable_message_gets_the_unsupported_notice(world):
+    agent = FakeStream()
+    with patch.object(svc, "_get_whatsapp_chat_service", return_value=agent):
+        await world.service._process_message(world.bot, _message(type="audio", audio={"id": "a"}), {})
+        await world.service._process_message(world.bot, _message(type="reaction", reaction={"emoji": "👍"}), {})
+    assert agent.calls == []
+    assert [p["text"]["body"] for p in _replies(world.sent)] == [fmt.UNSUPPORTED_TEXT]
+
+
+async def test_refused_interactive_message_falls_back_to_numbered_text(world):
+    calls = []
+
+    async def post(_bot, payload, timeout=30.0):
+        calls.append(payload)
+        response = MagicMock()
+        if payload.get("type") == "interactive":
+            response.raise_for_status = MagicMock(side_effect=Exception("400 Bad Request"))
+        else:
+            response.raise_for_status = MagicMock()
+        return response
+
+    world.service._post = post
+    options = await world.service.send_reply(world.bot, PHONE, "Pick<options>Yes|No</options>")
+    assert options == ["Yes", "No"]
+    assert calls[-1]["text"]["body"] == "Pick\n\n1. Yes\n2. No\n\n" + fmt.NUMBER_HINT
+
+
+async def test_empty_agent_reply_says_sorry(world):
+    agent = FakeStream("")
+    with patch.object(svc, "_get_whatsapp_chat_service", return_value=agent):
+        await world.service._process_message(world.bot, _message("hi"), {})
+    assert _replies(world.sent)[-1]["text"]["body"] == svc.SORRY_TEXT
+
+
+async def test_conversation_handled_by_a_human_does_not_reach_the_agent(world):
+    world.conversation.handoff_status = "active"
+    agent = FakeStream("should not run")
+    with patch.object(svc, "_get_whatsapp_chat_service", return_value=agent):
+        await world.service._process_message(world.bot, _message("hello?"), {})
+    assert agent.calls == []
+    assert _replies(world.sent)[-1]["text"]["body"] == svc.HANDOFF_TEXT
+
+
+async def test_every_entry_and_change_in_a_webhook_is_handled(world):
+    world.db.get = AsyncMock(return_value=world.bot)
+    world.service._process_message = AsyncMock()
+    payload = {
+        "entry": [
+            {"changes": [{"value": {"messages": [_message("a"), _message("b")]}}]},
+            {"changes": [{"value": {"statuses": [{"status": "read"}]}}, {"value": {"messages": [_message("c")]}}]},
+        ]
+    }
+    await world.service.handle_webhook(world.bot.id, payload)
+    assert [c.args[1]["text"]["body"] for c in world.service._process_message.await_args_list] == ["a", "b", "c"]
+
+
+def test_signature_check():
+    import hashlib
+    import hmac
+
+    body = b'{"entry": []}'
+    good = "sha256=" + hmac.new(b"secret", body, hashlib.sha256).hexdigest()
+    assert svc.signature_valid("secret", body, good)
+    assert not svc.signature_valid("secret", body + b" ", good)
+    assert not svc.signature_valid("other", body, good)
+    assert not svc.signature_valid("secret", body, None)
+    assert not svc.signature_valid("secret", body, good[len("sha256=") :])
+
+
+async def test_photo_reaches_the_agent_as_a_link_to_pass_to_tools(world):
+    agent = FakeStream("Got it.")
+    photo = _message(type="image", image={"id": "MEDIA9", "caption": "damaged on arrival"})
+    with (
+        patch.object(svc, "_get_whatsapp_chat_service", return_value=agent),
+        patch.object(svc, "photo_link", AsyncMock(return_value="https://files.example.com/p.jpg?sig=1")) as link,
+    ):
+        await world.service._process_message(world.bot, photo, {})
+    assert link.await_args.args[1] == "MEDIA9"
+    message = agent.calls[0]["message"]
+    assert (
+        message.startswith("damaged on arrival\n[Photo received.")
+        and "https://files.example.com/p.jpg?sig=1" in message
+    )
+
+
+async def test_provisional_sender_gets_a_token_and_is_not_signed_in(world):
+    world.resolve.return_value = SenderIdentity(
+        configured=True, provisional=True, user_id="phone:+15551234567", mcp_user_token="provisional-jwt"
+    )
+    agent = FakeStream("Welcome!")
+    with patch.object(svc, "_get_whatsapp_chat_service", return_value=agent):
+        await world.service._process_message(world.bot, _message("hi"), {})
+    assert agent.calls[0]["shared_state"] == {"mcp_user_token": "provisional-jwt"}
+    assert agent.calls[0]["page_context"] == {"channel": "whatsapp", "signed_in": False, "verified_number": True}
+    assert world.conversation.external_user_id is None

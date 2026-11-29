@@ -28,6 +28,25 @@ class WhatsAppBot(Base):
     whatsapp_business_account_id = Column(String(255), nullable=True, comment="WhatsApp Business Account ID")
     access_token = Column(Text, nullable=True, comment="Encrypted WhatsApp Business API access token")
     verify_token = Column(String(255), nullable=True, comment="Webhook verification token")
+    app_secret = Column(
+        Text, nullable=True, comment="Encrypted Meta app secret; when set, webhook calls must carry a valid signature"
+    )
+
+    # Verified sender identity (optional). Like the in-app chat widget, the bot gets each sender's identity token
+    # from the business's own server, verifies it with the linked widget's identity secret, and passes the user's
+    # MCP token to the agent's MCP servers, so tools act as that sender.
+    identity_widget_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("agent_widgets.id", ondelete="SET NULL"),
+        nullable=True,
+        comment="Widget whose identity secret verifies senders and signs their MCP tokens",
+    )
+    identity_token_url = Column(
+        String(500), nullable=True, comment="POST endpoint returning a sender's identity token for their phone"
+    )
+    identity_token_headers = Column(
+        Text, nullable=True, comment="Encrypted JSON of headers for the identity token endpoint (e.g. X-Api-Key)"
+    )
 
     # Device Link fields (device_link only)
     session_data = Column(Text, nullable=True, comment="Encrypted neonize session data for device_link bots")

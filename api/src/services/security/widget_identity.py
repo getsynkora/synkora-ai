@@ -155,3 +155,28 @@ def conversation_scope(widget, http_request, conversation_model, user_id=None):
         conversation_model.external_user_id.is_(None),
         conversation_model.account_id.is_(None),
     ]
+
+
+# Lifetime of the MCP user token minted for one chat turn.
+MCP_USER_TOKEN_LIFETIME_SECONDS = 300
+
+
+def mint_mcp_user_token(widget, user_id, organization_id, claims=None):
+    """A short-lived JWT naming a verified widget user, for MCP servers to receive as a Bearer token.
+
+    Signed with the widget's identity_secret, so the MCP server that issued the user's identity can verify it.
+    Used by every channel that serves a verified user: the widget, and WhatsApp bots linked to a widget.
+    """
+    claims = claims or {}
+    now = int(time.time())
+    payload = {
+        "user_id": user_id,
+        "organization_id": organization_id,
+        "iat": now,
+        "exp": now + MCP_USER_TOKEN_LIFETIME_SECONDS,
+        "widget_id": str(widget.id),
+        "name": claims.get("name"),
+        "email": claims.get("email"),
+        "org_name": claims.get("org_name"),
+    }
+    return jwt.encode(payload, _key(widget), algorithm="HS256")

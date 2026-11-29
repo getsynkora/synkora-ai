@@ -2,8 +2,9 @@
 
 import { useState, useEffect } from "react";
 import { useParams, useRouter } from "next/navigation";
-import { ArrowLeft, AlertCircle, MessageCircle, Smartphone, CheckCircle, Unlink } from "lucide-react";
+import { ArrowLeft, AlertCircle, MessageCircle, Smartphone, CheckCircle, Unlink, ShieldCheck } from "lucide-react";
 import { whatsappBotsApi } from "@/lib/api/messaging-bots";
+import { getWidgets } from "@/lib/api/widgets";
 import type { UpdateWhatsAppBotRequest, WhatsAppBot } from "@/types/messaging-bots";
 
 export default function EditWhatsAppBotPage() {
@@ -30,11 +31,24 @@ export default function EditWhatsAppBotPage() {
   });
   const [errors, setErrors] = useState<Record<string, string>>({});
 
+  // Webhook signature and sender sign-in (secrets are never sent back: empty means "keep")
+  const [widgets, setWidgets] = useState<{ widget_id: string; widget_name: string }[]>([]);
+  const [appSecret, setAppSecret] = useState("");
+  const [identityWidgetId, setIdentityWidgetId] = useState("");
+  const [identityTokenUrl, setIdentityTokenUrl] = useState("");
+  const [identityHeaderName, setIdentityHeaderName] = useState("X-Api-Key");
+  const [identityHeaderValue, setIdentityHeaderValue] = useState("");
+
   useEffect(() => {
     const loadBot = async () => {
       try {
         const botData = await whatsappBotsApi.getBot(botId);
         setBot(botData);
+        setIdentityWidgetId(botData.identity_widget_id || "");
+        setIdentityTokenUrl(botData.identity_token_url || "");
+        getWidgets()
+          .then((list) => setWidgets(Array.isArray(list) ? list : []))
+          .catch(() => setWidgets([]));
         setBotName(botData.bot_name);
         setFormData({
           bot_name: botData.bot_name,
@@ -96,8 +110,16 @@ export default function EditWhatsAppBotPage() {
     setSubmitting(true);
     setError(null);
     try {
-      const updateData: UpdateWhatsAppBotRequest = { ...formData };
+      const updateData: UpdateWhatsAppBotRequest = {
+        ...formData,
+        identity_widget_id: identityWidgetId,
+        identity_token_url: identityTokenUrl.trim(),
+      };
       if (!updateData.access_token) delete (updateData as any).access_token;
+      if (appSecret.trim()) updateData.app_secret = appSecret.trim();
+      if (identityHeaderName.trim() && identityHeaderValue.trim()) {
+        updateData.identity_token_headers = { [identityHeaderName.trim()]: identityHeaderValue.trim() };
+      }
       await whatsappBotsApi.updateBot(botId, updateData);
       router.push(`/agents/${agentName}/messaging-bots`);
     } catch (err: any) {
@@ -311,6 +333,101 @@ export default function EditWhatsAppBotPage() {
                 onChange={(e) => handleChange("webhook_url", e.target.value)}
                 className="w-full px-4 py-2 border border-taupe rounded-lg focus:ring-2 focus:ring-azure focus:border-transparent"
               />
+            </div>
+
+            <div className="pt-4 border-t space-y-6">
+              <div className="flex items-center gap-2">
+                <ShieldCheck className="text-leaf" size={18} />
+                <h2 className="text-base font-semibold text-ink">Security and sender sign-in</h2>
+              </div>
+
+              <div>
+                <label htmlFor="app_secret" className="block text-sm font-medium text-ink-soft mb-2">
+                  Meta App Secret
+                </label>
+                <input
+                  type="password"
+                  id="app_secret"
+                  value={appSecret}
+                  onChange={(e) => setAppSecret(e.target.value)}
+                  className="w-full px-4 py-2 border border-taupe rounded-lg focus:ring-2 focus:ring-azure focus:border-transparent"
+                  placeholder={bot.signature_check ? "Saved. Leave empty to keep it" : "From your Meta app's Basic settings"}
+                />
+                <p className="mt-1 text-sm text-ink-mute">
+                  {bot.signature_check
+                    ? "Webhook calls are checked against Meta's signature."
+                    : "Not set: webhook calls are not signature-checked. Set it so only Meta can send messages to this bot. Required for sender sign-in."}
+                </p>
+              </div>
+
+              <div>
+                <label htmlFor="identity_widget_id" className="block text-sm font-medium text-ink-soft mb-2">
+                  Identity widget
+                </label>
+                <select
+                  id="identity_widget_id"
+                  value={identityWidgetId}
+                  onChange={(e) => setIdentityWidgetId(e.target.value)}
+                  className="w-full px-4 py-2 border border-taupe rounded-lg focus:ring-2 focus:ring-azure focus:border-transparent bg-white"
+                >
+                  <option value="">None: senders are not signed in</option>
+                  {widgets.map((w) => (
+                    <option key={w.widget_id} value={w.widget_id}>
+                      {w.widget_name}
+                    </option>
+                  ))}
+                </select>
+                <p className="mt-1 text-sm text-ink-mute">
+                  The chat widget your app uses. Its identity secret verifies who each WhatsApp sender is, the same
+                  way it verifies users signed in to your app, and the agent&apos;s tools then act as that user.
+                </p>
+              </div>
+
+              <div>
+                <label htmlFor="identity_token_url" className="block text-sm font-medium text-ink-soft mb-2">
+                  Identity endpoint
+                </label>
+                <input
+                  type="url"
+                  id="identity_token_url"
+                  value={identityTokenUrl}
+                  onChange={(e) => setIdentityTokenUrl(e.target.value)}
+                  className="w-full px-4 py-2 border border-taupe rounded-lg focus:ring-2 focus:ring-azure focus:border-transparent"
+                  placeholder="https://api.example.com/whatsapp/identity"
+                />
+                <p className="mt-1 text-sm text-ink-mute">
+                  Your server&apos;s endpoint that returns a sender&apos;s identity token for their WhatsApp number.
+                  Moving it to another address clears the saved header value, so enter it again.
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                <div>
+                  <label htmlFor="identity_header_name" className="block text-sm font-medium text-ink-soft mb-2">
+                    Header
+                  </label>
+                  <input
+                    type="text"
+                    id="identity_header_name"
+                    value={identityHeaderName}
+                    onChange={(e) => setIdentityHeaderName(e.target.value)}
+                    className="w-full px-4 py-2 border border-taupe rounded-lg focus:ring-2 focus:ring-azure focus:border-transparent"
+                  />
+                </div>
+                <div className="md:col-span-2">
+                  <label htmlFor="identity_header_value" className="block text-sm font-medium text-ink-soft mb-2">
+                    Header value
+                  </label>
+                  <input
+                    type="password"
+                    id="identity_header_value"
+                    value={identityHeaderValue}
+                    onChange={(e) => setIdentityHeaderValue(e.target.value)}
+                    className="w-full px-4 py-2 border border-taupe rounded-lg focus:ring-2 focus:ring-azure focus:border-transparent"
+                    placeholder={bot.has_identity_token_headers ? "Saved. Leave empty to keep it" : "e.g. your API key"}
+                  />
+                </div>
+              </div>
             </div>
 
             <div className="flex justify-end gap-3 pt-4 border-t">

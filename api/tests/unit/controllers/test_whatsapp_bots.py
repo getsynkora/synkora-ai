@@ -1,5 +1,8 @@
 """Tests for WhatsApp bots controller."""
 
+import hashlib
+import hmac
+import json
 import uuid
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -405,31 +408,45 @@ class TestVerifyWebhook:
 
 
 class TestHandleWebhook:
-    """Tests for handling WhatsApp webhooks."""
+    """Tests for handling WhatsApp webhooks: answered at once, worked on in the background, signature-checked."""
 
-    def test_handle_webhook_success(self, client):
-        """Test handling incoming webhook."""
-        test_client, tenant_id, mock_db = client
+    BODY = {"entry": [{"changes": [{"value": {"messages": [{"from": "1234567890", "text": {"body": "Hello"}}]}}]}]}
 
-        bot_id = uuid.uuid4()
+    @staticmethod
+    def _bot(app_secret=None, is_active=True, identity=False):
+        bot = MagicMock()
+        bot.app_secret = app_secret
+        bot.is_active = is_active
+        bot.identity_widget_id = uuid.uuid4() if identity else None
+        bot.identity_token_url = "https://api.example.com/whatsapp/identity" if identity else None
+        return bot
 
-        with patch("src.controllers.whatsapp_bots.WhatsAppWebhookService") as MockService:
-            mock_service = AsyncMock()
-            mock_service.handle_webhook = AsyncMock()
-            MockService.return_value = mock_service
-
+    def _post(self, test_client, bot_id, body=None, headers=None):
+        raw = json.dumps(body if body is not None else self.BODY).encode()
+        with (
+            patch("src.controllers.whatsapp_bots._process_webhook_background", new=MagicMock()) as background,
+            patch("src.controllers.whatsapp_bots.asyncio.create_task") as create_task,
+            patch("src.controllers.whatsapp_bots.decrypt_value", side_effect=lambda v: v),
+        ):
             response = test_client.post(
                 f"/whatsapp-bots/{bot_id}/webhook",
-                json={
-                    "entry": [
-                        {"changes": [{"value": {"messages": [{"from": "1234567890", "text": {"body": "Hello"}}]}}]}
-                    ]
-                },
+                content=raw,
+                headers={"Content-Type": "application/json", **(headers or {})},
             )
+        return response, background, create_task, raw
+
+    def test_handle_webhook_success(self, client):
+        """Messages are handed to the background and Meta gets its 200 straight away."""
+        test_client, tenant_id, mock_db = client
+        bot_id = uuid.uuid4()
+        mock_db.get = AsyncMock(return_value=self._bot())
+
+        response, background, create_task, _ = self._post(test_client, bot_id)
 
         assert response.status_code == status.HTTP_200_OK
-        data = response.json()
-        assert data["status"] == "ok"
+        assert response.json()["status"] == "ok"
+        create_task.assert_called_once()
+        assert background.call_args.args == (bot_id, self.BODY)
 
     def test_handle_webhook_invalid_bot_id(self, client):
         """Test webhook with invalid bot ID."""
@@ -439,20 +456,178 @@ class TestHandleWebhook:
 
         assert response.status_code == status.HTTP_400_BAD_REQUEST
 
-    def test_handle_webhook_error(self, client):
-        """Test webhook handling error."""
+    def test_unknown_or_inactive_bot_is_acknowledged_but_not_processed(self, client):
         test_client, tenant_id, mock_db = client
+        for bot in (None, self._bot(is_active=False)):
+            mock_db.get = AsyncMock(return_value=bot)
+            response, _, create_task, _ = self._post(test_client, uuid.uuid4())
+            assert response.status_code == status.HTTP_200_OK
+            create_task.assert_not_called()
 
-        bot_id = uuid.uuid4()
+    def test_signed_bot_refuses_a_call_without_a_valid_signature(self, client):
+        test_client, tenant_id, mock_db = client
+        mock_db.get = AsyncMock(return_value=self._bot(app_secret="meta-app-secret"))
 
-        with patch("src.controllers.whatsapp_bots.WhatsAppWebhookService") as MockService:
-            mock_service = AsyncMock()
-            mock_service.handle_webhook = AsyncMock(side_effect=Exception("Error"))
-            MockService.return_value = mock_service
+        for headers in ({}, {"X-Hub-Signature-256": "sha256=" + "0" * 64}, {"X-Hub-Signature-256": "bogus"}):
+            response, _, create_task, _ = self._post(test_client, uuid.uuid4(), headers=headers)
+            assert response.status_code == status.HTTP_403_FORBIDDEN
+            create_task.assert_not_called()
 
-            response = test_client.post(f"/whatsapp-bots/{bot_id}/webhook", json={"entry": []})
+    def test_signed_bot_accepts_meta_signature_of_the_raw_body(self, client):
+        test_client, tenant_id, mock_db = client
+        mock_db.get = AsyncMock(return_value=self._bot(app_secret="meta-app-secret"))
+        raw = json.dumps(self.BODY).encode()
+        signature = "sha256=" + hmac.new(b"meta-app-secret", raw, hashlib.sha256).hexdigest()
 
-        # Should return 200 to prevent retries
+        response, _, create_task, _ = self._post(test_client, uuid.uuid4(), headers={"X-Hub-Signature-256": signature})
+
         assert response.status_code == status.HTTP_200_OK
-        data = response.json()
-        assert data["status"] == "error"
+        create_task.assert_called_once()
+
+    def test_body_that_is_not_json_is_refused(self, client):
+        test_client, tenant_id, mock_db = client
+        mock_db.get = AsyncMock(return_value=self._bot())
+        response = test_client.post(
+            f"/whatsapp-bots/{uuid.uuid4()}/webhook", content=b"not json", headers={"Content-Type": "application/json"}
+        )
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+
+    def test_bot_with_sender_sign_in_but_no_app_secret_refuses_every_call(self, client):
+        """Unsigned calls could claim any sender number, so a bot that signs senders in never takes them."""
+        test_client, tenant_id, mock_db = client
+        mock_db.get = AsyncMock(return_value=self._bot(app_secret=None, identity=True))
+
+        response, _, create_task, _ = self._post(test_client, uuid.uuid4())
+
+        assert response.status_code == status.HTTP_403_FORBIDDEN
+        create_task.assert_not_called()
+
+
+class TestSecuritySettings:
+    """The app secret and sender-identity settings."""
+
+    @staticmethod
+    def _bot(**values):
+        from types import SimpleNamespace
+
+        base = {
+            "app_secret": None,
+            "identity_widget_id": None,
+            "identity_token_url": None,
+            "identity_token_headers": None,
+        }
+        base.update(values)
+        return SimpleNamespace(**base)
+
+    @staticmethod
+    def _request(**values):
+        from src.controllers.whatsapp_bots import UpdateWhatsAppBotRequest
+
+        return UpdateWhatsAppBotRequest(**values)
+
+    @staticmethod
+    def _db(widget_secret="enc-secret"):
+        db = AsyncMock()
+        result = MagicMock()
+        result.scalar_one_or_none.return_value = MagicMock(identity_secret=widget_secret) if widget_secret else None
+        db.execute = AsyncMock(return_value=result)
+        return db
+
+    async def _apply(self, bot, request, db=None):
+        from src.controllers.whatsapp_bots import _apply_security_settings
+
+        with (
+            patch("src.controllers.whatsapp_bots.encrypt_value", side_effect=lambda v: f"enc({v})"),
+        ):
+            await _apply_security_settings(bot, request, uuid.uuid4(), db or self._db())
+
+    async def test_sender_sign_in_cannot_be_turned_on_without_the_app_secret(self):
+        from fastapi import HTTPException
+
+        bot = self._bot()
+        request = self._request(
+            identity_widget_id=str(uuid.uuid4()), identity_token_url="https://api.example.com/whatsapp/identity"
+        )
+        with pytest.raises(HTTPException) as err:
+            await self._apply(bot, request)
+        assert err.value.status_code == 400
+        assert "app secret" in err.value.detail
+
+    async def test_sender_sign_in_with_the_app_secret_is_saved(self):
+        bot = self._bot()
+        widget_id = uuid.uuid4()
+        request = self._request(
+            app_secret="meta-secret",
+            identity_widget_id=str(widget_id),
+            identity_token_url="https://api.example.com/whatsapp/identity",
+            identity_token_headers={"X-Api-Key": "k"},
+        )
+        await self._apply(bot, request)
+        assert bot.app_secret == "enc(meta-secret)"
+        assert bot.identity_widget_id == widget_id
+        assert bot.identity_token_headers == 'enc({"X-Api-Key": "k"})'
+
+    async def test_app_secret_cannot_be_removed_while_sender_sign_in_is_on(self):
+        from fastapi import HTTPException
+
+        bot = self._bot(
+            app_secret="enc(old)", identity_widget_id=uuid.uuid4(), identity_token_url="https://api.example.com/id"
+        )
+        with pytest.raises(HTTPException):
+            await self._apply(bot, self._request(app_secret=""))
+
+    async def test_moving_the_endpoint_to_another_host_drops_the_saved_headers(self):
+        for new_url in (
+            "https://attacker.example.net/collect",
+            "http://api.example.com/whatsapp/identity",  # other scheme
+            "https://api.example.com:8443/whatsapp/identity",  # other port
+        ):
+            bot = self._bot(
+                app_secret="enc(s)",
+                identity_widget_id=uuid.uuid4(),
+                identity_token_url="https://api.example.com/whatsapp/identity",
+                identity_token_headers="enc(saved-key)",
+            )
+            await self._apply(bot, self._request(identity_token_url=new_url))
+            assert bot.identity_token_headers is None, new_url
+            assert bot.identity_token_url == new_url
+
+    async def test_moving_the_endpoint_with_new_headers_keeps_the_new_ones(self):
+        bot = self._bot(
+            app_secret="enc(s)",
+            identity_widget_id=uuid.uuid4(),
+            identity_token_url="https://api.example.com/whatsapp/identity",
+            identity_token_headers="enc(saved-key)",
+        )
+        request = self._request(identity_token_url="https://id.example.org/lookup", identity_token_headers={"K": "new"})
+        await self._apply(bot, request)
+        assert bot.identity_token_headers == 'enc({"K": "new"})'
+
+    async def test_new_path_on_the_same_host_keeps_the_saved_headers(self):
+        bot = self._bot(
+            app_secret="enc(s)",
+            identity_widget_id=uuid.uuid4(),
+            identity_token_url="https://api.example.com/whatsapp/identity",
+            identity_token_headers="enc(saved-key)",
+        )
+        await self._apply(bot, self._request(identity_token_url="https://API.example.com/v2/whatsapp/identity"))
+        assert bot.identity_token_headers == "enc(saved-key)"
+
+    async def test_clearing_the_endpoint_drops_the_saved_headers(self):
+        bot = self._bot(
+            app_secret="enc(s)",
+            identity_token_url="https://api.example.com/whatsapp/identity",
+            identity_token_headers="enc(saved-key)",
+        )
+        await self._apply(bot, self._request(identity_token_url=""))
+        assert bot.identity_token_url is None
+        assert bot.identity_token_headers is None
+
+    async def test_identity_widget_must_have_an_identity_secret(self):
+        from fastapi import HTTPException
+
+        with pytest.raises(HTTPException) as err:
+            await self._apply(
+                self._bot(app_secret="enc(s)"), self._request(identity_widget_id=str(uuid.uuid4())), self._db("")
+            )
+        assert err.value.status_code in (400, 404)
