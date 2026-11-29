@@ -44,7 +44,7 @@ export default function LandingDemoSection() {
             <video
               ref={videoRef}
               src="/demo_video.mp4"
-              poster="https://github.com/user-attachments/assets/4e0b11be-b9d8-4cde-9524-c8ec9467059f"
+              poster="/images/screenshot-agent-chat.png"
               autoPlay
               controls
               loop
