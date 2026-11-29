@@ -200,7 +200,7 @@ export default function PlatformSettingsPage() {
           <button
             type="submit"
             disabled={saving}
-            className="px-6 py-3 bg-leaf text-white rounded-lg hover:bg-forest disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+            className="px-6 py-3 bg-ink text-paper rounded-lg hover:bg-bark disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
           >
             {saving ? 'Saving…' : 'Save Settings'}
           </button>

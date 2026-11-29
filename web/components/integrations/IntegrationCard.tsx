@@ -119,7 +119,7 @@ export function IntegrationCard({ config, onTest, onActivate, onDelete, isPlatfo
             <button
               onClick={handleActivate}
               disabled={testing || activating || deleting}
-              className="px-3 py-1 text-sm bg-leaf text-white rounded-lg hover:bg-forest transition-colors disabled:opacity-50"
+              className="px-3 py-1 text-sm bg-ink text-paper rounded-lg hover:bg-bark transition-colors disabled:opacity-50"
             >
               {activating ? 'Activating…' : 'Activate'}
             </button>

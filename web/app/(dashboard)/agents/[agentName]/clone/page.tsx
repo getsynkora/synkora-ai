@@ -182,7 +182,7 @@ export default function CloneAgentPage() {
             {cloning ? (
               <>
                 <div className="motion-safe:animate-spin rounded-full h-4 w-4 border-b-2 border-white"></div>
-                Cloning...
+                Cloning…
               </>
             ) : (
               <>

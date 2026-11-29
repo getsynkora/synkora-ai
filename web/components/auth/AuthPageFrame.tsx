@@ -4,6 +4,7 @@ import type { ReactNode } from 'react'
 import Link from 'next/link'
 import { useTranslations } from 'next-intl'
 import { LanguageSwitcher } from '@/components/i18n/LanguageSwitcher'
+import { SynkoraMark } from '@/components/brand/SynkoraMark'
 
 export default function AuthPageFrame({
   children,
@@ -16,9 +17,12 @@ export default function AuthPageFrame({
       <div className="mx-auto max-w-[1480px] px-6 py-6 lg:px-10">
         <div className="mb-8 flex items-center justify-between">
           <Link href="/" className="inline-flex flex-col">
-            <div className="flex items-center gap-3">
-              <span className="whitespace-nowrap text-[2rem] font-semibold leading-none tracking-[0.18em] text-ink">
-                SYNKORA
+            <div className="flex items-center gap-2.5">
+              <span className="flex h-8 w-8 items-center justify-center rounded-[9px] bg-ink text-lime" aria-hidden="true">
+                <SynkoraMark className="h-5 w-5" />
+              </span>
+              <span className="whitespace-nowrap font-display text-[1.6rem] font-semibold leading-none tracking-[-0.03em] text-ink">
+                Synkora
               </span>
             </div>
             <span className="mt-2 whitespace-nowrap text-xs text-ink-mute">

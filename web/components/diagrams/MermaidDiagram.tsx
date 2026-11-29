@@ -139,7 +139,7 @@ export function MermaidDiagram({ code }: MermaidDiagramProps) {
       <div className="my-3 flex items-center justify-center h-32 bg-cream rounded-lg border border-line">
         <div className="flex items-center gap-2 text-sm text-ink-mute">
           <div className="w-4 h-4 border-2 border-ash border-t-transparent rounded-full motion-safe:animate-spin" />
-          Rendering diagram...
+          Rendering diagram…
         </div>
       </div>
     )

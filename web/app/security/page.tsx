@@ -8,18 +8,18 @@ export const metadata = {
 }
 
 const enterpriseFeatures = [
-  { icon: UserCheck, accent: '#79dfbc', title: 'SAML & OIDC SSO', description: 'One-click SSO with Okta, Azure AD, Google Workspace, and any SAML 2.0 or OIDC-compliant identity provider. JIT user provisioning included.' },
-  { icon: Users, accent: '#79dfbc', title: 'RBAC & Custom Roles', description: 'Owner, Admin, Editor, Normal roles with granular per-resource permission overrides per tenant member via JSON custom_permissions.' },
-  { icon: FileSearch, accent: '#79dfbc', title: 'Tamper-Evident Audit Logs', description: 'Chain-hashed audit trail of every action, SHA-256 chained entries. Export to CSV or JSON with X-Audit-Chain-Valid integrity header.' },
-  { icon: Fingerprint, accent: '#79dfbc', title: 'MFA Enforcement', description: 'TOTP-based two-factor authentication with tenant-wide admin enforcement. Hashed SHA-256 backup recovery codes, consumed on use.' },
-  { icon: Server, accent: '#f0c56d', title: 'IP Allowlisting', description: 'Restrict console access to specific IP addresses or CIDR ranges per tenant. Block unauthorized network access at the middleware layer.' },
-  { icon: KeyRound, accent: '#f0c56d', title: 'Encryption Key Rotation', description: 'MultiFernet key rotation across 28 encrypted fields in 18 models. Dry-run preview mode, zero-downtime rotation, Celery-based async execution.' },
-  { icon: Key, accent: '#f0c56d', title: 'RS256 / ES256 JWT', description: 'Asymmetric JWT signing with JWKS endpoint for public key distribution. Supports RS256, RS384, RS512, ES256. Token blacklist + version tracking.' },
-  { icon: Lock, accent: '#f0c56d', title: 'Encryption at Rest', description: 'All API keys, OAuth tokens, secrets, and credentials encrypted with Fernet symmetric encryption. Sensitive fields excluded from all API responses.' },
-  { icon: Eye, accent: '#79dfbc', title: 'XSS & Input Sanitization', description: '60+ pattern detection covering HTML5 attack vectors, script injection, and data URIs. Fail-closed design with comprehensive CSRF protection.' },
-  { icon: ShieldCheck, accent: '#79dfbc', title: 'Secret Scanning', description: 'Automatic detection of leaked API keys and credentials in agent inputs. 13 regex patterns covering AWS, GitHub, Stripe, Twilio, and more.' },
-  { icon: Server, accent: '#f0c56d', title: 'Rate Limiting', description: 'Redis-backed distributed rate limiting with per-endpoint configuration, trusted proxy support, and sliding window algorithms.' },
-  { icon: CheckCircle, accent: '#f0c56d', title: 'Security Headers', description: 'CSP with nonces, HSTS with preload, X-Frame-Options DENY, Permissions-Policy, and pure ASGI middleware avoiding BaseHTTPMiddleware race conditions.' },
+  { icon: UserCheck, accent: '#22e822', title: 'SAML & OIDC SSO', description: 'One-click SSO with Okta, Azure AD, Google Workspace, and any SAML 2.0 or OIDC-compliant identity provider. JIT user provisioning included.' },
+  { icon: Users, accent: '#22e822', title: 'RBAC & Custom Roles', description: 'Owner, Admin, Editor, Normal roles with granular per-resource permission overrides per tenant member via JSON custom_permissions.' },
+  { icon: FileSearch, accent: '#22e822', title: 'Tamper-Evident Audit Logs', description: 'Chain-hashed audit trail of every action, SHA-256 chained entries. Export to CSV or JSON with X-Audit-Chain-Valid integrity header.' },
+  { icon: Fingerprint, accent: '#22e822', title: 'MFA Enforcement', description: 'TOTP-based two-factor authentication with tenant-wide admin enforcement. Hashed SHA-256 backup recovery codes, consumed on use.' },
+  { icon: Server, accent: '#d3f8cf', title: 'IP Allowlisting', description: 'Restrict console access to specific IP addresses or CIDR ranges per tenant. Block unauthorized network access at the middleware layer.' },
+  { icon: KeyRound, accent: '#d3f8cf', title: 'Encryption Key Rotation', description: 'MultiFernet key rotation across 28 encrypted fields in 18 models. Dry-run preview mode, zero-downtime rotation, Celery-based async execution.' },
+  { icon: Key, accent: '#d3f8cf', title: 'RS256 / ES256 JWT', description: 'Asymmetric JWT signing with JWKS endpoint for public key distribution. Supports RS256, RS384, RS512, ES256. Token blacklist + version tracking.' },
+  { icon: Lock, accent: '#d3f8cf', title: 'Encryption at Rest', description: 'All API keys, OAuth tokens, secrets, and credentials encrypted with Fernet symmetric encryption. Sensitive fields excluded from all API responses.' },
+  { icon: Eye, accent: '#22e822', title: 'XSS & Input Sanitization', description: '60+ pattern detection covering HTML5 attack vectors, script injection, and data URIs. Fail-closed design with comprehensive CSRF protection.' },
+  { icon: ShieldCheck, accent: '#22e822', title: 'Secret Scanning', description: 'Automatic detection of leaked API keys and credentials in agent inputs. 13 regex patterns covering AWS, GitHub, Stripe, Twilio, and more.' },
+  { icon: Server, accent: '#d3f8cf', title: 'Rate Limiting', description: 'Redis-backed distributed rate limiting with per-endpoint configuration, trusted proxy support, and sliding window algorithms.' },
+  { icon: CheckCircle, accent: '#d3f8cf', title: 'Security Headers', description: 'CSP with nonces, HSTS with preload, X-Frame-Options DENY, Permissions-Policy, and pure ASGI middleware avoiding BaseHTTPMiddleware race conditions.' },
 ]
 
 export default function SecurityPage() {

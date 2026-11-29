@@ -336,10 +336,10 @@ export default function PricingPage() {
             <div className="absolute inset-[10px] rounded-[2.2rem] border border-white/8" />
             <div className="relative">
             <h2 className="text-2xl sm:text-3xl font-medium tracking-[-0.05em] text-white mb-4">
-              Ready to supercharge your workflows?
+              Start building your first agent
             </h2>
             <p className="text-white/90 mb-6 sm:mb-8 text-base sm:text-lg leading-8">
-              Start building AI agents today. No credit card required.
+              Start building AI agents today.
             </p>
             <Link
               href="/signup"

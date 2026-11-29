@@ -333,7 +333,7 @@ export default function DomainInstructionsPage() {
                     <button
                       onClick={handleVerifyDomain}
                       disabled={verifying}
-                      className="flex items-center gap-2 px-5 py-2 text-sm bg-leaf text-white rounded-lg hover:bg-forest transition-colors disabled:opacity-50 disabled:cursor-not-allowed shadow-sm font-medium"
+                      className="flex items-center gap-2 px-5 py-2 text-sm bg-ink text-paper rounded-lg hover:bg-bark transition-colors disabled:opacity-50 disabled:cursor-not-allowed shadow-sm font-medium"
                     >
                       <Shield className="w-4 h-4" />
                       {verifying ? "Verifying…" : "Verify Domain"}
@@ -377,7 +377,7 @@ export default function DomainInstructionsPage() {
                       onClick={() =>
                         router.push(`/agents/${agentName}/chat-customization`)
                       }
-                      className="px-5 py-2 text-sm bg-leaf text-white rounded-lg hover:bg-forest transition-colors shadow-sm font-medium"
+                      className="px-5 py-2 text-sm bg-ink text-paper rounded-lg hover:bg-bark transition-colors shadow-sm font-medium"
                     >
                       Customize Chat Interface
                     </button>

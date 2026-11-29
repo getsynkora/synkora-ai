@@ -8,10 +8,9 @@ export type SocialProvider = 'google' | 'microsoft' | 'apple';
 
 export interface SocialAuthProvider {
   provider: SocialProvider;
-  provider_user_id: string;
-  email: string;
-  display_name?: string;
+  email: string | null;
   linked_at: string;
+  last_login: string | null;
 }
 
 export interface LinkProviderRequest {
@@ -22,6 +21,9 @@ export interface LinkProviderRequest {
 export interface ProviderStatus {
   linked: boolean;
   provider?: SocialProvider;
+  email?: string | null;
+  linked_at?: string;
+  last_login?: string | null;
 }
 
 export interface SocialLoginCallbackParams {

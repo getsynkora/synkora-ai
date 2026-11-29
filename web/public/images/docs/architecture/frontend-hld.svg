@@ -1,36 +1,36 @@
 <svg width="1600" height="940" viewBox="0 0 1600 940" fill="none" xmlns="http://www.w3.org/2000/svg">
   <defs>
     <linearGradient id="bg" x1="180" y1="60" x2="1460" y2="880" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#FBF6EC"/>
-      <stop offset="1" stop-color="#F3EBDD"/>
+      <stop stop-color="#FBFCF7"/>
+      <stop offset="1" stop-color="#EEF1EA"/>
     </linearGradient>
     <filter id="shadow" x="-20%" y="-20%" width="140%" height="160%" color-interpolation-filters="sRGB">
-      <feDropShadow dx="0" dy="16" stdDeviation="22" flood-color="#171717" flood-opacity="0.08"/>
+      <feDropShadow dx="0" dy="16" stdDeviation="22" flood-color="#08240F" flood-opacity="0.08"/>
     </filter>
     <marker id="arrow" viewBox="0 0 12 12" refX="10" refY="6" markerWidth="12" markerHeight="12" orient="auto-start-reverse">
-      <path d="M1 1L11 6L1 11V1Z" fill="#FF5F8F"/>
+      <path d="M1 1L11 6L1 11V1Z" fill="#0D7A2A"/>
     </marker>
     <style>
-      .kicker { font: 700 16px Arial, sans-serif; letter-spacing: 0.24em; text-transform: uppercase; fill: #7A736A; }
-      .title { font: 700 44px Arial, sans-serif; fill: #171717; }
-      .subtitle { font: 400 22px Arial, sans-serif; fill: #5B564E; }
-      .band { fill: #FFFFFF; fill-opacity: 0.84; stroke: #171717; stroke-opacity: 0.08; stroke-width: 2; }
-      .card { fill: #FFF9EF; stroke: #171717; stroke-opacity: 0.08; stroke-width: 2; }
-      .cardDark { fill: #171717; }
-      .cardMint { fill: #79DFBC; fill-opacity: 0.22; stroke: #171717; stroke-opacity: 0.08; stroke-width: 2; }
-      .titleSm { font: 700 24px Arial, sans-serif; fill: #171717; }
-      .titleSmDark { font: 700 24px Arial, sans-serif; fill: #F7F2E7; }
-      .text { font: 400 18px Arial, sans-serif; fill: #5B564E; }
-      .textDark { font: 400 18px Arial, sans-serif; fill: #D8D0C4; }
-      .label { font: 700 16px Arial, sans-serif; letter-spacing: 0.18em; text-transform: uppercase; fill: #7A736A; }
-      .line { stroke: #FF5F8F; stroke-width: 6; stroke-linecap: round; marker-end: url(#arrow); }
-      .lineMint { stroke: #79DFBC; stroke-width: 6; stroke-linecap: round; marker-end: url(#arrow); }
+      .kicker { font: 700 16px Arial, sans-serif; letter-spacing: 0.24em; text-transform: uppercase; fill: #5C7062; }
+      .title { font: 700 44px Arial, sans-serif; fill: #08240F; }
+      .subtitle { font: 400 22px Arial, sans-serif; fill: #3D5443; }
+      .band { fill: #FFFFFF; fill-opacity: 0.84; stroke: #08240F; stroke-opacity: 0.08; stroke-width: 2; }
+      .card { fill: #FBFCF7; stroke: #08240F; stroke-opacity: 0.08; stroke-width: 2; }
+      .cardDark { fill: #08240F; }
+      .cardMint { fill: #22E822; fill-opacity: 0.22; stroke: #08240F; stroke-opacity: 0.08; stroke-width: 2; }
+      .titleSm { font: 700 24px Arial, sans-serif; fill: #08240F; }
+      .titleSmDark { font: 700 24px Arial, sans-serif; fill: #F6F7F2; }
+      .text { font: 400 18px Arial, sans-serif; fill: #3D5443; }
+      .textDark { font: 400 18px Arial, sans-serif; fill: #DFE4DC; }
+      .label { font: 700 16px Arial, sans-serif; letter-spacing: 0.18em; text-transform: uppercase; fill: #5C7062; }
+      .line { stroke: #0D7A2A; stroke-width: 6; stroke-linecap: round; marker-end: url(#arrow); }
+      .lineMint { stroke: #22E822; stroke-width: 6; stroke-linecap: round; marker-end: url(#arrow); }
     </style>
   </defs>
 
   <rect width="1600" height="940" rx="40" fill="url(#bg)"/>
-  <circle cx="1372" cy="128" r="152" fill="#FFF8ED"/>
-  <circle cx="208" cy="826" r="126" fill="#EEE4CF"/>
+  <circle cx="1372" cy="128" r="152" fill="#FBFCF7"/>
+  <circle cx="208" cy="826" r="126" fill="#E4E9E0"/>
 
   <text x="120" y="104" class="kicker">Frontend Architecture</text>
   <text x="120" y="166" class="title">One Next.js application, multiple product surfaces</text>

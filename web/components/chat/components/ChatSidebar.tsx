@@ -14,6 +14,7 @@ import {
   X,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import { SynkoraMark } from '@/components/brand/SynkoraMark'
 
 interface ChatSession {
   id: string
@@ -100,9 +101,7 @@ export function ChatSidebar({
             />
           ) : (
             <div className="w-8 h-8 rounded-xl bg-ink flex items-center justify-center flex-shrink-0 shadow-sm">
-              <svg aria-hidden="true" className="w-4 h-4 text-white" viewBox="0 0 24 24" fill="currentColor">
-                <path d="M13 10V3L4 14h7v7l9-11h-7z" />
-              </svg>
+              <SynkoraMark className="h-5 w-5 text-lime" />
             </div>
           )}
           <span className="font-bold text-ink truncate">

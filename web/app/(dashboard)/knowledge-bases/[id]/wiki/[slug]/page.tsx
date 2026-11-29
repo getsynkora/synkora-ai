@@ -39,8 +39,8 @@ export default function WikiArticlePage() {
   if (error || !article) {
     return (
       <div className="flex flex-col items-center justify-center h-screen px-4">
-        <div className="w-20 h-20 mb-6 rounded-2xl bg-ink hover:bg-ink/85/50 flex items-center justify-center border border-primary-200/50">
-          <svg aria-hidden="true" className="w-10 h-10 text-primary-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+        <div className="w-20 h-20 mb-6 rounded-2xl bg-leaf-wash flex items-center justify-center">
+          <svg aria-hidden="true" className="w-10 h-10 text-ink" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-2.5L13.732 4.5c-.77-.833-2.694-.833-3.464 0L3.34 16.5c-.77.833.192 2.5 1.732 2.5z" />
           </svg>
         </div>

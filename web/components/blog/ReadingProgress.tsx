@@ -25,7 +25,7 @@ export default function ReadingProgress() {
       aria-hidden="true"
       className="fixed left-0 top-0 z-50 h-[3px] w-full origin-left"
       style={{
-        background: 'linear-gradient(90deg, #79dfbc 0%, #2d8b69 60%, #1f6d52 100%)',
+        background: 'linear-gradient(90deg, rgb(var(--lime)) 0%, rgb(var(--leaf)) 60%, rgb(var(--leaf)) 100%)',
         transform: 'scaleX(0)',
         transition: 'transform 80ms linear',
       }}

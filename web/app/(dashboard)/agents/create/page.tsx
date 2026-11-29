@@ -518,7 +518,7 @@ export default function CreateAgentPage() {
                   {creating ? (
                     <>
                       <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full motion-safe:animate-spin" />
-                      Creating...
+                      Creating…
                     </>
                   ) : (
                     <>
@@ -820,7 +820,7 @@ function Step2AIModel({ formData, setFormData }: any) {
               type="text"
               value={providerSearch}
               onChange={(e) => setProviderSearch(e.target.value)}
-              placeholder="Search providers (e.g., OpenAI, LiteLLM, Ollama...)"
+              placeholder="Search providers (e.g., OpenAI, LiteLLM, Ollama…)"
               className="w-full px-4 py-3 border-2 border-line rounded-xl focus:ring-2 focus:ring-primary-500 focus:border-primary-500 bg-white text-base"
             />
           </div>
@@ -1120,7 +1120,7 @@ function Step2AIModel({ formData, setFormData }: any) {
               <div className="text-[1.15rem] font-semibold text-ink">{selectedProvider?.provider_name} / {selectedModel?.name}</div>
             </div>
             {formData.llm_api_key ? (
-              <div className="flex items-center gap-2 px-4 py-2 bg-leaf text-white rounded-full text-sm font-bold shadow-lg shadow-green-500/30">
+              <div className="flex items-center gap-2 px-4 py-2 bg-ink text-paper rounded-full text-sm font-bold shadow-lg shadow-green-500/30">
                 <Check size={16} /> Complete
               </div>
             ) : (
@@ -1216,7 +1216,7 @@ function Step3Personality({ formData, setFormData, onPersonalityChange }: {
             onChange={(e) => setFormData((prev: any) => ({ ...prev, system_prompt: e.target.value }))}
             className="w-full px-5 py-4 border-2 border-line rounded-xl focus:ring-2 focus:ring-primary-500 focus:border-primary-500 transition-[color,background-color,border-color,box-shadow,opacity,transform] bg-white font-mono text-sm"
             rows={12}
-            placeholder="You are a helpful AI assistant...
+            placeholder="You are a helpful AI assistant…
 
 Define your agent's personality, behavior, and capabilities here. Be specific about:
 - How the agent should respond
@@ -1260,7 +1260,7 @@ Define your agent's personality, behavior, and capabilities here. Be specific ab
             </div>
 
             {/* Personality Label */}
-            <div className="text-center p-3 bg-ink hover:bg-ink/85 rounded-xl border border-black/[0.06]">
+            <div className="text-center p-3 bg-leaf-wash rounded-xl">
               <div className="w-10 h-10 bg-white rounded-full flex items-center justify-center mx-auto mb-2 shadow-sm">
                 {selectedPersonality && <selectedPersonality.icon className="w-5 h-5 text-primary-600" />}
               </div>
@@ -1296,7 +1296,7 @@ function Step4Capabilities({
       <div>
         <h1 className="mb-3 text-ink">Add <span className="highlight-mint">Superpowers</span></h1>
         <p className="max-w-3xl text-[15px] text-ink-soft">
-          Select capabilities to unlock powerful tools and integrations for your agent.
+          Choose the tools and integrations your agent can use.
         </p>
       </div>
 
@@ -1562,14 +1562,14 @@ function CreatorTip({ step }: { step: number }) {
   const tip = tips[step as keyof typeof tips]
 
   return (
-    <div className="mt-6 rounded-[1.4rem] border border-primary-200 bg-ink hover:bg-ink/85/50 p-5">
+    <div className="mt-6 rounded-[14px] bg-leaf-wash p-5">
       <div className="flex items-start gap-3">
-        <div className="flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-full bg-ink text-white">
-          <Lightbulb className="w-4 h-4" />
+        <div className="flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-full bg-ink text-lime">
+          <Lightbulb className="w-4 h-4" aria-hidden="true" />
         </div>
         <div>
-          <h4 className="mb-1 text-[14px] font-semibold text-primary-900">{tip.title}</h4>
-          <p className="text-[13px] text-primary-800">{tip.content}</p>
+          <h4 className="mb-1 text-[14px] font-semibold text-ink">{tip.title}</h4>
+          <p className="text-[13px] text-ink-soft">{tip.content}</p>
         </div>
       </div>
     </div>

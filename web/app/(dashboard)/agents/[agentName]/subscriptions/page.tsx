@@ -181,7 +181,7 @@ export default function AgentSubscriptionsPage() {
               {subscribers.map(sub => (
                 <li key={sub.id} className="flex items-center justify-between px-5 py-3 hover:bg-cream transition-colors">
                   <div className="flex items-center gap-3">
-                    <div className="w-8 h-8 rounded-full bg-blush-wash flex items-center justify-center text-leaf font-semibold text-sm">
+                    <div className="w-8 h-8 rounded-full bg-leaf-wash flex items-center justify-center text-leaf font-semibold text-sm">
                       {sub.email[0].toUpperCase()}
                     </div>
                     <div>

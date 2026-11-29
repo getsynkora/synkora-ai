@@ -142,7 +142,7 @@ function ApprovalCard({
               <button
                 onClick={() => respond('approved')}
                 disabled={responding}
-                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-md text-xs font-medium text-white bg-leaf hover:bg-forest disabled:opacity-50"
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-md text-xs font-medium text-paper bg-ink hover:bg-bark disabled:opacity-50"
               >
                 <CheckCircle className="w-3 h-3" />
                 {responding ? 'Processing…' : 'Approve'}

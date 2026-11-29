@@ -437,7 +437,7 @@ export function ChatScreen({ agentName = 'platform_engineer_agent' }: Props) {
                 {[0, 0.15, 0.3].map((delay, i) => (
                   <div
                     key={i}
-                    className="w-2 h-2 rounded-full bg-ash motion-safe:animate-bounce"
+                    className="w-2 h-2 rounded-full bg-ash motion-safe:animate-pulse"
                     style={{ animationDelay: `${delay}s` }}
                   />
                 ))}

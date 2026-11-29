@@ -22,7 +22,7 @@ export function IntegrationPromptCard({ provider, message, connect_url, type = '
     return (
       <p className="flex items-center gap-1.5 text-sm text-gold">
         <AlertCircle className="h-3.5 w-3.5 shrink-0" />
-        {label} —{' '}
+        {label}:{' '}
         <a href={connect_url} className="font-semibold underline underline-offset-2 hover:opacity-70">
           {action}
         </a>

@@ -145,7 +145,7 @@ export function CompilationStatus({ kbId }: CompilationStatusProps) {
         {compiling ? (
           <span className="flex items-center justify-center gap-2">
             <span className="w-3.5 h-3.5 border-2 border-white/30 border-t-white rounded-full motion-safe:animate-spin" />
-            Compiling...
+            Compiling…
           </span>
         ) : (
           'Recompile Wiki'

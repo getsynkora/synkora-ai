@@ -541,7 +541,7 @@ export default function HumanContactsPage() {
                 {saving ? (
                   <>
                     <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full motion-safe:animate-spin" />
-                    Saving...
+                    Saving…
                   </>
                 ) : (
                   showEditModal ? 'Update Contact' : 'Add Contact'
@@ -584,7 +584,7 @@ export default function HumanContactsPage() {
                 {deleting ? (
                   <>
                     <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full motion-safe:animate-spin" />
-                    Deleting...
+                    Deleting…
                   </>
                 ) : (
                   <>

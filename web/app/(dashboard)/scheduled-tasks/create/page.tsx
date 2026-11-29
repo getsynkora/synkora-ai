@@ -451,7 +451,7 @@ export default function CreateScheduledTaskPage() {
                   {loadingConnections ? (
                     <div className="flex items-center gap-2 rounded-[1.2rem] border border-black/10 bg-white/75 px-4 py-3 text-sm text-ink-mute">
                       <Loader2 className="h-4 w-4 motion-safe:animate-spin" />
-                      Loading connections...
+                      Loading connections…
                     </div>
                   ) : connections.length === 0 ? (
                     <div className="rounded-[1.2rem] border border-honey bg-sand-deep/80 p-4">
@@ -517,7 +517,7 @@ export default function CreateScheduledTaskPage() {
                   {loadingAgents ? (
                     <div className="flex items-center gap-2 rounded-[1.2rem] border border-black/10 bg-white/75 px-4 py-3 text-sm text-ink-mute">
                       <Loader2 className="h-4 w-4 motion-safe:animate-spin" />
-                      Loading agents...
+                      Loading agents…
                     </div>
                   ) : agents.length === 0 ? (
                     <div className="rounded-[1.2rem] border border-honey bg-sand-deep/80 p-4">
@@ -719,7 +719,7 @@ export default function CreateScheduledTaskPage() {
               {saving ? (
                 <>
                   <Loader2 className="w-4 h-4 motion-safe:animate-spin" />
-                  Creating...
+                  Creating…
                 </>
               ) : (
                 <>

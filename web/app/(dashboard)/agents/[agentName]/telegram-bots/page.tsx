@@ -257,11 +257,9 @@ export default function TelegramBotsPage() {
                   </div>
 
                   <div className="space-y-2 text-xs text-ink-soft">
-                    <div className="flex flex-wrap items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
                       {bot.telegram_bot_id && <span>Bot ID: {bot.telegram_bot_id}</span>}
-                      {bot.telegram_bot_id && <span className="text-black/20">•</span>}
                       <span>Mode: {bot.use_webhook ? "Webhook" : "Long Polling"}</span>
-                      <span className="text-black/20">•</span>
                       <span>Last connected: {formatDate(bot.last_connected_at)}</span>
                     </div>
                     {bot.last_error && (

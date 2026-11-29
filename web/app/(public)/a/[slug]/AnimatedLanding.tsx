@@ -107,12 +107,12 @@ export function AnimatedLanding({ data, slug }: { data: LandingData; slug: strin
     }
   }
 
-  const brandAccent = '#79dfbc'
-  const brandBg = '#f7f2e7'
-  const brandPanel = '#f4eee1'
-  const brandSurface = '#fffaf1'
-  const brandInk = '#171717'
-  const brandMuted = '#6d675f'
+  const brandAccent = 'rgb(var(--lime))'
+  const brandBg = '#f6f7f2'
+  const brandPanel = '#eef1ea'
+  const brandSurface = '#fbfcf7'
+  const brandInk = 'rgb(var(--ink))'
+  const brandMuted = '#5c7062'
   const accent = accent_color || brandAccent
   const pricingTiers = pricing ? [
     pricing.session_credits && { label: tt('tierSession'), credits: pricing.session_credits, tier: 'SESSION', desc: tt('tierSessionDesc') },
@@ -148,7 +148,7 @@ export function AnimatedLanding({ data, slug }: { data: LandingData; slug: strin
         <div className="max-w-6xl mx-auto px-6 h-16 flex items-center justify-between gap-6">
           <Link href="/" className="flex items-center gap-2.5 flex-shrink-0 hover:opacity-80 transition-opacity">
             {agent_avatar ? (
-              <img src={agent_avatar} alt={agent_name} className="w-8 h-8 rounded-xl object-cover ring-1 ring-black/10" loading="lazy" />
+              <img src={agent_avatar} alt={agent_name} className="w-8 h-8 rounded-xl object-cover ring-1 ring-black/10" />
             ) : (
               <div
                 className="w-8 h-8 rounded-xl flex items-center justify-center text-ink font-bold text-sm select-none"
@@ -260,7 +260,7 @@ export function AnimatedLanding({ data, slug }: { data: LandingData; slug: strin
 
           {pricing?.trial_messages && pricing.trial_messages > 0 ? (
             <p className="mt-4 text-sm text-ink-mute">
-              First {pricing.trial_messages} messages free, no credit card required
+              The first {pricing.trial_messages} messages are free
             </p>
           ) : null}
         </div>
@@ -268,20 +268,8 @@ export function AnimatedLanding({ data, slug }: { data: LandingData; slug: strin
         {/* Hero product screenshot */}
         {hero_image_url && (
           <div ref={heroImgRef} className="max-w-5xl mx-auto px-6 pb-0">
-            <div className="overflow-hidden rounded-t-[2rem] border border-black/10 bg-white/75 shadow-soft">
-              <div className="flex items-center gap-2 border-b border-black/10 bg-sand px-4 py-3">
-                <div className="flex gap-1.5">
-                  <div className="h-3 w-3 rounded-full bg-ink" />
-                  <div className="h-3 w-3 rounded-full bg-warn" />
-                  <div className="h-3 w-3 rounded-full bg-mint" />
-                </div>
-                <div className="flex-1 mx-4">
-                  <div className="mx-auto max-w-xs rounded-full border border-black/10 bg-white px-3 py-1 text-center text-xs text-ink-mute">
-                    {agent_name}
-                  </div>
-                </div>
-              </div>
-              <img src={hero_image_url} alt={agent_name} className="w-full object-cover" loading="lazy" />
+            <div className="overflow-hidden rounded-t-2xl border border-line bg-cream">
+              <img src={hero_image_url} alt={agent_name} className="w-full object-cover" fetchPriority="high" />
             </div>
           </div>
         )}
@@ -314,7 +302,7 @@ export function AnimatedLanding({ data, slug }: { data: LandingData; slug: strin
             <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-5">
               {validGallery.map((img, i) => (
                 <div key={i} className="gallery-img group relative aspect-video overflow-hidden rounded-[1.7rem] border border-black/10 bg-white/70 shadow-soft transition-shadow hover:shadow-soft cursor-pointer">
-                  <img src={img.url} alt={img.caption || ''} className="w-full h-full object-cover group-hover:scale-105 transition-transform motion-reduce:transition-none duration-500" loading="lazy" />
+                  <img src={img.url} alt={img.caption || ''} className="w-full h-full object-cover" loading="lazy" />
                   {img.caption && (
                     <div className="absolute bottom-0 left-0 right-0 translate-y-full bg-gradient-to-t from-black/65 to-transparent px-3 py-2 text-xs font-medium text-white transition-transform motion-reduce:transition-none duration-300 group-hover:translate-y-0">
                       {img.caption}
@@ -531,7 +519,7 @@ export function AnimatedLanding({ data, slug }: { data: LandingData; slug: strin
       {/* ── Final CTA ── */}
       <section
         className="final-cta-section px-6 py-24 text-center text-white"
-        style={{ background: 'linear-gradient(135deg, #171717 0%, #23221f 60%, #2d8b69 140%)' }}
+        style={{ background: 'rgb(var(--ink))' }}
       >
         <div className="max-w-2xl mx-auto">
           <h2 className="cta-line mb-4 text-3xl font-medium tracking-[-0.05em] md:text-5xl">Ready to get started?</h2>

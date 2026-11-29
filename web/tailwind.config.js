@@ -12,6 +12,7 @@ module.exports = {
         paper: { DEFAULT: 'rgb(var(--paper) / <alpha-value>)', dim: 'rgb(var(--paper-dim) / <alpha-value>)' },
         sand: { DEFAULT: 'rgb(var(--sand) / <alpha-value>)', deep: 'rgb(var(--sand-deep) / <alpha-value>)' },
         mint: 'rgb(var(--mint) / <alpha-value>)',
+        lime: { DEFAULT: 'rgb(var(--lime) / <alpha-value>)', hover: 'rgb(var(--lime-hover) / <alpha-value>)' },
         leaf: 'rgb(var(--leaf) / <alpha-value>)',
         honey: 'rgb(var(--honey) / <alpha-value>)',
         blush: 'rgb(var(--blush) / <alpha-value>)',
@@ -53,7 +54,9 @@ module.exports = {
       },
       boxShadow: { soft: 'var(--shadow-soft)' },
       fontFamily: {
-        sans: ['Inter', 'system-ui', 'sans-serif'],
+        sans: ['ui-sans-serif', 'system-ui', '-apple-system', 'Segoe UI', 'Roboto', 'Helvetica Neue', 'Arial', 'sans-serif'],
+        display: ['Iowan Old Style', 'Palatino Linotype', 'Palatino', 'Charter', 'Book Antiqua', 'Georgia', 'serif'],
+        mono: ['ui-monospace', 'SFMono-Regular', 'Menlo', 'Consolas', 'monospace'],
       },
     },
   },

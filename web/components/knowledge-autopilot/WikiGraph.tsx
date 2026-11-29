@@ -489,7 +489,7 @@ export function WikiGraph({ kbId }: WikiGraphProps) {
       <div className="flex h-full min-h-[32rem] items-center justify-center bg-ink">
         <div className="flex flex-col items-center gap-3">
           <div className="w-8 h-8 border-[3px] border-ink-soft border-b-primary-500 rounded-full motion-safe:animate-spin" />
-          <span className="text-xs font-bold text-ink-mute">Loading graph…</span>
+          <span className="text-xs font-bold text-paper-dim">Loading graph…</span>
         </div>
       </div>
     )
@@ -498,13 +498,13 @@ export function WikiGraph({ kbId }: WikiGraphProps) {
   if (!graphData || graphData.nodes.length === 0) {
     return (
       <div className="flex h-full min-h-[32rem] flex-col items-center justify-center gap-3 bg-ink">
-        <div className="w-16 h-16 rounded-2xl bg-ink flex items-center justify-center border border-ink-soft">
-          <svg aria-hidden="true" className="w-8 h-8 text-ink-soft" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+        <div className="w-16 h-16 rounded-2xl bg-ink flex items-center justify-center border border-white/10">
+          <svg aria-hidden="true" className="w-8 h-8 text-paper-dim" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M13.828 10.172a4 4 0 00-5.656 0l-4 4a4 4 0 105.656 5.656l1.102-1.101m-.758-4.899a4 4 0 005.656 0l4-4a4 4 0 00-5.656-5.656l-1.1 1.1" />
           </svg>
         </div>
-        <p className="text-sm font-bold text-ink-mute">No articles to visualize yet</p>
-        <p className="text-xs text-ink-soft">Compile your knowledge base first</p>
+        <p className="text-sm font-bold text-paper">No articles to visualize yet</p>
+        <p className="text-xs text-paper-dim">Compile your knowledge base first</p>
       </div>
     )
   }
@@ -513,6 +513,8 @@ export function WikiGraph({ kbId }: WikiGraphProps) {
     <div ref={containerRef} className="relative h-full min-h-[32rem] w-full select-none">
       <canvas
         ref={canvasRef}
+        role="img"
+        aria-label="Graph of the knowledge base's articles and the links between them"
         onClick={handleCanvasClick}
         onMouseMove={handleCanvasMouseMove}
         onMouseDown={handleMouseDown}

@@ -68,7 +68,7 @@ export default function MessagingBotsPage() {
           <div className="flex gap-3">
             <Link
               href="/messaging-bots/whatsapp/create"
-              className="px-6 py-3 bg-leaf text-white rounded-lg hover:bg-forest transition-colors font-medium flex items-center gap-2"
+              className="px-6 py-3 bg-ink text-paper rounded-lg hover:bg-bark transition-colors font-medium flex items-center gap-2"
             >
               
               Add WhatsApp Bot

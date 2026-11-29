@@ -76,7 +76,7 @@ export default function WidgetEditPage() {
   const [isActive, setIsActive] = useState(true);
 
   // Chat appearance
-  const [primaryColor, setPrimaryColor] = useState("#ff444f");
+  const [primaryColor, setPrimaryColor] = useState("#08240f");
   const [welcomeMessage, setWelcomeMessage] = useState("");
   const [chatPlaceholder, setChatPlaceholder] = useState("");
 
@@ -129,7 +129,7 @@ export default function WidgetEditPage() {
       setIsActive(widgetData.is_active ?? true);
       setIdentityVerificationRequired(widgetData.identity_verification_required ?? false);
       const theme = widgetData.theme_config || {};
-      setPrimaryColor(theme.chat_primary_color || "#ff444f");
+      setPrimaryColor(theme.chat_primary_color || "#08240f");
       setWelcomeMessage(theme.chat_welcome_message || "");
       setChatPlaceholder(theme.chat_placeholder || "");
       setTranslations(readTranslations(theme.translations));
@@ -180,7 +180,7 @@ export default function WidgetEditPage() {
         mobile_allowed: mobileAllowed,
         ...(fcmServerKey.trim() ? { fcm_server_key: fcmServerKey.trim() } : {}),
         theme_config: {
-          // Keep settings this page does not edit (title, branding, translations...).
+          // Keep settings this page does not edit (title, branding, translations…).
           ...(widget?.theme_config ?? {}),
           chat_primary_color: primaryColor,
           chat_welcome_message: welcomeMessage,
@@ -524,7 +524,7 @@ export default function WidgetEditPage() {
                     type="text"
                     value={primaryColor}
                     onChange={(e) => setPrimaryColor(e.target.value)}
-                    placeholder="#ff444f"
+                    placeholder="#08240f"
                     className={`w-32 font-mono ${compactInputClass}`}
                   />
                   <span className="text-xs text-ink-mute">Used for the toggle button, hero, and accents</span>

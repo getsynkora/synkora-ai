@@ -60,7 +60,7 @@ export function Header({ onMobileMenuToggle }: HeaderProps) {
   const loading = subscriptionLoading || balanceLoading
 
   return (
-    <header className="dashboard-app sticky top-0 z-30 flex h-16 items-center justify-between border-b border-black/10 bg-paper/80 px-4 md:px-6">
+    <header className="dashboard-app sticky top-0 z-30 flex h-14 items-center justify-between border-b border-line bg-paper/80 px-4 md:px-6">
       {/* Hamburger — mobile only */}
       <button
         className="rounded-xl border border-black/10 bg-white/60 p-2 text-ink-soft transition-colors hover:bg-white md:hidden"
@@ -76,7 +76,7 @@ export function Header({ onMobileMenuToggle }: HeaderProps) {
         <LanguageSwitcher />
 
         {/* Credits Badge */}
-        <div className="flex cursor-pointer items-center gap-1.5 rounded-full border border-black/10 bg-white/70 px-3 py-2 transition-colors hover:bg-white" onClick={() => router.push('/billing')}>
+        <div className="flex cursor-pointer items-center gap-1.5 rounded-full border border-line bg-cream px-3 py-1.5 transition-colors hover:bg-white" onClick={() => router.push('/billing')}>
           <div className={`h-2 w-2 flex-shrink-0 rounded-full ${hasSubscription ? 'bg-leaf' : 'bg-ash'}`}></div>
           <span className="hidden sm:inline text-sm text-ink-soft">{subscriptionName}</span>
           {loading ? (
@@ -92,7 +92,7 @@ export function Header({ onMobileMenuToggle }: HeaderProps) {
         {!hasSubscription && (
           <button
             onClick={handleUpgradeClick}
-            className="hidden rounded-full bg-ink px-4 py-2 text-sm font-medium text-paper transition-transform motion-reduce:transition-none hover:-translate-y-0.5 sm:inline-flex"
+            className="hidden rounded-full bg-ink px-3.5 py-1.5 text-sm font-medium text-paper transition-transform motion-reduce:transition-none hover:-translate-y-0.5 sm:inline-flex"
           >
             {t('upgrade')}
           </button>
@@ -105,9 +105,9 @@ export function Header({ onMobileMenuToggle }: HeaderProps) {
             aria-haspopup="menu"
             aria-expanded={menuOpen}
             onClick={() => setMenuOpen((open) => !open)}
-            className="flex items-center gap-2 rounded-full border border-black/10 bg-white/70 px-3 py-2 transition-colors hover:bg-white"
+            className="flex items-center gap-2 rounded-full border border-line bg-cream py-1 pl-1 pr-3 transition-colors hover:bg-white"
           >
-            <div className="flex h-8 w-8 items-center justify-center rounded-full bg-ink text-sm font-semibold text-white">
+            <div className="flex h-7 w-7 items-center justify-center rounded-full bg-ink text-xs font-semibold text-lime">
               {user?.name?.charAt(0).toUpperCase() || 'U'}
             </div>
             <span className="text-sm font-medium text-ink-soft">{user?.name || t('defaultUser')}</span>

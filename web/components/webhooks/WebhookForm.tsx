@@ -365,7 +365,7 @@ export function WebhookForm({ agentName, onSuccess, onCancel }: WebhookFormProps
             {saving ? (
               <>
                 <Loader2 className="w-4 h-4 motion-safe:animate-spin" />
-                Creating...
+                Creating…
               </>
             ) : (
               <>

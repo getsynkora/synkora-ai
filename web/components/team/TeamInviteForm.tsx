@@ -99,7 +99,7 @@ export function TeamInviteForm({ onInvite, onCancel, isLoading = false }: TeamIn
           <button
             type="submit"
             disabled={isLoading}
-            className="px-4 py-2 bg-leaf text-white rounded-md hover:bg-forest focus:outline-none focus:ring-2 focus:ring-leaf disabled:opacity-50 disabled:cursor-not-allowed"
+            className="px-4 py-2 bg-ink text-paper rounded-md hover:bg-bark focus:outline-none focus:ring-2 focus:ring-leaf disabled:opacity-50 disabled:cursor-not-allowed"
           >
             {isLoading ? 'Sending…' : 'Send Invitation'}
           </button>

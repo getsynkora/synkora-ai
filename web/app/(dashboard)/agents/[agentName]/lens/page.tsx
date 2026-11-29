@@ -167,7 +167,7 @@ function DonutCard({
                 </Pie>
                 <Tooltip
                   formatter={(v: number) => [legendFormatter({ name: '', value: v }), '']}
-                  contentStyle={{ backgroundColor: '#fff', border: '1px solid #e5e7eb', borderRadius: 8, fontSize: 12 }}
+                  contentStyle={{ backgroundColor: 'rgb(var(--white))', border: '1px solid rgb(var(--line))', borderRadius: 8, fontSize: 12 }}
                 />
               </PieChart>
             </ResponsiveContainer>
@@ -273,10 +273,10 @@ function CompactionView({ data }: { data: LensCompactionAnalyticsResponse }) {
           <ResponsiveContainer width="100%" height={220}>
             <LineChart data={trendData} margin={{ top: 0, right: 16, bottom: 0, left: 0 }}>
               <CartesianGrid strokeDasharray="3 3" stroke="#f3f4f6" />
-              <XAxis dataKey="date" tick={{ fontSize: 11, fill: '#6b7280' }} axisLine={false} tickLine={false} />
-              <YAxis tick={{ fontSize: 11, fill: '#6b7280' }} axisLine={false} tickLine={false} />
+              <XAxis dataKey="date" tick={{ fontSize: 11, fill: 'rgb(var(--ash))' }} axisLine={false} tickLine={false} />
+              <YAxis tick={{ fontSize: 11, fill: 'rgb(var(--ash))' }} axisLine={false} tickLine={false} />
               <Tooltip
-                contentStyle={{ backgroundColor: '#fff', border: '1px solid #e5e7eb', borderRadius: 8, fontSize: 12 }}
+                contentStyle={{ backgroundColor: 'rgb(var(--white))', border: '1px solid rgb(var(--line))', borderRadius: 8, fontSize: 12 }}
               />
               <Line type="monotone" dataKey="events" stroke="#e11d48" strokeWidth={2} dot={false} name="Pruning events" />
               <Line type="monotone" dataKey="data_bearing" stroke="#f59e0b" strokeWidth={2} dot={false} name="Data tools trimmed" strokeDasharray="4 2" />
@@ -409,10 +409,10 @@ function CacheView({ data }: { data: LensCacheAnalyticsResponse }) {
           <ResponsiveContainer width="100%" height={220}>
             <LineChart data={trendData} margin={{ top: 0, right: 16, bottom: 0, left: 0 }}>
               <CartesianGrid strokeDasharray="3 3" stroke="#f3f4f6" />
-              <XAxis dataKey="date" tick={{ fontSize: 11, fill: '#6b7280' }} axisLine={false} tickLine={false} />
-              <YAxis tick={{ fontSize: 11, fill: '#6b7280' }} axisLine={false} tickLine={false} unit="%" domain={[0, 100]} />
+              <XAxis dataKey="date" tick={{ fontSize: 11, fill: 'rgb(var(--ash))' }} axisLine={false} tickLine={false} />
+              <YAxis tick={{ fontSize: 11, fill: 'rgb(var(--ash))' }} axisLine={false} tickLine={false} unit="%" domain={[0, 100]} />
               <Tooltip
-                contentStyle={{ backgroundColor: '#fff', border: '1px solid #e5e7eb', borderRadius: 8, fontSize: 12 }}
+                contentStyle={{ backgroundColor: 'rgb(var(--white))', border: '1px solid rgb(var(--line))', borderRadius: 8, fontSize: 12 }}
                 formatter={(v: number) => [`${v}%`, 'Cache hit rate']}
               />
               <Line type="monotone" dataKey="hit_rate" stroke="#10b981" strokeWidth={2} dot={false} name="Hit rate %" />
@@ -1058,7 +1058,7 @@ export default function LensOverviewPage() {
                         margin={{ top: 0, right: 16, bottom: 0, left: 140 }}
                       >
                         <CartesianGrid strokeDasharray="3 3" stroke="#f3f4f6" horizontal={false} />
-                        <XAxis type="number" tick={{ fontSize: 11, fill: '#6b7280' }} axisLine={false} tickLine={false} />
+                        <XAxis type="number" tick={{ fontSize: 11, fill: 'rgb(var(--ash))' }} axisLine={false} tickLine={false} />
                         <YAxis
                           type="category"
                           dataKey="name"
@@ -1068,7 +1068,7 @@ export default function LensOverviewPage() {
                           width={136}
                         />
                         <Tooltip
-                          contentStyle={{ backgroundColor: '#fff', border: '1px solid #e5e7eb', borderRadius: 8, fontSize: 12 }}
+                          contentStyle={{ backgroundColor: 'rgb(var(--white))', border: '1px solid rgb(var(--line))', borderRadius: 8, fontSize: 12 }}
                           formatter={(v: number, name: string) => [v, name === 'calls' ? 'Total calls' : 'Failures']}
                         />
                         <Bar dataKey="calls" fill="#e11d48" radius={[0, 4, 4, 0]} maxBarSize={20} />
@@ -1327,7 +1327,7 @@ export default function LensOverviewPage() {
                     { name: 'Failure', value: quality.outcomes.failure },
                     { name: 'Unknown', value: quality.outcomes.unknown },
                   ].filter(d => d.value > 0)}
-                  colors={['#10b981', '#f59e0b', '#ef4444', '#9ca3af']}
+                  colors={['#10b981', 'rgb(var(--warn))', 'rgb(var(--danger))', '#9ca3af']}
                   totalLabel="sessions"
                   totalValue={String(quality.outcomes.total_sessions)}
                   legendFormatter={(item) => String(item.value)}
@@ -1460,7 +1460,7 @@ export default function LensOverviewPage() {
                             <button
                               onClick={() => handleTriggerRun(ds.dataset_id)}
                               disabled={runTriggering === ds.dataset_id}
-                              className="inline-flex items-center gap-1 px-2.5 py-1 bg-leaf hover:bg-forest disabled:opacity-50 text-white rounded text-xs font-medium transition-colors"
+                              className="inline-flex items-center gap-1 px-2.5 py-1 bg-ink hover:bg-bark disabled:opacity-50 text-paper rounded text-xs font-medium transition-colors"
                               title="Run eval"
                             >
                               <Play size={11} />{runTriggering === ds.dataset_id ? '...' : 'Run'}

@@ -380,9 +380,9 @@ export default function CapabilitySelector({
                                   onChange={(e) => handleOAuthAppSelect(provider, e.target.value ? Number(e.target.value) : null)}
                                   className="w-full text-sm rounded-lg px-3 py-2 pr-8 cursor-pointer focus:ring-2 focus:ring-primary-500 focus:outline-none"
                                   style={{
-                                    backgroundColor: '#ffffff',
+                                    backgroundColor: 'rgb(var(--white))',
                                     color: 'rgb(var(--ink))',
-                                    border: '1px solid #d1d5db',
+                                    border: '1px solid rgb(var(--taupe))',
                                   }}
                                 >
                                   <option value="" style={{ color: 'rgb(var(--steel))' }}>Select {providerLabel} app…</option>

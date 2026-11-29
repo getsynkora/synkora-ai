@@ -34,10 +34,10 @@ export default function AnimatedFeatures() {
         <div className="grid gap-8 md:grid-cols-3">
           {features.map(({ Icon, title, description }) => (
             <div key={title} className="rounded-2xl border border-ink/10 bg-white p-8 shadow-soft">
-              <div className="mb-6 flex h-14 w-14 items-center justify-center rounded-xl bg-sand-deep">
-                <Icon className="h-6 w-6 text-ink" aria-hidden="true" />
-              </div>
-              <h3 className="mb-3 text-xl font-semibold tracking-[-0.03em] text-ink">{title}</h3>
+              <h3 className="mb-3 flex items-center gap-2.5 text-xl font-semibold tracking-[-0.03em] text-ink">
+                <Icon className="h-5 w-5 flex-none text-leaf" aria-hidden="true" />
+                {title}
+              </h3>
               <p className="leading-relaxed text-ink-soft">{description}</p>
             </div>
           ))}

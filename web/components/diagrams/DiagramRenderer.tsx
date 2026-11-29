@@ -110,7 +110,7 @@ export function DiagramRenderer({ diagram }: DiagramRendererProps) {
         <div className="flex items-center justify-center h-48 bg-white">
           <div className="flex items-center gap-2 text-sm text-ink-mute">
             <div className="w-4 h-4 border-2 border-ash border-t-transparent rounded-full motion-safe:animate-spin" />
-            Loading diagram...
+            Loading diagram…
           </div>
         </div>
       </div>

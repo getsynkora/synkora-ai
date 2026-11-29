@@ -136,7 +136,7 @@ export function ActivityFeed({ events, isLive }: ActivityFeedProps) {
         {visibleEvents.length === 0 && (
           <div className="flex h-full items-center justify-center px-4 py-10">
             <p className="rounded-[1rem] border border-dashed border-line bg-white/80 px-4 py-3 text-center text-xs font-medium text-clay">
-              Waiting for events...
+              Waiting for events…
             </p>
           </div>
         )}

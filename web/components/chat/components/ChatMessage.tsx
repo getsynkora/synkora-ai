@@ -222,15 +222,18 @@ interface ChatMessageProps {
   formSubmissionDisabled?: boolean
 }
 
+// The user's initial, drawn here: no generated face, and the name never leaves the browser
 function UserInitialAvatar({ name }: { name?: string }) {
   const t = useTranslations('chat.message')
-  const seed = encodeURIComponent(name?.trim() || 'User')
+  const label = name?.trim() || t('user')
   return (
-    <img
-      src={`https://api.dicebear.com/9.x/adventurer/svg?seed=${seed}&backgroundColor=b6e3f4,c0aede,d1d4f9,ffd5dc,ffdfbf`}
-      alt={name || t('user')}
-      className="h-full w-full object-cover"
-    />
+    <span
+      role="img"
+      aria-label={label}
+      className="flex h-full w-full items-center justify-center bg-ink text-sm font-semibold text-lime"
+    >
+      {label.charAt(0).toUpperCase()}
+    </span>
   )
 }
 
@@ -277,8 +280,8 @@ function TableWithExport({ children, ...props }: any) {
     setExporting('pdf')
     try {
       const { headers, rows } = extractTableData()
-      const thStyle = 'text-align:left;padding:8px 12px;border:1px solid #d1d5db;background:#f3f4f6;font-size:12px;font-weight:600;color:#374151;'
-      const tdStyle = 'padding:8px 12px;border:1px solid #d1d5db;font-size:12px;color:#374151;'
+      const thStyle = 'text-align:left;padding:8px 12px;border:1px solid rgb(var(--taupe));background:#f3f4f6;font-size:12px;font-weight:600;color:#374151;'
+      const tdStyle = 'padding:8px 12px;border:1px solid rgb(var(--taupe));font-size:12px;color:#374151;'
       const tableHtml = `
         <table style="border-collapse:collapse;width:100%;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;">
           <thead><tr>${headers.map(h => `<th style="${thStyle}">${h}</th>`).join('')}</tr></thead>
@@ -621,8 +624,8 @@ export const ChatMessage = memo(function ChatMessage({
                     className="inline-block w-[3px] rounded-full origin-bottom"
                     style={{
                       height: '100%',
-                      backgroundColor: '#ff444f',
-                      boxShadow: '0 0 5px #ff444faa',
+                      backgroundColor: 'rgb(var(--lime))',
+                      boxShadow: '0 0 5px rgb(var(--lime) / 0.67)',
                       animation: `synkora-bar 0.75s ease-in-out ${delay}ms infinite`,
                     }}
                   />
@@ -811,8 +814,8 @@ export const ChatMessage = memo(function ChatMessage({
                   className="inline-block w-[3px] rounded-full origin-bottom"
                   style={{
                     height: '100%',
-                    backgroundColor: '#ff444f',
-                    boxShadow: '0 0 5px #ff444faa',
+                    backgroundColor: 'rgb(var(--lime))',
+                    boxShadow: '0 0 5px rgb(var(--lime) / 0.67)',
                     animation: `synkora-bar 0.75s ease-in-out ${delay}ms infinite`,
                   }}
                 />

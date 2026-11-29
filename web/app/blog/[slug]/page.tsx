@@ -213,7 +213,7 @@ export default async function BlogPostPage({
                         key={p.slug}
                         href={`/blog/${p.slug}`}
                         className="group block px-7 py-6 transition-colors hover:bg-sand-deep"
-                        style={{ borderTop: i === 0 ? 'none' : '1px solid #d8d2c8' }}
+                        style={{ borderTop: i === 0 ? 'none' : '1px solid rgb(var(--line))' }}
                       >
                         <div className="flex items-start gap-4">
                           <span className="mt-0.5 shrink-0 text-night transition-colors group-hover:text-leaf">

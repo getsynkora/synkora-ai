@@ -294,7 +294,7 @@ export default function CreateAppStoreSourcePage() {
                     loadKnowledgeBases()
                   }}
                   disabled={!formData.app_id || !formData.app_name}
-                  className="px-6 py-2 bg-leaf text-white rounded-lg hover:bg-forest transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                  className="px-6 py-2 bg-ink text-paper rounded-lg hover:bg-bark transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   Continue
                 </button>
@@ -329,7 +329,7 @@ export default function CreateAppStoreSourcePage() {
                       <p className="text-ink-soft mb-4">No knowledge bases found</p>
                       <Link
                         href="/knowledge-bases/create"
-                        className="inline-flex items-center gap-2 px-4 py-2 bg-leaf text-white rounded-lg hover:bg-forest transition-colors"
+                        className="inline-flex items-center gap-2 px-4 py-2 bg-ink text-paper rounded-lg hover:bg-bark transition-colors"
                       >
                         Create Knowledge Base
                       </Link>
@@ -385,7 +385,7 @@ export default function CreateAppStoreSourcePage() {
                   type="button"
                   onClick={() => setCurrentStep(3)}
                   disabled={!formData.knowledge_base_id}
-                  className="px-6 py-2 bg-leaf text-white rounded-lg hover:bg-forest transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                  className="px-6 py-2 bg-ink text-paper rounded-lg hover:bg-bark transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   Continue
                 </button>
@@ -459,7 +459,7 @@ export default function CreateAppStoreSourcePage() {
                 <button
                   type="button"
                   onClick={() => setCurrentStep(4)}
-                  className="px-6 py-2 bg-leaf text-white rounded-lg hover:bg-forest transition-colors"
+                  className="px-6 py-2 bg-ink text-paper rounded-lg hover:bg-bark transition-colors"
                 >
                   Continue
                 </button>
@@ -553,12 +553,12 @@ export default function CreateAppStoreSourcePage() {
                 <button
                   type="submit"
                   disabled={loading || formData.languages.length === 0 || formData.countries.length === 0}
-                  className="px-6 py-2 bg-leaf text-white rounded-lg hover:bg-forest transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-2"
+                  className="px-6 py-2 bg-ink text-paper rounded-lg hover:bg-bark transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-2"
                 >
                   {loading ? (
                     <>
                       <div className="w-5 h-5 border-2 border-white border-t-transparent rounded-full motion-safe:animate-spin" />
-                      Creating...
+                      Creating…
                     </>
                   ) : (
                     <>

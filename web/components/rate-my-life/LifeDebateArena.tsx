@@ -46,7 +46,7 @@ function ThinkingIndicator({ color, name }: { color: string; name: string }) {
           {[0, 1, 2].map((i) => (
             <div
               key={i}
-              className="w-2 h-2 rounded-full motion-safe:animate-bounce"
+              className="w-2 h-2 rounded-full motion-safe:animate-pulse"
               style={{
                 backgroundColor: color,
                 animationDelay: `${i * 150}ms`,
@@ -306,7 +306,7 @@ export function LifeDebateArena({
                       S
                     </div>
                     <span className="text-xs font-semibold text-gold">
-                      Synthesizing verdict...
+                      Synthesizing verdict…
                     </span>
                   </div>
                 )}

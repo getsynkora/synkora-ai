@@ -93,8 +93,8 @@ function VerifyEmailContent() {
           {isVerifying ? (
             <div className="text-center py-8">
               <div className="inline-block motion-safe:animate-pulse">
-                <div className="h-2 w-48 bg-blush-wash rounded mb-3"></div>
-                <div className="h-2 w-32 bg-blush-wash rounded mx-auto"></div>
+                <div className="h-2 w-48 bg-leaf-wash rounded mb-3"></div>
+                <div className="h-2 w-32 bg-leaf-wash rounded mx-auto"></div>
               </div>
             </div>
           ) : isSuccess ? (

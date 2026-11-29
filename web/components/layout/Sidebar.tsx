@@ -6,6 +6,7 @@ import { usePathname } from 'next/navigation'
 import { useAuthStore } from '@/lib/store/authStore'
 import { usePermissions } from '@/hooks/usePermissions'
 import { cn } from '@/lib/utils/cn'
+import { SynkoraMark } from '@/components/brand/SynkoraMark'
 
 interface NavItem {
   name: string
@@ -406,20 +407,20 @@ export function Sidebar({ mobileOpen = false, onMobileClose }: SidebarProps) {
         href={item.href}
         prefetch={false}
         className={cn(
-          'relative flex items-center gap-3 overflow-hidden rounded-[1.2rem] transition-[color,background-color,border-color,box-shadow,opacity,transform]',
-          isChild ? 'px-3 py-1.5' : showLabels ? 'px-4 py-3.5' : 'mx-auto w-16 justify-center px-0 py-4',
+          'relative flex items-center gap-3 overflow-hidden rounded-lg transition-[color,background-color,border-color,box-shadow,opacity,transform]',
+          isChild ? 'px-3 py-1' : showLabels ? 'px-3 py-1.5' : 'mx-auto w-11 justify-center px-0 py-1.5',
           isActive
-            ? 'border border-white/10 bg-white/[0.12] text-paper shadow-soft'
-            : 'text-taupe hover:bg-white/[0.06] hover:text-paper'
+            ? 'bg-lime/[0.14] text-paper'
+            : 'text-paper-dim hover:bg-white/[0.06] hover:text-paper'
         )}
       >
         {isActive && (
-          <span className="absolute left-0 top-1/2 h-8 w-1 -translate-y-1/2 rounded-r-full bg-mint" aria-hidden="true" />
+          <span className="absolute left-0 top-1/2 h-5 w-1 -translate-y-1/2 rounded-r-full bg-lime" aria-hidden="true" />
         )}
         <div className={cn(
           'flex flex-shrink-0 items-center justify-center rounded-full transition-colors',
-          isChild ? 'h-7 w-7' : 'h-10 w-10',
-          isActive ? 'bg-white/[0.1] text-paper' : 'text-current'
+          isChild ? 'h-6 w-6' : 'h-7 w-7',
+          isActive ? 'text-lime' : 'text-current'
         )}>
           {item.icon}
         </div>
@@ -427,7 +428,7 @@ export function Sidebar({ mobileOpen = false, onMobileClose }: SidebarProps) {
           <span className={cn(
             'whitespace-nowrap',
             isChild ? 'text-xs' : 'text-sm',
-            isActive ? 'font-semibold text-cream' : 'font-medium'
+            isActive ? 'font-semibold text-paper' : 'font-medium'
           )}>
             {item.name}
           </span>
@@ -445,19 +446,19 @@ export function Sidebar({ mobileOpen = false, onMobileClose }: SidebarProps) {
         <button
           onClick={() => showLabels && toggleGroup(group.name)}
           className={cn(
-            'relative w-full flex items-center gap-3 overflow-hidden px-3 py-3 rounded-[1.2rem] transition-[color,background-color,border-color,box-shadow,opacity,transform]',
-            showLabels ? 'px-4 py-3.5' : 'mx-auto w-16 justify-center px-0 py-4',
+            'relative w-full flex items-center gap-3 overflow-hidden px-3 py-3 rounded-lg transition-[color,background-color,border-color,box-shadow,opacity,transform]',
+            showLabels ? 'px-3 py-1.5' : 'mx-auto w-11 justify-center px-0 py-1.5',
             hasActiveChild
-              ? 'border border-white/10 bg-white/[0.1] text-paper'
-              : 'text-taupe hover:bg-white/[0.06] hover:text-paper'
+              ? 'bg-lime/[0.14] text-paper'
+              : 'text-paper-dim hover:bg-white/[0.06] hover:text-paper'
           )}
         >
           {hasActiveChild && (
-            <span className="absolute left-0 top-1/2 h-8 w-1 -translate-y-1/2 rounded-r-full bg-mint" aria-hidden="true" />
+            <span className="absolute left-0 top-1/2 h-5 w-1 -translate-y-1/2 rounded-r-full bg-lime" aria-hidden="true" />
           )}
           <div className={cn(
-            'flex h-10 w-10 flex-shrink-0 items-center justify-center rounded-full transition-colors',
-            hasActiveChild ? 'bg-white/[0.1] text-paper' : 'text-current'
+            'flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-full transition-colors',
+            hasActiveChild ? 'text-lime' : 'text-current'
           )}>
             {group.icon}
           </div>
@@ -465,7 +466,7 @@ export function Sidebar({ mobileOpen = false, onMobileClose }: SidebarProps) {
             <>
               <span className={cn(
                 'flex-1 whitespace-nowrap text-left text-sm',
-                hasActiveChild ? 'font-semibold text-cream' : 'font-medium'
+                hasActiveChild ? 'font-semibold text-paper' : 'font-medium'
               )}>
                 {group.name}
               </span>
@@ -506,35 +507,33 @@ export function Sidebar({ mobileOpen = false, onMobileClose }: SidebarProps) {
       {/* Sidebar panel */}
       <div
         className={cn(
-          'h-screen flex flex-col border-r border-white/8 bg-ink py-6 shadow-soft transition-[color,background-color,border-color,box-shadow,opacity,transform] duration-300 flex-shrink-0',
+          'h-screen flex flex-col border-r border-white/8 bg-ink py-4 shadow-soft transition-[color,background-color,border-color,box-shadow,opacity,transform] duration-300 flex-shrink-0',
           // Mobile: fixed overlay; desktop: static in flex flow
           'fixed inset-y-0 left-0 z-50 md:relative md:inset-y-auto md:left-auto md:z-auto',
           // Mobile slide animation; desktop always visible
           mobileOpen ? 'translate-x-0' : '-translate-x-full md:translate-x-0',
           // Width: mobile always w-64; desktop responsive
-          'w-64',
-          isExpanded || isPinned ? 'md:w-64' : 'md:w-24',
+          'w-60',
+          isExpanded || isPinned ? 'md:w-60' : 'md:w-[68px]',
         )}
         onMouseEnter={handleMouseEnter}
         onMouseLeave={handleMouseLeave}
       >
         {/* Logo and Pin Button */}
-        <div className="mb-8 px-5">
+        <div className="mb-5 px-4">
           <div className={cn('flex items-center', showLabels ? 'justify-between' : 'justify-center')}>
             <div className="flex items-center gap-3">
-              <div className="flex h-10 w-10 flex-shrink-0 items-center justify-center rounded-full bg-paper text-ink shadow-soft">
-                <svg aria-hidden="true" className="h-5 w-5" fill="currentColor" viewBox="0 0 24 24">
-                  <path d="M13 10V3L4 14h7v7l9-11h-7z" />
-                </svg>
+              <div className="flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-lg bg-lime text-ink">
+                <SynkoraMark className="h-5 w-5" />
               </div>
               {showLabels && (
                 <div className="flex flex-col">
                   <div className="flex items-center gap-3">
-                    <span className="whitespace-nowrap text-[1.35rem] font-semibold text-paper">
-                      SYNKORA
+                    <span className="whitespace-nowrap text-[1.15rem] font-semibold tracking-[-0.03em] text-paper font-display">
+                      Synkora
                     </span>
                   </div>
-                  <span className="mt-1 text-[10px] text-ash">Enterprise platform</span>
+                  <span className="mt-0.5 text-[11px] text-ash">Enterprise platform</span>
                 </div>
               )}
             </div>
@@ -547,7 +546,7 @@ export function Sidebar({ mobileOpen = false, onMobileClose }: SidebarProps) {
               >
                 <div className={cn(
                   'relative w-10 h-5 rounded-full transition-colors',
-                  isPinned ? 'bg-paper' : 'bg-white/18'
+                  isPinned ? 'bg-lime' : 'bg-white/18'
                 )}>
                   <div className={cn(
                     'absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-ink transition-transform motion-reduce:transition-none',
@@ -573,23 +572,23 @@ export function Sidebar({ mobileOpen = false, onMobileClose }: SidebarProps) {
 
         {/* Navigation */}
         <nav className={cn(
-          'flex-1 flex flex-col overflow-y-auto',
-          showLabels ? 'space-y-2.5 px-4' : 'space-y-2 px-3'
+          'flex-1 flex flex-col overflow-y-auto [&>*]:shrink-0',
+          showLabels ? 'space-y-0.5 px-3' : 'space-y-0.5 px-2'
         )}>
           {navigation.map((entry) =>
             isGroup(entry) ? renderNavGroup(entry) : renderNavItem(entry)
           )}
 
           {/* Settings Section */}
-          <div className="mt-2.5 border-t border-white/10 pt-2.5">
+          <div className="mt-2 border-t border-white/10 pt-2">
             {showLabels && (
-              <div className="mb-1.5 px-4">
+              <div className="mb-1 px-3">
                 <span className="text-xs font-semibold text-ash">
                   Settings
                 </span>
               </div>
             )}
-            <div className={cn('space-y-1', showLabels ? '' : 'space-y-2')}>
+            <div className="space-y-0.5">
               {settingsNavigation.map((item) => {
                 if (item.permission && !hasPermission(item.permission.resource, item.permission.action)) {
                   return null
@@ -604,26 +603,26 @@ export function Sidebar({ mobileOpen = false, onMobileClose }: SidebarProps) {
                     href={item.href}
                     prefetch={false}
                     className={cn(
-                      'relative flex items-center gap-3 overflow-hidden rounded-[1.2rem] transition-[color,background-color,border-color,box-shadow,opacity,transform]',
-                      showLabels ? 'px-4 py-1.5' : 'mx-auto w-16 justify-center px-0 py-4',
+                      'relative flex items-center gap-3 overflow-hidden rounded-lg transition-[color,background-color,border-color,box-shadow,opacity,transform]',
+                      showLabels ? 'px-3 py-1.5' : 'mx-auto w-11 justify-center px-0 py-1.5',
                       isActive
-                        ? 'border border-white/10 bg-white/[0.12] text-paper shadow-soft'
-                        : 'text-taupe hover:bg-white/[0.06] hover:text-paper'
+                        ? 'bg-lime/[0.14] text-paper'
+                        : 'text-paper-dim hover:bg-white/[0.06] hover:text-paper'
                     )}
                   >
                     {isActive && (
-                      <span className="absolute left-0 top-1/2 h-6 w-1 -translate-y-1/2 rounded-r-full bg-mint" aria-hidden="true" />
+                      <span className="absolute left-0 top-1/2 h-5 w-1 -translate-y-1/2 rounded-r-full bg-lime" aria-hidden="true" />
                     )}
                     <div className={cn(
                       'flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-full transition-colors',
-                      isActive ? 'bg-white/[0.1] text-paper' : 'text-current'
+                      isActive ? 'text-lime' : 'text-current'
                     )}>
                       {item.icon}
                     </div>
                     {showLabels && (
                       <span className={cn(
                         'whitespace-nowrap text-sm',
-                        isActive ? 'font-semibold text-cream' : 'font-medium'
+                        isActive ? 'font-semibold text-paper' : 'font-medium'
                       )}>
                         {item.name}
                       </span>
@@ -636,9 +635,9 @@ export function Sidebar({ mobileOpen = false, onMobileClose }: SidebarProps) {
         </nav>
 
         {/* User Section */}
-        <div className={cn('mt-auto', showLabels ? 'px-4' : 'px-3')}>
-          <div className={cn(showLabels ? 'flex items-center gap-3 rounded-[1.2rem] border border-white/10 bg-white/[0.06] p-4 transition-colors hover:bg-white/[0.1]' : 'flex justify-center')}>
-          <div className="flex h-10 w-10 flex-shrink-0 items-center justify-center rounded-full bg-paper text-sm font-semibold text-ink">
+        <div className={cn('mt-3', showLabels ? 'px-3' : 'px-2')}>
+          <div className={cn(showLabels ? 'flex items-center gap-2.5 rounded-lg border border-white/10 bg-white/[0.06] p-2.5 transition-colors hover:bg-white/[0.1]' : 'flex justify-center')}>
+          <div className="flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-full bg-lime text-xs font-semibold text-ink">
             {user?.name?.charAt(0).toUpperCase() || 'U'}
           </div>
           {showLabels && (

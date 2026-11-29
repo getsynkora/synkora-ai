@@ -443,7 +443,7 @@ export default function SAMLConfigPage() {
             {saving ? (
               <>
                 <LoadingSpinner size="sm" />
-                Saving...
+                Saving…
               </>
             ) : (
               config ? 'Update Configuration' : 'Save Configuration'

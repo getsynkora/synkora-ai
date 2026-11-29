@@ -1,60 +1,50 @@
 'use client'
 
 import Link from 'next/link'
-import { Zap } from 'lucide-react'
+import { SynkoraMark } from '@/components/brand/SynkoraMark'
 
 export default function Footer() {
   return (
-    <footer className="relative overflow-hidden bg-ink px-6 py-12 text-white">
-      <div className="pointer-events-none absolute inset-0 overflow-hidden">
-
-        <div className="absolute left-[12%] top-[22%] h-px w-[24%] bg-gradient-to-r from-transparent via-white/10 to-transparent" />
-        <div className="absolute right-[14%] top-[34%] h-px w-[18%] bg-gradient-to-r from-transparent via-mint/25 to-transparent" />
-        <div className="absolute left-[28%] bottom-[24%] h-px w-[20%] bg-gradient-to-r from-transparent via-white/8 to-transparent" />
-
-        <div className="absolute left-1/2 top-[18%] h-[420px] w-[420px] -translate-x-1/2 rounded-full border border-white/[0.05]" />
-        <div className="absolute left-1/2 top-[18%] h-[300px] w-[300px] -translate-x-1/2 rounded-full border border-white/[0.04]" />
-      </div>
-
+    <footer className="relative overflow-hidden bg-ink px-6 pt-12 text-paper">
       <div className="relative mx-auto max-w-7xl">
         <div className="mb-10 grid grid-cols-2 gap-8 md:grid-cols-6">
           <div className="col-span-2 md:col-span-1">
             <Link href="/" className="mb-4 flex items-center gap-2">
-              <div className="flex h-9 w-9 items-center justify-center rounded-full bg-mint text-ink shadow-soft">
-                <Zap className="h-5 w-5" />
+              <div className="flex h-9 w-9 items-center justify-center rounded-[10px] bg-lime text-ink">
+                <SynkoraMark className="h-6 w-6" />
               </div>
-              <span className="text-xl font-semibold tracking-[0.08em]">Synkora</span>
+              <span className="font-display text-xl font-semibold tracking-[-0.03em]">Synkora</span>
             </Link>
-            <p className="text-sm leading-relaxed text-taupe">
+            <p className="text-sm leading-relaxed text-paper-dim">
               The open-source enterprise AI agent platform. SAML/OIDC SSO, RBAC, audit logs, and full self-hosting. MIT licensed.
             </p>
           </div>
 
           <div>
-            <h4 className="mb-4 text-sm font-semibold text-white">Product</h4>
+            <h4 className="mb-4 text-sm font-semibold text-paper">Product</h4>
             <ul className="space-y-2.5">
               <li>
-                <Link href="/how-it-works" className="text-sm text-taupe transition-colors hover:text-white">
+                <Link href="/how-it-works" className="text-sm text-paper-dim transition-colors hover:text-paper">
                   How It Works
                 </Link>
               </li>
               <li>
-                <Link href="/pricing" className="text-sm text-taupe transition-colors hover:text-white">
+                <Link href="/pricing" className="text-sm text-paper-dim transition-colors hover:text-paper">
                   Pricing
                 </Link>
               </li>
               <li>
-                <Link href="/use-cases" className="text-sm text-taupe transition-colors hover:text-white">
+                <Link href="/use-cases" className="text-sm text-paper-dim transition-colors hover:text-paper">
                   Use Cases
                 </Link>
               </li>
               <li>
-                <Link href="/alternatives" className="text-sm text-taupe transition-colors hover:text-white">
+                <Link href="/alternatives" className="text-sm text-paper-dim transition-colors hover:text-paper">
                   Alternatives
                 </Link>
               </li>
               <li>
-                <Link href="/docs" className="text-sm text-taupe transition-colors hover:text-white">
+                <Link href="/docs" className="text-sm text-paper-dim transition-colors hover:text-paper">
                   Documentation
                 </Link>
               </li>
@@ -62,20 +52,20 @@ export default function Footer() {
           </div>
 
           <div>
-            <h4 className="mb-4 text-sm font-semibold text-white">Company</h4>
+            <h4 className="mb-4 text-sm font-semibold text-paper">Company</h4>
             <ul className="space-y-2.5">
               <li>
-                <Link href="/about" className="text-sm text-taupe transition-colors hover:text-white">
+                <Link href="/about" className="text-sm text-paper-dim transition-colors hover:text-paper">
                   About
                 </Link>
               </li>
               <li>
-                <Link href="/contact" className="text-sm text-taupe transition-colors hover:text-white">
+                <Link href="/contact" className="text-sm text-paper-dim transition-colors hover:text-paper">
                   Contact
                 </Link>
               </li>
               <li>
-                <Link href="/blog" className="text-sm text-taupe transition-colors hover:text-white">
+                <Link href="/blog" className="text-sm text-paper-dim transition-colors hover:text-paper">
                   Blog
                 </Link>
               </li>
@@ -83,20 +73,20 @@ export default function Footer() {
           </div>
 
           <div>
-            <h4 className="mb-4 text-sm font-semibold text-white">Legal</h4>
+            <h4 className="mb-4 text-sm font-semibold text-paper">Legal</h4>
             <ul className="space-y-2.5">
               <li>
-                <Link href="/terms" className="text-sm text-taupe transition-colors hover:text-white">
+                <Link href="/terms" className="text-sm text-paper-dim transition-colors hover:text-paper">
                   Terms
                 </Link>
               </li>
               <li>
-                <Link href="/privacy" className="text-sm text-taupe transition-colors hover:text-white">
+                <Link href="/privacy" className="text-sm text-paper-dim transition-colors hover:text-paper">
                   Privacy
                 </Link>
               </li>
               <li>
-                <Link href="/security" className="text-sm text-taupe transition-colors hover:text-white">
+                <Link href="/security" className="text-sm text-paper-dim transition-colors hover:text-paper">
                   Security
                 </Link>
               </li>
@@ -104,25 +94,25 @@ export default function Footer() {
           </div>
 
           <div>
-            <h4 className="mb-4 text-sm font-semibold text-white">Enterprise</h4>
+            <h4 className="mb-4 text-sm font-semibold text-paper">Enterprise</h4>
             <ul className="space-y-2.5">
               <li>
-                <Link href="/security" className="text-sm text-taupe transition-colors hover:text-white">
+                <Link href="/security" className="text-sm text-paper-dim transition-colors hover:text-paper">
                   Security
                 </Link>
               </li>
               <li>
-                <a href="mailto:enterprise@synkora.ai" className="text-sm text-taupe transition-colors hover:text-white">
+                <a href="mailto:enterprise@synkora.ai" className="text-sm text-paper-dim transition-colors hover:text-paper">
                   Talk to Sales
                 </a>
               </li>
               <li>
-                <Link href="/docs/sso" className="text-sm text-taupe transition-colors hover:text-white">
+                <Link href="/docs/sso" className="text-sm text-paper-dim transition-colors hover:text-paper">
                   SSO / SAML
                 </Link>
               </li>
               <li>
-                <Link href="/docs/self-hosting" className="text-sm text-taupe transition-colors hover:text-white">
+                <Link href="/docs/self-hosting" className="text-sm text-paper-dim transition-colors hover:text-paper">
                   Self-hosting
                 </Link>
               </li>
@@ -130,7 +120,7 @@ export default function Footer() {
           </div>
 
           <div>
-            <h4 className="mb-4 text-sm font-semibold text-white">Connect</h4>
+            <h4 className="mb-4 text-sm font-semibold text-paper">Connect</h4>
             <div className="flex items-center gap-3">
               <Link
                 href="https://github.com/getsynkora/synkora-ai"
@@ -188,16 +178,21 @@ export default function Footer() {
 
         <div className="border-t border-white/10 pt-8">
           <div className="flex flex-col items-center justify-between gap-4 md:flex-row">
-            <p className="text-sm text-taupe">
-              © {new Date().getFullYear()} Synkora. All rights reserved.
+            <p className="text-sm text-paper-dim">
+              © {new Date().getFullYear()} Synkora
             </p>
             <div className="flex items-center gap-4">
-              <span className="rounded-full bg-white/8 px-3 py-1 text-xs font-medium text-taupe">
+              <span className="rounded-full bg-white/8 px-3 py-1 text-xs font-medium text-paper-dim">
                 MIT License
               </span>
             </div>
           </div>
         </div>
+      </div>
+      <div className="mx-auto mt-5 w-[min(1180px,100%)]" aria-hidden="true">
+        <svg viewBox="0 0 1000 190" className="block h-auto w-full">
+          <text x="0" y="172" className="fill-leaf-wash" fontFamily="ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Arial, sans-serif" fontWeight="700" fontSize="190" letterSpacing="-8" textLength="1000" lengthAdjust="spacingAndGlyphs">Synkora</text>
+        </svg>
       </div>
     </footer>
   )

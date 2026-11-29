@@ -75,7 +75,7 @@ export default function RateMyLifePage() {
                   <div className="mb-3 flex items-center justify-between">
                     <span
                       className="text-2xl font-semibold tabular-nums"
-                      style={{ color: audit.scores.overall < 4 ? '#d65563' : audit.scores.overall <= 6 ? '#b7822d' : '#2b7a52' }}
+                      style={{ color: audit.scores.overall < 4 ? 'rgb(var(--danger))' : audit.scores.overall <= 6 ? 'rgb(var(--warn))' : 'rgb(var(--leaf))' }}
                     >
                       {audit.scores.overall}
                     </span>

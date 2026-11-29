@@ -209,7 +209,7 @@ export default function CreateAIEvaluationIntegrationPage() {
           {/* Capabilities summary */}
           <div className="rounded-[1.15rem] border border-line bg-cream p-4">
             <p className="mb-3 text-xs font-semibold text-ink-mute">
-              What this unlocks for your agents
+              What this adds to your agents
             </p>
             <ul className="space-y-1.5 text-sm text-night">
               {[

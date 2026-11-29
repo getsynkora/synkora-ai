@@ -101,10 +101,10 @@ const features = [
 const CreateAgentIllustration = () => (
   <div className="relative w-full h-full flex items-center justify-center p-6">
     {/* Main Card */}
-    <div className="bg-white rounded-2xl shadow-xl border border-sand p-6 w-full max-w-sm">
+    <div className="bg-white rounded-2xl border border-sand p-6 w-full max-w-sm">
       {/* Header */}
       <div className="flex items-center gap-3 mb-6">
-        <div className="w-12 h-12 bg-blush-wash rounded-xl flex items-center justify-center">
+        <div className="w-12 h-12 bg-leaf-wash rounded-xl flex items-center justify-center">
           <Bot className="w-6 h-6 text-leaf" />
         </div>
         <div>
@@ -246,16 +246,16 @@ const TestRefineIllustration = () => (
         {/* Bot Response */}
         <div className="flex justify-start">
           <div className="bg-white text-ink text-sm px-3 py-2 rounded-xl rounded-bl-sm max-w-[80%] shadow-sm border border-sand">
-            I can help you reset your password. Click on &quot;Forgot Password&quot; on the login page...
+            I can help you reset your password. Click on &quot;Forgot Password&quot; on the login page…
           </div>
         </div>
 
         {/* Typing Indicator */}
         <div className="flex justify-start">
           <div className="bg-white px-3 py-2 rounded-xl shadow-sm border border-sand flex items-center gap-1">
-            <div className="w-2 h-2 bg-ash rounded-full motion-safe:animate-bounce" style={{ animationDelay: '0ms' }} />
-            <div className="w-2 h-2 bg-ash rounded-full motion-safe:animate-bounce" style={{ animationDelay: '150ms' }} />
-            <div className="w-2 h-2 bg-ash rounded-full motion-safe:animate-bounce" style={{ animationDelay: '300ms' }} />
+            <div className="w-2 h-2 bg-ash rounded-full motion-safe:animate-pulse" style={{ animationDelay: '0ms' }} />
+            <div className="w-2 h-2 bg-ash rounded-full motion-safe:animate-pulse" style={{ animationDelay: '150ms' }} />
+            <div className="w-2 h-2 bg-ash rounded-full motion-safe:animate-pulse" style={{ animationDelay: '300ms' }} />
           </div>
         </div>
       </div>
@@ -530,7 +530,7 @@ export default function HowItWorksPage() {
         <div className="max-w-6xl mx-auto">
           <div className="text-center mb-10 sm:mb-16">
             <h2 className="text-3xl sm:text-5xl font-medium tracking-[-0.05em] text-ink mb-4">Powerful Features</h2>
-            <p className="text-base sm:text-xl text-ink-soft">Everything you need to build production-ready AI agents</p>
+            <p className="text-base sm:text-xl text-ink-soft">The pieces for building production-ready AI agents</p>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-6">

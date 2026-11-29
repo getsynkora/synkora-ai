@@ -197,7 +197,7 @@ export default function AppStoreReviewsPage() {
             </div>
             <Link
               href="/app-store-reviews/create"
-              className="inline-flex items-center gap-2 px-4 py-2.5 bg-leaf text-white rounded-lg hover:bg-forest transition-colors shadow-sm whitespace-nowrap"
+              className="inline-flex items-center gap-2 px-4 py-2.5 bg-ink text-paper rounded-lg hover:bg-bark transition-colors shadow-sm whitespace-nowrap"
             >
               <Plus className="w-5 h-5" />
               <span className="hidden sm:inline">Add App Source</span>
@@ -323,7 +323,7 @@ export default function AppStoreReviewsPage() {
             {sources.length === 0 && (
               <Link
                 href="/app-store-reviews/create"
-                className="inline-flex items-center gap-2 px-6 py-3 bg-leaf text-white rounded-lg hover:bg-forest transition-colors"
+                className="inline-flex items-center gap-2 px-6 py-3 bg-ink text-paper rounded-lg hover:bg-bark transition-colors"
               >
                 <Plus className="w-5 h-5" />
                 Add App Source
@@ -465,7 +465,7 @@ export default function AppStoreReviewsPage() {
                 {deleting ? (
                   <>
                     <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full motion-safe:animate-spin" />
-                    Deleting...
+                    Deleting…
                   </>
                 ) : (
                   <>

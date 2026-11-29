@@ -690,7 +690,7 @@ export default function OAuthAppsPage() {
                 <div className="flex items-center gap-2">
                   <Shield className="w-4 h-4 text-bark" />
                   <h2 className="text-xs font-semibold text-bark">Platform Integrations</h2>
-                  <span className="text-xs text-ash font-normal normal-case">— credentials managed by Synkora</span>
+                  <span className="text-xs text-ash font-normal normal-case">(credentials managed by Synkora)</span>
                 </div>
                 {loadingPlatformApps ? (
                   <div className="text-sm text-bark py-2">Loading platform apps…</div>

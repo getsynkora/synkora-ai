@@ -30,7 +30,7 @@ export default function SubscribePage() {
 
   return (
     <div className="min-h-screen flex items-center justify-center p-4">
-      <div className="bg-white rounded-2xl shadow-xl border border-sand w-full max-w-md p-8">
+      <div className="bg-white rounded-2xl border border-sand w-full max-w-md p-8">
         {status === 'success' ? (
           <div className="text-center">
             <div className="w-16 h-16 bg-leaf-wash rounded-full flex items-center justify-center mx-auto mb-4">
@@ -82,7 +82,7 @@ export default function SubscribePage() {
                 {status === 'loading' ? (
                   <>
                     <Loader2 className="w-4 h-4 motion-safe:animate-spin" />
-                    Subscribing...
+                    Subscribing…
                   </>
                 ) : (
                   <>

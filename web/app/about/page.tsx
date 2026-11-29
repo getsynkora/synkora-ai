@@ -42,20 +42,14 @@ const platformCapabilities = [
   {
     title: 'AI Platform',
     description: 'Centralize agent management, tenants, billing, APIs, and operational controls in one product surface.',
-    mark: 'PLT',
-    accent: 'bg-sand-deep text-rust',
   },
   {
     title: 'LLM Platform',
     description: 'Work with your own model providers, route intelligently, and keep cost and quality controls close to the application layer.',
-    mark: 'LLM',
-    accent: 'bg-leaf-wash text-leaf',
   },
   {
     title: 'Deployment Platform',
     description: 'Ship once to web, chat surfaces, internal tools, and APIs without rebuilding the product for every channel.',
-    mark: 'DEP',
-    accent: 'bg-sand-deep text-warn',
   },
 ]
 
@@ -147,9 +141,6 @@ export default function AboutPage() {
                 key={item.title}
                 className="rounded-[2rem] border border-black/8 bg-white/72 p-8 shadow-soft"
               >
-                <div className={`mb-6 flex h-12 w-12 items-center justify-center rounded-[1rem] text-sm font-semibold tracking-[0.12em] ${item.accent}`}>
-                  {item.mark}
-                </div>
                 <h3 className="text-xl font-semibold tracking-[-0.03em] text-ink mb-3">{item.title}</h3>
                 <p className="text-ink-soft leading-7">
                   {item.description}

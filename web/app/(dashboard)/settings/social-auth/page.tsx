@@ -57,10 +57,11 @@ export default function SocialAuthPage() {
   }
 
   return (
-    <div className="space-y-6">
+    <div className="dashboard-settings-page min-h-screen">
+    <div className="max-w-7xl mx-auto space-y-6 px-4 py-4 md:px-6 md:py-6">
       {/* Header */}
       <div>
-        <h1 className="text-2xl md:text-3xl font-extrabold text-ink tracking-tight">Social Authentication</h1>
+        <h1 className="text-2xl md:text-3xl font-semibold text-ink">Social Authentication</h1>
         <p className="mt-2 text-sm text-ink-soft">
           Link your social accounts to enable quick sign-in and account recovery.
         </p>
@@ -110,7 +111,7 @@ export default function SocialAuthPage() {
                 key={provider}
                 provider={provider}
                 isLinked={isLinked}
-                providerEmail={providerData?.email}
+                providerEmail={providerData?.email ?? undefined}
                 linkedAt={providerData?.linked_at}
                 onUnlink={() => handleUnlink(provider)}
                 isUnlinking={isUnlinking}
@@ -132,6 +133,7 @@ export default function SocialAuthPage() {
           <li>Your email address from social providers is used for account matching</li>
         </ul>
       </div>
+    </div>
     </div>
   );
 }
