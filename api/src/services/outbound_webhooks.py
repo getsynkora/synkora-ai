@@ -4,6 +4,8 @@ Outbound webhooks - tell a tenant (and the tenant that manages it) when somethin
 Events:
 - ``usage.threshold``: a message pool reached 80% or 100% of its allowance
 - ``subscription.updated``: a subscription's plan, status or period changed
+- ``handoff.created``: a conversation was handed to a human (``conversation_id``, ``agent_id``)
+- ``handoff.message``: the person in a handed-off conversation sent a message (``conversation_id``, ``agent_id``)
 - ``ping``: sent by the "test" action to check an endpoint
 
 Every delivery is a JSON POST signed with the endpoint's secret::
@@ -41,8 +43,12 @@ logger = logging.getLogger(__name__)
 
 EVENT_USAGE_THRESHOLD = "usage.threshold"
 EVENT_SUBSCRIPTION_UPDATED = "subscription.updated"
+EVENT_HANDOFF_CREATED = "handoff.created"
+EVENT_HANDOFF_MESSAGE = "handoff.message"
 EVENT_PING = "ping"
-SUBSCRIBABLE_EVENTS = frozenset({EVENT_USAGE_THRESHOLD, EVENT_SUBSCRIPTION_UPDATED})
+SUBSCRIBABLE_EVENTS = frozenset(
+    {EVENT_USAGE_THRESHOLD, EVENT_SUBSCRIPTION_UPDATED, EVENT_HANDOFF_CREATED, EVENT_HANDOFF_MESSAGE}
+)
 
 USAGE_THRESHOLDS = (80, 100)
 MAX_ENDPOINTS_PER_TENANT = 10

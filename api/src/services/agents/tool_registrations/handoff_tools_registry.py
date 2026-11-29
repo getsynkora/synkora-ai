@@ -311,6 +311,19 @@ async def handoff_to_human(reason: str, config: dict[str, Any] | None = None) ->
                     await db.commit()
                     logger.info("Handoff activated for conversation %s", conversation_id)
 
+                    # Tell the workspace's webhooks, so an inbox outside Synkora shows it without polling
+                    from src.models.agent import Agent
+                    from src.services.outbound_webhooks import EVENT_HANDOFF_CREATED, emit_event
+
+                    tenant_id = await db.scalar(select(Agent.tenant_id).where(Agent.id == conv.agent_id))
+                    if tenant_id:
+                        await emit_event(
+                            db,
+                            tenant_id,
+                            EVENT_HANDOFF_CREATED,
+                            {"conversation_id": str(conv.id), "agent_id": str(conv.agent_id)},
+                        )
+
                 # Build a brief summary from the last few messages for the ticket body
                 msgs_result = await db.execute(
                     select(Message)
