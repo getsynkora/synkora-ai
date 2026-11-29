@@ -8,8 +8,11 @@ the sender's identity token itself, then verifies it and mints the MCP token exa
 The phone number it asks about must be one Meta vouched for: sender identity is only used for bots that check
 Meta's webhook signature (an app secret is saved), so nobody can send a message "from" someone else's number.
 
-The identity endpoint answers {"registered": true, "user_id", "identity_token"} or {"registered": false} for a
-number with no account.
+The identity endpoint answers {"registered": true, "user_id", "identity_token"} for a number with an account. For
+a number with none it answers {"registered": false}, or {"registered": false, "user_id", "identity_token"} when the
+business issues a provisional identity for the number itself, so that its tools can act for that number (for
+example to sign the sender up). A provisional identity is passed to MCP servers like any other; the agent is told
+the sender is not signed in.
 """
 
 import json
@@ -45,6 +48,8 @@ class SenderIdentity:
     user_id: str | None = None
     organization_id: str | None = None
     mcp_user_token: str | None = None
+    # No account yet, but the business vouched for the number itself: tools may act for the number (sign-up).
+    provisional: bool = False
 
 
 NOT_CONFIGURED = SenderIdentity(configured=False)
@@ -161,7 +166,7 @@ async def resolve_sender(bot: WhatsAppBot, phone: str, db: AsyncSession, redis=N
 
     key = _cache_key(bot, phone)
     data = await _cache_get(redis, key)
-    if data is not None and data.get("registered") and _verified(widget, data) is None:
+    if data is not None and data.get("identity_token") and _verified(widget, data) is None:
         await _cache_delete(redis, key)  # a cached token that no longer verifies (e.g. secret rotated)
         data = None
     fresh = data is None
@@ -170,7 +175,8 @@ async def resolve_sender(bot: WhatsAppBot, phone: str, db: AsyncSession, redis=N
         if data is None:
             return SenderIdentity(configured=True)  # unknown this turn; ask again next message
 
-    if not data.get("registered"):
+    registered = bool(data.get("registered"))
+    if not registered and not data.get("identity_token"):
         if fresh:
             await _cache_set(redis, key, {"registered": False}, UNREGISTERED_CACHE_SECONDS)
         return SenderIdentity(configured=True)
@@ -182,11 +188,14 @@ async def resolve_sender(bot: WhatsAppBot, phone: str, db: AsyncSession, redis=N
 
     user_id, organization_id, valid_for = verified
     if fresh:
-        cached = {"registered": True, "user_id": user_id, "identity_token": data["identity_token"]}
-        await _cache_set(redis, key, cached, min(valid_for - REFRESH_MARGIN_SECONDS, MAX_CACHE_SECONDS))
+        cached = {"registered": registered, "user_id": user_id, "identity_token": data["identity_token"]}
+        # A provisional identity is asked for again soon, so a sender who just signed up is recognised quickly.
+        ttl = min(valid_for - REFRESH_MARGIN_SECONDS, MAX_CACHE_SECONDS if registered else UNREGISTERED_CACHE_SECONDS)
+        await _cache_set(redis, key, cached, ttl)
     return SenderIdentity(
         configured=True,
-        registered=True,
+        registered=registered,
+        provisional=not registered,
         user_id=user_id,
         organization_id=organization_id,
         mcp_user_token=mint_mcp_user_token(widget, user_id, organization_id),

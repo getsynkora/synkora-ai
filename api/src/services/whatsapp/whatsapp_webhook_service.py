@@ -18,6 +18,7 @@ from ...models.whatsapp_bot import WhatsAppBot, WhatsAppConversation
 from ...services.agents.security import decrypt_value
 from . import whatsapp_format as fmt
 from .whatsapp_identity import SenderIdentity, resolve_sender
+from .whatsapp_media import photo_link, photo_text
 
 logger = logging.getLogger(__name__)
 
@@ -238,6 +239,11 @@ class WhatsAppWebhookService:
             await self.db_session.rollback()
 
     async def _answer(self, bot: WhatsAppBot, from_number: str, message_id: str | None, text: str, meta, redis):
+        if meta.get("media_id"):
+            # A photo: store it and give the agent a short-lived link it can pass to a tool that needs the photo.
+            link = await photo_link(bot, meta["media_id"], WHATSAPP_API_URL)
+            text = photo_text(meta.get("caption", ""), link)
+            meta = {**meta, "photo_stored": bool(link)}
         text = self._chosen_text(text, meta, await self._offered_options(redis, bot, from_number))
 
         # Feedback: intercept 👍/👎 as per-message satisfaction signal
@@ -350,7 +356,11 @@ class WhatsAppWebhookService:
     async def _agent_reply(self, bot, agent, conversation, from_number, message_id, text, meta, identity) -> str:
         shared_state = {"mcp_user_token": identity.mcp_user_token} if identity.mcp_user_token else None
         # Tell the agent whether the sender has an account, as host-app context (not something they wrote).
-        page_context = {"channel": "whatsapp", "signed_in": identity.registered} if identity.configured else None
+        page_context = None
+        if identity.configured:
+            page_context = {"channel": "whatsapp", "signed_in": identity.registered}
+            if identity.provisional:
+                page_context["verified_number"] = True  # no account yet; tools can act for the number
         message_metadata = {
             "whatsapp_message_id": message_id,
             "whatsapp_user": from_number,

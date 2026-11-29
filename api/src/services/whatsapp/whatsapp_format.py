@@ -199,6 +199,7 @@ def inbound_text(message: dict[str, Any]) -> tuple[str, dict[str, Any]]:
         image = message.get("image") or {}
         meta["media_id"] = image.get("id")
         caption = (image.get("caption") or "").strip()
+        meta["caption"] = caption
         note = "[Photo received. The image itself is not available to you.]"
         return f"{caption}\n{note}" if caption else note, meta
     return "", meta

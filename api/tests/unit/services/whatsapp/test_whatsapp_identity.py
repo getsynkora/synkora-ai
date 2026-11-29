@@ -198,3 +198,27 @@ async def test_request_error_answers_are_not_identities():
     for status_code, body in ((500, b"{}"), (401, b'{"detail":"Invalid API key."}'), (200, b"not json")):
         with patch.object(identity, "mcp_http_client_factory", side_effect=factory(status_code, body)):
             assert await identity._request_identity(_bot(), PHONE) is None
+
+
+async def test_provisional_identity_for_a_number_without_an_account(widget):
+    """The business may vouch for the number itself (e.g. so a tool can sign the sender up)."""
+    redis = FakeRedis()
+    token = _identity_token(user_id="phone:+15551234567")
+    answer = {"registered": False, "user_id": "phone:+15551234567", "identity_token": token}
+    with patch.object(identity, "_request_identity", AsyncMock(return_value=answer)) as request:
+        first = await identity.resolve_sender(_bot(id="bot-1"), PHONE, AsyncMock(), redis)
+        second = await identity.resolve_sender(_bot(id="bot-1"), PHONE, AsyncMock(), redis)
+
+    assert (first.registered, first.provisional, first.user_id) == (False, True, "phone:+15551234567")
+    claims = jwt.decode(first.mcp_user_token, SECRET, algorithms=["HS256"])
+    assert claims["user_id"] == "phone:+15551234567"
+    assert second.provisional and request.await_count == 1
+    # asked for again within a minute, so a sender who just signed up is recognised quickly
+    assert redis.ttl[f"whatsapp:identity:bot-1:{PHONE}"] == identity.UNREGISTERED_CACHE_SECONDS
+
+
+async def test_provisional_identity_that_does_not_verify_is_a_plain_guest(widget):
+    answer = {"registered": False, "user_id": "phone:+1555", "identity_token": _identity_token("phone:+1555", "wrong")}
+    with patch.object(identity, "_request_identity", AsyncMock(return_value=answer)):
+        result = await identity.resolve_sender(_bot(), PHONE, AsyncMock(), FakeRedis())
+    assert not result.provisional and result.mcp_user_token is None

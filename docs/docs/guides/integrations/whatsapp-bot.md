@@ -51,9 +51,15 @@ The user can tap an option, or type its number (`2`, `#2`, `option 2`, `٢`, `2�
 the option's own text (`Order History`), never the bare number. The last reply's options are remembered for 24 hours;
 a reply without options clears them. Replies longer than one WhatsApp message are split into several.
 
-Inbound locations reach the agent as `[Shared location: latitude …, longitude …]`. A photo reaches it as its
-caption plus a note that the image itself is not available. Audio, video, documents and stickers get a short
-"I can only read text, photos and locations" reply.
+Inbound locations reach the agent as `[Shared location: latitude …, longitude …]`. Audio, video, documents and
+stickers get a short "I can only read text, photos and locations" reply.
+
+**Photos.** The bot downloads a photo from Meta (only Meta's media hosts, images only, at most 10 MB), stores it in
+the tenant's file storage, and the agent reads its caption plus a link valid for 15 minutes:
+`[Photo received. To give it to a tool that needs the photo, pass this link (valid for 15 minutes): https://…]`.
+The agent passes that link to an MCP tool that needs the photo (for example a delivery or damage check); the model
+never needs the image itself. Without file storage the agent is told the image is not available. An MCP server
+that accepts these links should only download them from your storage's host.
 
 ## Signed-in Senders (MCP tools acting as the user)
 
@@ -66,7 +72,11 @@ gets the identity token from your server itself, for the sender's number as Meta
    - `{"registered": true, "user_id": "...", "identity_token": "<JWT>"}`, where the JWT is HS256-signed with the
      widget's identity secret and carries `sub` (the user id), `aud` = `synkora-widget:<widget id>`,
      `organization_id`, `iat` and `exp` (at most 7 days); or
-   - `{"registered": false}` when no account has that number.
+   - `{"registered": false}` when no account has that number; or
+   - `{"registered": false, "user_id": "...", "identity_token": "<JWT>"}`: a provisional identity for the number
+     itself, so that your tools can act for that number before it has an account (for example a sign-up tool).
+     The agent then gets the MCP token too, with `signed_in: false, verified_number: true`. Provisional identities
+     are asked for again after a minute, so a sender who just signed up is recognised quickly.
 3. On the WhatsApp bot, set the **Identity widget**, the **Identity endpoint** and the header your endpoint expects
    (for example `X-Api-Key`).
 

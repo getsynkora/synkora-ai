@@ -247,3 +247,31 @@ def test_signature_check():
     assert not svc.signature_valid("other", body, good)
     assert not svc.signature_valid("secret", body, None)
     assert not svc.signature_valid("secret", body, good[len("sha256=") :])
+
+
+async def test_photo_reaches_the_agent_as_a_link_to_pass_to_tools(world):
+    agent = FakeStream("Got it.")
+    photo = _message(type="image", image={"id": "MEDIA9", "caption": "damaged on arrival"})
+    with (
+        patch.object(svc, "_get_whatsapp_chat_service", return_value=agent),
+        patch.object(svc, "photo_link", AsyncMock(return_value="https://files.example.com/p.jpg?sig=1")) as link,
+    ):
+        await world.service._process_message(world.bot, photo, {})
+    assert link.await_args.args[1] == "MEDIA9"
+    message = agent.calls[0]["message"]
+    assert (
+        message.startswith("damaged on arrival\n[Photo received.")
+        and "https://files.example.com/p.jpg?sig=1" in message
+    )
+
+
+async def test_provisional_sender_gets_a_token_and_is_not_signed_in(world):
+    world.resolve.return_value = SenderIdentity(
+        configured=True, provisional=True, user_id="phone:+15551234567", mcp_user_token="provisional-jwt"
+    )
+    agent = FakeStream("Welcome!")
+    with patch.object(svc, "_get_whatsapp_chat_service", return_value=agent):
+        await world.service._process_message(world.bot, _message("hi"), {})
+    assert agent.calls[0]["shared_state"] == {"mcp_user_token": "provisional-jwt"}
+    assert agent.calls[0]["page_context"] == {"channel": "whatsapp", "signed_in": False, "verified_number": True}
+    assert world.conversation.external_user_id is None
