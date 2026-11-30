@@ -934,10 +934,10 @@ class TestCloneAgent:
             # First call: source agent query
             if call_count[0] == 1:
                 mock_result.scalar_one_or_none.return_value = sample_agent
-            # Second call: check existing agent with new name
-            elif call_count[0] == 2:
+            # Second call: check existing agent with new name; third: is the slug free across Synkora
+            elif call_count[0] in (2, 3):
                 mock_result.scalar_one_or_none.return_value = None
-            # Third call: LLM configs query
+            # Then: LLM configs query
             else:
                 mock_result.scalars.return_value.all.return_value = []
             return mock_result
@@ -982,6 +982,73 @@ class TestCloneAgent:
                 billing_module.PlanRestrictionService = original_service
             if original_error:
                 billing_module.PlanRestrictionError = original_error
+
+    @staticmethod
+    async def _clone(mock_db, mock_tenant_id, source, name_taken=None, slug_taken=None, new_name="otodash"):
+        """Run clone_agent with the source agent and the two uniqueness lookups answered as given."""
+        answers = [source, name_taken, slug_taken]
+
+        def execute_side_effect(*args, **kwargs):
+            result = MagicMock()
+            result.scalar_one_or_none.return_value = answers.pop(0) if answers else None
+            result.scalars.return_value.all.return_value = []
+            return result
+
+        mock_db.execute = AsyncMock(side_effect=execute_side_effect)
+        request = Mock(
+            new_name=new_name,
+            clone_tools=False,
+            clone_knowledge_bases=False,
+            clone_sub_agents=False,
+            clone_workflows=False,
+            new_api_key=None,
+        )
+
+        import src.services.billing as billing_module
+
+        restriction = Mock(enforce_agent_limit=AsyncMock())
+        with (
+            patch.object(billing_module, "PlanRestrictionService", Mock(return_value=restriction)),
+            patch.object(billing_module, "PlanRestrictionError", Exception),
+        ):
+            from src.controllers.agents.index import clone_agent
+
+            return await clone_agent(agent_slug="otomate", request=request, tenant_id=mock_tenant_id, db=mock_db)
+
+    @pytest.mark.asyncio
+    async def test_clone_name_taken_in_this_workspace(self, mock_db, mock_tenant_id, sample_agent):
+        with pytest.raises(HTTPException) as exc_info:
+            await self._clone(mock_db, mock_tenant_id, sample_agent, name_taken=MagicMock())
+        assert exc_info.value.status_code == 409
+        assert exc_info.value.detail == (
+            "The name 'otodash' is already taken. Agent names are unique across all of Synkora, "
+            "so please choose another name."
+        )
+        mock_db.add.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_clone_name_whose_slug_is_taken_anywhere_in_synkora(self, mock_db, mock_tenant_id, sample_agent):
+        """'otodash' when another workspace (or this one, as 'OTODash') already has the slug otodash."""
+        with pytest.raises(HTTPException) as exc_info:
+            await self._clone(mock_db, mock_tenant_id, sample_agent, slug_taken="existing-agent-id")
+        assert exc_info.value.status_code == 409
+        assert "already taken" in exc_info.value.detail and "unique across all of Synkora" in exc_info.value.detail
+        mock_db.add.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_clone_slug_taken_at_the_same_moment_is_still_a_409(self, mock_db, mock_tenant_id, sample_agent):
+        from sqlalchemy.exc import IntegrityError
+
+        mock_db.flush = AsyncMock(
+            side_effect=IntegrityError(
+                "INSERT", {}, Exception('duplicate key value violates unique constraint "uq_agent_slug"')
+            )
+        )
+        with pytest.raises(HTTPException) as exc_info:
+            await self._clone(mock_db, mock_tenant_id, sample_agent)
+        assert exc_info.value.status_code == 409
+        assert "already taken" in exc_info.value.detail
+        mock_db.rollback.assert_awaited()
 
     @pytest.mark.asyncio
     async def test_clone_agent_source_not_found(self, mock_db, mock_tenant_id):
