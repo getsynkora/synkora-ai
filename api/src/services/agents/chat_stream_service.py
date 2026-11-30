@@ -446,6 +446,13 @@ class ChatStreamService:
                             if _quota_check and _quota_check.error
                             else "You've used all the messages included in your plan this month."
                         )
+                        logger.warning(
+                            "chat refused: reason=quota result=%s tenant_id=%s agent=%s pool=%s",
+                            _reserve.name,
+                            _quota_tenant,
+                            agent_name,
+                            db_agent.quota_pool,
+                        )
                         if user_message_saved:
                             await self.chat_service.mark_message_failed(
                                 message=user_message_saved, error="quota_exceeded", db=db
