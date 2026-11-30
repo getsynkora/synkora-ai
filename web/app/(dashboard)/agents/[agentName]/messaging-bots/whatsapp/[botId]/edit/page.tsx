@@ -6,6 +6,7 @@ import { ArrowLeft, AlertCircle, MessageCircle, Smartphone, CheckCircle, Unlink,
 import { whatsappBotsApi } from "@/lib/api/messaging-bots";
 import { getWidgets } from "@/lib/api/widgets";
 import type { UpdateWhatsAppBotRequest, WhatsAppBot } from "@/types/messaging-bots";
+import { VerifyTokenInput, WebhookSetupBox } from "@/components/messaging-bots/WhatsAppWebhookFields";
 
 export default function EditWhatsAppBotPage() {
   const params = useParams();
@@ -20,6 +21,11 @@ export default function EditWhatsAppBotPage() {
   const [bot, setBot] = useState<WhatsAppBot | null>(null);
   const [botName, setBotName] = useState("");
   const [nameError, setNameError] = useState("");
+  const [justCreated, setJustCreated] = useState(false);
+
+  useEffect(() => {
+    setJustCreated(new URLSearchParams(window.location.search).get("created") === "1");
+  }, []);
 
   // Cloud API form fields
   const [formData, setFormData] = useState<UpdateWhatsAppBotRequest>({
@@ -187,6 +193,19 @@ export default function EditWhatsAppBotPage() {
           </div>
         </div>
 
+        {justCreated && !isDeviceLink && (
+          <div className="bg-leaf-wash border border-mint rounded-lg p-4 mb-6 flex items-start">
+            <CheckCircle className="text-leaf mr-3 flex-shrink-0 mt-0.5" size={20} />
+            <div>
+              <h3 className="text-sm font-medium text-forest">Bot created</h3>
+              <p className="text-sm text-forest mt-1">
+                Copy the callback URL and verify token below into your Meta app&apos;s webhook settings. To check
+                that messages really come from Meta, also save your Meta App Secret.
+              </p>
+            </div>
+          </div>
+        )}
+
         {error && (
           <div className="bg-blush-wash border border-blush rounded-lg p-4 mb-6 flex items-start">
             <AlertCircle className="text-danger mr-3 flex-shrink-0 mt-0.5" size={20} />
@@ -313,27 +332,20 @@ export default function EditWhatsAppBotPage() {
               <label htmlFor="verify_token" className="block text-sm font-medium text-ink-soft mb-2">
                 Verify Token
               </label>
-              <input
-                type="text"
+              <VerifyTokenInput
                 id="verify_token"
-                value={formData.verify_token}
-                onChange={(e) => handleChange("verify_token", e.target.value)}
-                className="w-full px-4 py-2 border border-taupe rounded-lg focus:ring-2 focus:ring-azure focus:border-transparent"
+                value={formData.verify_token ?? ""}
+                onChange={(value) => handleChange("verify_token", value)}
+                inputClassName="w-full px-4 py-2 border border-taupe rounded-lg focus:ring-2 focus:ring-azure focus:border-transparent"
               />
+              <p className="mt-1 text-sm text-ink-mute">
+                Meta must be given the same token. If you generate a new one, save, then update it in Meta too.
+              </p>
             </div>
 
-            <div>
-              <label htmlFor="webhook_url" className="block text-sm font-medium text-ink-soft mb-2">
-                Webhook URL
-              </label>
-              <input
-                type="text"
-                id="webhook_url"
-                value={formData.webhook_url}
-                onChange={(e) => handleChange("webhook_url", e.target.value)}
-                className="w-full px-4 py-2 border border-taupe rounded-lg focus:ring-2 focus:ring-azure focus:border-transparent"
-              />
-            </div>
+            {bot.callback_path && (
+              <WebhookSetupBox path={bot.callback_path} verifyToken={bot.verify_token || ""} />
+            )}
 
             <div className="pt-4 border-t space-y-6">
               <div className="flex items-center gap-2">

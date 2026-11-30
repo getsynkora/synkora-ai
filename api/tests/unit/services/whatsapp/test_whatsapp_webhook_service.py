@@ -275,3 +275,15 @@ async def test_provisional_sender_gets_a_token_and_is_not_signed_in(world):
     assert agent.calls[0]["shared_state"] == {"mcp_user_token": "provisional-jwt"}
     assert agent.calls[0]["page_context"] == {"channel": "whatsapp", "signed_in": False, "verified_number": True}
     assert world.conversation.external_user_id is None
+
+
+@pytest.mark.parametrize(
+    ("saved", "sent", "ok"),
+    [("tok", "tok", True), ("tok", "bad", False), ("", "", False), (None, None, False), ("tok", None, False)],
+)
+async def test_verify_webhook_needs_a_matching_non_empty_token(saved, sent, ok):
+    db = MagicMock()
+    db.get = AsyncMock(return_value=SimpleNamespace(verify_token=saved))
+    service = svc.WhatsAppWebhookService(db)
+    result = await service.verify_webhook(mode="subscribe", token=sent, challenge="42", bot_id=uuid.uuid4())
+    assert (result == "42") is ok

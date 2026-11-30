@@ -123,7 +123,8 @@ class WhatsAppWebhookService:
                 return None
 
             # SECURITY: Use constant-time comparison to prevent timing attacks
-            if mode == "subscribe" and hmac.compare_digest(token, bot.verify_token):
+            # An empty saved token must never match an empty one sent by a caller.
+            if mode == "subscribe" and token and bot.verify_token and hmac.compare_digest(token, bot.verify_token):
                 logger.info(f"WhatsApp webhook verified for bot {bot_id}")
                 return challenge
 

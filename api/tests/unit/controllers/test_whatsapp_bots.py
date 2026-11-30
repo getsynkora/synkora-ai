@@ -111,6 +111,41 @@ class TestCreateWhatsAppBot:
         assert data["success"] is True
         assert data["data"]["bot_name"] == "Test WhatsApp Bot"
 
+    def test_create_without_verify_token_generates_one(self, client):
+        """A bot created without a verify token gets a random one, and the response names its own callback path."""
+        test_client, tenant_id, mock_db = client
+        agent = _create_mock_agent(tenant_id)
+        mock_result = MagicMock()
+        mock_result.scalar_one_or_none.return_value = agent
+        mock_db.execute = AsyncMock(return_value=mock_result)
+        mock_db.commit = AsyncMock()
+        bot_id = uuid.uuid4()
+
+        def refresh(bot):
+            bot.id = bot_id
+            bot.created_at = datetime.now(UTC)
+
+        mock_db.refresh = AsyncMock(side_effect=refresh)
+        mock_db.add = MagicMock()
+
+        with patch("src.controllers.whatsapp_bots.encrypt_value", return_value="encrypted"):
+            response = test_client.post(
+                "/whatsapp-bots",
+                json={
+                    "agent_id": str(agent.id),
+                    "bot_name": "Bot",
+                    "phone_number_id": "1",
+                    "business_account_id": "2",
+                    "access_token": "secret",
+                    "verify_token": "   ",
+                },
+            )
+
+        assert response.status_code == status.HTTP_201_CREATED
+        data = response.json()["data"]
+        assert len(data["verify_token"]) >= 32
+        assert data["callback_path"] == f"/api/v1/whatsapp-bots/{bot_id}/webhook"
+
     def test_create_whatsapp_bot_agent_not_found(self, client):
         """Test creating bot with non-existent agent."""
         test_client, tenant_id, mock_db = client
@@ -319,6 +354,22 @@ class TestUpdateWhatsAppBot:
         assert response.status_code == status.HTTP_200_OK
         mock_encrypt.assert_called_once_with("new-access-token")
 
+    def test_update_with_blank_verify_token_keeps_saved_one(self, client):
+        """Clearing the verify token never saves an empty one, which would let any caller pass verification."""
+        test_client, tenant_id, mock_db = client
+        agent = _create_mock_agent(tenant_id)
+        mock_bot = _create_mock_whatsapp_bot(tenant_id, agent)
+        mock_result = MagicMock()
+        mock_result.scalar_one_or_none.return_value = mock_bot
+        mock_db.execute = AsyncMock(return_value=mock_result)
+        mock_db.commit = AsyncMock()
+        mock_db.refresh = AsyncMock()
+
+        response = test_client.put(f"/whatsapp-bots/{mock_bot.id}", json={"verify_token": ""})
+
+        assert response.status_code == status.HTTP_200_OK
+        assert mock_bot.verify_token == "test_verify_token"
+
 
 class TestDeleteWhatsAppBot:
     """Tests for deleting WhatsApp bots."""
@@ -394,9 +445,7 @@ class TestVerifyWebhook:
                 f"/whatsapp-bots/{bot_id}/webhook?hub.mode=subscribe&hub.verify_token=wrong_token&hub.challenge=challenge"
             )
 
-        # Note: Controller has a bug where HTTPException is caught by generic handler
-        # Should be 403 but returns 500 due to exception handling issue
-        assert response.status_code in [status.HTTP_403_FORBIDDEN, status.HTTP_500_INTERNAL_SERVER_ERROR]
+        assert response.status_code == status.HTTP_403_FORBIDDEN
 
     def test_verify_webhook_invalid_bot_id(self, client):
         """Test verification with invalid bot ID."""

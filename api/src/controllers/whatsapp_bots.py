@@ -3,6 +3,7 @@
 import asyncio
 import json
 import logging
+import secrets
 import uuid
 
 import httpx
@@ -40,7 +41,7 @@ class CreateWhatsAppBotRequest(BaseModel):
     phone_number_id: str = Field(..., description="WhatsApp phone number ID")
     business_account_id: str = Field(..., description="WhatsApp Business Account ID")
     access_token: str = Field(..., description="WhatsApp API access token")
-    verify_token: str = Field(..., description="Webhook verification token")
+    verify_token: str | None = Field(None, description="Webhook verification token; one is generated when left empty")
     webhook_url: str | None = Field(None, description="Webhook URL")
     app_secret: str | None = Field(None, description="Meta app secret; webhook calls are then signature-checked")
     identity_widget_id: str | None = Field(
@@ -120,6 +121,16 @@ async def _apply_security_settings(bot: WhatsAppBot, request, tenant_id: uuid.UU
         )
 
 
+def _new_verify_token() -> str:
+    """A random webhook verify token, for when the user does not choose one."""
+    return secrets.token_urlsafe(24)
+
+
+def _callback_path(bot: WhatsAppBot) -> str:
+    """The path Meta must call for this bot. Every bot has its own, so the bot is known from the URL."""
+    return f"/api/v1/whatsapp-bots/{bot.id}/webhook"
+
+
 def _origin(url: str | None) -> tuple | None:
     """(scheme, host, port) of a URL, or None for no URL."""
     if not url:
@@ -176,7 +187,7 @@ async def create_whatsapp_bot(
             phone_number_id=request.phone_number_id,
             whatsapp_business_account_id=request.business_account_id,
             access_token=encrypted_token,
-            verify_token=request.verify_token,
+            verify_token=(request.verify_token or "").strip() or _new_verify_token(),
             webhook_url=request.webhook_url,
             is_active=True,
             created_by=current_account.id,
@@ -197,6 +208,8 @@ async def create_whatsapp_bot(
                 "agent_name": agent.agent_name,
                 "phone_number_id": bot.phone_number_id,
                 "webhook_url": bot.webhook_url,
+                "callback_path": _callback_path(bot),
+                "verify_token": bot.verify_token,
                 "is_active": bot.is_active,
                 "created_at": bot.created_at.isoformat(),
                 **_security_summary(bot),
@@ -297,6 +310,7 @@ async def get_whatsapp_bot(
                 "business_account_id": bot.whatsapp_business_account_id,
                 "webhook_url": bot.webhook_url,
                 "verify_token": bot.verify_token,
+                "callback_path": _callback_path(bot),
                 "is_active": bot.is_active,
                 "last_message_at": bot.last_message_at.isoformat() if bot.last_message_at else None,
                 "created_at": bot.created_at.isoformat(),
@@ -341,8 +355,9 @@ async def update_whatsapp_bot(
             bot.bot_name = request.bot_name
         if request.access_token is not None:
             bot.access_token = encrypt_value(request.access_token)
-        if request.verify_token is not None:
-            bot.verify_token = request.verify_token
+        # An empty verify token would let anyone pass Meta's verification step, so blank keeps the saved one.
+        if request.verify_token is not None and request.verify_token.strip():
+            bot.verify_token = request.verify_token.strip()
         if request.webhook_url is not None:
             bot.webhook_url = request.webhook_url
         if request.is_active is not None:
@@ -696,6 +711,8 @@ async def verify_whatsapp_webhook(
 
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Webhook verification failed")
 
+    except HTTPException:
+        raise
     except ValueError:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid bot ID format")
     except Exception as e:

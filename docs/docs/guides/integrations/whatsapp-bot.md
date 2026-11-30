@@ -21,6 +21,19 @@ WhatsApp is useful when the agent needs to meet users in a customer-facing or mo
 4. Attach it to the agent
 5. Validate behavior carefully on real conversation flows
 
+## Webhook URL and Verify Token
+
+Every bot has its own callback URL, which contains the bot's ID:
+
+```
+https://<your-synkora-host>/api/v1/whatsapp-bots/<bot_id>/webhook
+```
+
+Synkora shows it, with a copy button, on the bot's page right after you create the bot. The verify token is
+generated for you (or click **Generate** for a new one). In your Meta app, open WhatsApp → Configuration → Webhook,
+paste the callback URL and the verify token, click **Verify and save**, then subscribe to the `messages` field.
+A wrong verify token is answered with HTTP 403.
+
 ## Webhook Signature
 
 Save the **Meta App Secret** (your Meta app's Basic settings) on the bot. Synkora then refuses any webhook call that
