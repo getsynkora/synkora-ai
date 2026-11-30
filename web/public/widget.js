@@ -343,7 +343,7 @@
       var line = lines[i];
 
       // ── Fenced code block ──────────────────────────────────────────
-      var fm = line.match(/^```(\w*)\s*$/);
+      var fm = line.match(/^```([\w+#.-]*)[^`]*$/); // language, then an optional title
       if (fm) {
         var lang = fm[1];
         var codeLines = [];
@@ -433,7 +433,11 @@
       if (line.trim() === "") { i++; continue; }
 
       // ── Paragraph ──────────────────────────────────────────────────
-      var pLines = [];
+      // The current line always belongs to this paragraph: it matched no block rule above (for example a table
+      // header whose separator row has not streamed in yet, or a "|" in a sentence). Stopping before it would never
+      // advance i, and the loop would spin forever and freeze the page.
+      var pLines = [lines[i]];
+      i++;
       while (
         i < lines.length &&
         lines[i].trim() !== "" &&
@@ -448,9 +452,7 @@
         pLines.push(lines[i]);
         i++;
       }
-      if (pLines.length) {
-        out += "<p>" + pLines.map(inlineMd).join("<br>") + "</p>";
-      }
+      out += "<p>" + pLines.map(inlineMd).join("<br>") + "</p>";
     }
 
     return out;
