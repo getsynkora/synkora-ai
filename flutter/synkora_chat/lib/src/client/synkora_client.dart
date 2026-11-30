@@ -222,7 +222,11 @@ class SynkoraClient {
                 as String?;
         return DoneEvent(convId);
       case 'error':
-        return ErrorEvent(json['message'] as String? ?? 'Unknown error');
+        // The server puts the reason in `error` (for example a used-up plan quota).
+        return ErrorEvent(json['error'] as String? ??
+            json['message'] as String? ??
+            json['content'] as String? ??
+            'Unknown error');
       case 'approval_required':
         return ApprovalRequiredEvent(
           approvalId: json['approval_id'] as String? ?? '',

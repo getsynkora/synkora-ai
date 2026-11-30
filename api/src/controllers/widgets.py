@@ -1234,6 +1234,21 @@ async def get_widget_analytics(
 _PAGE_CONTEXT_MAX_BYTES = 500
 
 
+# A widget's users are the workspace's customers. Its plan, quota or credits are the workspace owner's business, so
+# a chat refused for billing reasons tells them only that the assistant cannot answer now.
+_END_USER_UNAVAILABLE = "The assistant can't reply right now. Please try again later."
+
+
+def _end_user_error(event: dict[str, Any]) -> dict[str, Any] | None:
+    """The error event a widget user sees in place of a billing one, or None when the event can go out unchanged."""
+    from src.services.billing.chat_billing_service import BillingErrorCode
+
+    code = event.get("error_code")
+    if code not in {c.value for c in BillingErrorCode}:
+        return None
+    return {"type": "error", "error": _END_USER_UNAVAILABLE, "error_code": "ASSISTANT_UNAVAILABLE"}
+
+
 def _cap_page_context(page_context: dict[str, Any] | None) -> dict[str, Any] | None:
     """Enforce a size cap and JSON-serializability check on host-supplied page_context.
 
@@ -1866,6 +1881,13 @@ async def widget_chat(request: WidgetChatRequest, http_request: Request, db: Asy
                                 chunk = "data: " + _json.dumps(parsed) + "\n\n"
                         elif parsed.get("type") == "chunk":
                             reply_chunks.append(parsed.get("content", ""))
+                        elif parsed.get("type") == "error" and (shown := _end_user_error(parsed)) is not None:
+                            logger.warning(
+                                "widget chat refused: widget_id=%s reason=%s (users see a neutral message)",
+                                _widget_id,
+                                parsed.get("error_code"),
+                            )
+                            chunk = "data: " + _json.dumps(shown) + "\n\n"
                 except Exception:
                     pass
                 yield chunk

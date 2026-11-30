@@ -446,6 +446,13 @@ class ChatStreamService:
                             if _quota_check and _quota_check.error
                             else "You've used all the messages included in your plan this month."
                         )
+                        logger.warning(
+                            "chat refused: reason=quota result=%s tenant_id=%s agent=%s pool=%s",
+                            _reserve.name,
+                            _quota_tenant,
+                            agent_name,
+                            db_agent.quota_pool,
+                        )
                         if user_message_saved:
                             await self.chat_service.mark_message_failed(
                                 message=user_message_saved, error="quota_exceeded", db=db
@@ -2266,7 +2273,9 @@ class ChatStreamService:
                         resolve_typesafe_client_for_pruning,
                     )
 
-                    typesafe_pruning_client = await resolve_typesafe_client_for_pruning(tenant_id, db)
+                    typesafe_pruning_client = await resolve_typesafe_client_for_pruning(
+                        getattr(db_agent, "tenant_id", None), db
+                    )
                     recent_messages, new_summary = await context_manager.maybe_summarize_old_messages(
                         messages=conversation_history,
                         llm_client=llm_client,

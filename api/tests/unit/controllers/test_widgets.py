@@ -520,3 +520,27 @@ class TestWidgetChatTenantId:
 
         assert response.status_code == 200
         assert captured["kwargs"].get("tenant_id") == mock_widget.tenant_id
+
+
+class TestEndUserError:
+    """A widget user never sees the workspace's billing state."""
+
+    @pytest.mark.parametrize("code", ["QUOTA_EXCEEDED", "SUBSCRIPTION_INACTIVE", "INSUFFICIENT_CREDITS"])
+    def test_billing_errors_become_a_neutral_message(self, code):
+        from src.controllers.widgets import _end_user_error
+
+        shown = _end_user_error(
+            {"type": "error", "error": "You've used all the messages in your plan.", "error_code": code, "details": {}}
+        )
+
+        assert shown == {
+            "type": "error",
+            "error": "The assistant can't reply right now. Please try again later.",
+            "error_code": "ASSISTANT_UNAVAILABLE",
+        }
+
+    @pytest.mark.parametrize("event", [{"type": "error", "error": "Timed out"}, {"type": "error", "error_code": "X"}])
+    def test_other_errors_go_out_unchanged(self, event):
+        from src.controllers.widgets import _end_user_error
+
+        assert _end_user_error(event) is None
