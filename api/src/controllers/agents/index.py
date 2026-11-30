@@ -100,6 +100,13 @@ class _ResolvedPrimaryLLMConfig:
     additional_params: dict[str, Any]
 
 
+def _clone_name_taken(name: str) -> str:
+    return (
+        f"The name '{name}' is already taken. Agent names are unique across all of Synkora, "
+        "so please choose another name."
+    )
+
+
 def _build_agent_slug(name: str, provided_slug: str | None) -> str:
     """Return a normalized slug for the agent."""
     if provided_slug:
@@ -1486,6 +1493,8 @@ async def clone_agent(
     """
     try:
         # Check agent creation limit
+        from sqlalchemy.exc import IntegrityError
+
         from src.models.agent_knowledge_base import AgentKnowledgeBase
         from src.models.agent_llm_config import AgentLLMConfig
         from src.models.agent_sub_agent import AgentSubAgent
@@ -1504,16 +1513,18 @@ async def clone_agent(
         if not source_agent:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Agent '{agent_slug}' not found")
 
-        # Check if new name already exists
+        # The name must be free in this workspace, and the slug made from it must be free across Synkora:
+        # slugs are globally unique (they route /agents/<slug>), so a name taken in any workspace is taken here too.
         existing_result = await db.execute(
             select(Agent).filter(Agent.agent_name == request.new_name, Agent.tenant_id == tenant_id)
         )
-        existing = existing_result.scalar_one_or_none()
+        if existing_result.scalar_one_or_none():
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=_clone_name_taken(request.new_name))
 
-        if existing:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT, detail=f"Agent '{request.new_name}' already exists"
-            )
+        _clone_slug = _build_agent_slug(request.new_name, None)
+        slug_result = await db.execute(select(Agent.id).filter(Agent.slug == _clone_slug))
+        if slug_result.scalar_one_or_none() is not None:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=_clone_name_taken(request.new_name))
 
         # Clone the agent with same settings
         cloned_agent = Agent(
@@ -1556,14 +1567,19 @@ async def clone_agent(
             if cloned_agent.llm_config:
                 cloned_agent.llm_config["api_key"] = encrypt_value(request.new_api_key)
 
-        import re as _re2
-
-        _clone_base_slug = _re2.sub(r"[^a-z0-9-]", "-", request.new_name.lower())
-        _clone_base_slug = _re2.sub(r"-+", "-", _clone_base_slug).strip("-") or "agent"
-        cloned_agent.slug = _clone_base_slug
+        cloned_agent.slug = _clone_slug
 
         db.add(cloned_agent)
-        await db.flush()  # Get ID for relationships
+        try:
+            await db.flush()  # Get ID for relationships
+        except IntegrityError as e:
+            # Another agent took the same slug between the check above and now.
+            await db.rollback()
+            if "uq_agent_slug" in str(e):
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT, detail=_clone_name_taken(request.new_name)
+                ) from None
+            raise
 
         warnings = []
 
