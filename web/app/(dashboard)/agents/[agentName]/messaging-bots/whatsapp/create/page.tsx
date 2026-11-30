@@ -17,6 +17,7 @@ import AgentPageShell, {
   AgentPagePanel,
   AgentPageTabs,
 } from "@/components/agents/AgentPageShell";
+import { VerifyTokenInput, generateVerifyToken } from "@/components/messaging-bots/WhatsAppWebhookFields";
 
 type ActiveTab = "cloud_api" | "device_link";
 type QRStep = 1 | 2 | 3;
@@ -71,7 +72,7 @@ export default function CreateWhatsAppBotPage() {
       try {
         const agent = await apiClient.getAgent(agentName);
         setAgentId(agent.id);
-        setFormData((prev) => ({ ...prev, agent_id: agent.id }));
+        setFormData((prev) => ({ ...prev, agent_id: agent.id, verify_token: prev.verify_token || generateVerifyToken() }));
       } catch (err: any) {
         setError(err?.response?.data?.message || "Failed to load agent");
       } finally {
@@ -103,8 +104,13 @@ export default function CreateWhatsAppBotPage() {
     setSubmitting(true);
     setError(null);
     try {
-      await whatsappBotsApi.createBot(formData);
-      router.push(`/agents/${agentName}/messaging-bots`);
+      const created = await whatsappBotsApi.createBot(formData);
+      // The callback URL holds the bot's ID, so it only exists now: show it on the bot's page.
+      router.push(
+        created?.bot_id
+          ? `/agents/${agentName}/messaging-bots/whatsapp/${created.bot_id}/edit?created=1`
+          : `/agents/${agentName}/messaging-bots`
+      );
     } catch (err: any) {
       setError(err?.response?.data?.message || "Failed to create WhatsApp bot");
     } finally {
@@ -387,25 +393,24 @@ export default function CreateWhatsAppBotPage() {
                   <label htmlFor="verify_token" className={sectionTitleClass}>
                     Webhook Verify Token
                   </label>
-                  <input
-                    type="text"
+                  <VerifyTokenInput
                     id="verify_token"
-                    value={formData.verify_token}
-                    onChange={(e) => handleCloudChange("verify_token", e.target.value)}
-                    className={fieldClass}
-                    placeholder="your_verify_token"
+                    value={formData.verify_token ?? ""}
+                    onChange={(value) => handleCloudChange("verify_token", value)}
+                    inputClassName={fieldClass}
                   />
                   <p className={helperTextClass}>
-                    Optional. Use this for webhook verification in the Facebook dashboard.
+                    A secret you also paste into Meta, so Meta can confirm the webhook is yours. One is generated
+                    for you; if you leave it empty, Synkora generates one when the bot is created.
                   </p>
                 </div>
 
                 <div className="rounded-[1.35rem] border border-sky-wash bg-leaf-wash p-4">
                   <h3 className="mb-2 text-xs font-semibold text-steel">Webhook Configuration</h3>
-                  <p className="mb-2 text-xs text-steel">Configure this webhook URL in your Facebook app:</p>
-                  <code className="block overflow-x-auto rounded-[1rem] border border-sky-wash bg-white px-3 py-3 text-xs text-ink">
-                    {typeof window !== "undefined" ? window.location.origin : ""}/api/v1/whatsapp/webhook
-                  </code>
+                  <p className="text-xs text-steel">
+                    Every bot gets its own callback URL, which contains the bot&apos;s ID. After you create the bot,
+                    its page shows the callback URL and verify token to paste into your Meta app.
+                  </p>
                 </div>
 
                 <div className="flex flex-col-reverse gap-3 border-t border-black/10 pt-4 sm:flex-row sm:justify-end">

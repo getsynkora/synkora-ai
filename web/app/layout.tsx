@@ -11,13 +11,13 @@ export const metadata = {
     description: 'The open-source enterprise AI agent platform with SAML/OIDC SSO, RBAC, audit logs, IP allowlist, and encryption key rotation. Self-host on your infrastructure, MIT licensed.',
     type: 'website',
     siteName: 'Synkora',
-    images: [{ url: '/images/screenshot-dashboard-full.png', width: 1200, height: 630, alt: 'Synkora – Open-Source LLM Platform' }],
+    images: [{ url: '/images/og-share-2026-11.png', width: 1200, height: 630, alt: 'Synkora – Enterprise AI Agent Platform' }],
   },
   twitter: {
     card: 'summary_large_image',
     title: 'Synkora – Enterprise AI Agent Platform',
     description: 'The open-source enterprise AI agent platform with SAML/OIDC SSO, RBAC, audit logs, IP allowlist, and encryption key rotation. Self-host on your infrastructure, MIT licensed.',
-    images: ['/images/screenshot-dashboard-full.png'],
+    images: ['/images/og-share-2026-11.png'],
   },
 }
 
