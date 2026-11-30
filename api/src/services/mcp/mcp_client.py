@@ -603,5 +603,60 @@ class MCPClientManager:
             await self.close_agent_client(agent_id)
 
 
+class RequestMCPClients:
+    """MCP connections opened with one reply's user token, shared by every tool call in that reply.
+
+    Opening a connection costs the MCP handshake (initialize, then ping), which over the internet is often 1-3
+    seconds. A reply that calls three tools would otherwise pay it three times. The owner of the reply calls close()
+    when the reply ends; a connection is never kept past that, because the token belongs to that reply alone.
+    """
+
+    def __init__(self) -> None:
+        self._clients: dict[tuple[UUID, str], MCPClient] = {}
+        self._lock = asyncio.Lock()
+        self._closed = False
+
+    async def get(self, agent_id: UUID, user_token: str, db_factory) -> MCPClient | None:
+        """The open connection for this agent and token, opening it on first use (None when it cannot be opened)."""
+        key = (agent_id, user_token)
+        async with self._lock:
+            if self._closed:
+                return None
+            client = self._clients.get(key)
+            if client is None:
+                async with db_factory() as db:
+                    client = await mcp_client_manager.get_agent_client_with_user_token(
+                        agent_id=agent_id, db=db, user_token=user_token
+                    )
+                if client is not None:
+                    self._clients[key] = client
+            return client
+
+    async def discard(self, agent_id: UUID, user_token: str, client: MCPClient) -> None:
+        """Drop a connection after a failure, so the next tool call opens a fresh one."""
+        async with self._lock:
+            if self._clients.get((agent_id, user_token)) is client:
+                del self._clients[(agent_id, user_token)]
+        await _disconnect_quietly(client)
+
+    async def close(self) -> None:
+        async with self._lock:
+            self._closed = True
+            clients = list(self._clients.values())
+            self._clients.clear()
+        for client in clients:
+            await _disconnect_quietly(client)
+
+
+async def _disconnect_quietly(client: MCPClient) -> None:
+    try:
+        await client.disconnect()
+    except Exception as e:  # noqa: BLE001 - closing must never fail the reply
+        logger.warning("Closing an MCP connection failed (%s)", type(e).__name__)
+
+
+REQUEST_MCP_CLIENTS_KEY = "_request_mcp_clients"
+
+
 # Global MCP client manager instance
 mcp_client_manager = MCPClientManager()

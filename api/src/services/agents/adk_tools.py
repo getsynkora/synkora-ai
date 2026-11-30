@@ -2172,29 +2172,39 @@ internal_write_file instead. To inspect files, use internal_read_file or interna
 
                             from src.core.database import get_async_session_factory as _gsf
                             from src.services.mcp import mcp_client_manager
+                            from src.services.mcp.mcp_client import REQUEST_MCP_CLIENTS_KEY
 
                             _agent_uuid = _UUID(agent_id)
-                            _per_req_client = None
-                            async with _gsf()() as _db:
-                                _per_req_client = await mcp_client_manager.get_agent_client_with_user_token(
-                                    agent_id=_agent_uuid,
-                                    db=_db,
-                                    user_token=_user_token,
-                                )
-                            if _per_req_client:
-                                try:
-                                    result = await _per_req_client.execute_tool(
-                                        tool_name=mcp_tool_name,
-                                        arguments=kwargs,
-                                        server_name=mcp_server_name,
-                                    )
-                                finally:
-                                    await _per_req_client.disconnect()
+                            # The reply's owner shares one connection across its tool calls and closes it at the
+                            # end. Without that owner, open one connection for this call alone.
+                            _shared = (_shared_state or {}).get(REQUEST_MCP_CLIENTS_KEY)
+                            if _shared is not None:
+                                _per_req_client = await _shared.get(_agent_uuid, _user_token, _gsf())
                             else:
+                                async with _gsf()() as _db:
+                                    _per_req_client = await mcp_client_manager.get_agent_client_with_user_token(
+                                        agent_id=_agent_uuid,
+                                        db=_db,
+                                        user_token=_user_token,
+                                    )
+                            if not _per_req_client:
                                 return {
                                     "success": False,
                                     "error": "MCP connection failed for the current user; authentication is required.",
                                 }
+                            try:
+                                result = await _per_req_client.execute_tool(
+                                    tool_name=mcp_tool_name,
+                                    arguments=kwargs,
+                                    server_name=mcp_server_name,
+                                )
+                            except Exception:
+                                if _shared is not None:
+                                    await _shared.discard(_agent_uuid, _user_token, _per_req_client)
+                                raise
+                            finally:
+                                if _shared is None:
+                                    await _per_req_client.disconnect()
                         else:
                             # Reconcile configuration before dispatch, including after
                             # an administrator revokes or rotates a server mid-run.

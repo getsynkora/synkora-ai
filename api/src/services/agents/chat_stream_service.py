@@ -187,11 +187,22 @@ class ChatStreamService:
         given back when nothing was delivered.
         """
         run = _QuotaRun()
-        async with aclosing(self._stream_agent_response(*args, _quota_run=run, **kwargs)) as events:
-            async for event in events:
-                if not run.settled and _delivers_reply(event):
-                    run.settled = True
-                yield event
+        # A reply that acts for a signed-in user reuses one MCP connection for all its tool calls.
+        mcp_connections = None
+        shared_state = kwargs.get("shared_state")
+        if shared_state is not None and shared_state.get("mcp_user_token"):
+            from src.services.mcp.mcp_client import REQUEST_MCP_CLIENTS_KEY, RequestMCPClients
+
+            mcp_connections = shared_state.setdefault(REQUEST_MCP_CLIENTS_KEY, RequestMCPClients())
+        try:
+            async with aclosing(self._stream_agent_response(*args, _quota_run=run, **kwargs)) as events:
+                async for event in events:
+                    if not run.settled and _delivers_reply(event):
+                        run.settled = True
+                    yield event
+        finally:
+            if mcp_connections is not None:
+                await mcp_connections.close()
 
     async def _stream_agent_response(
         self,
