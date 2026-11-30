@@ -255,6 +255,30 @@ class TestListPoolStatuses:
         assert [(s.key, s.used) for s in statuses] == [("p0", 0), ("p1", 3), ("p2", 0), ("p3", 0), ("p4", 10)]
         assert statuses[4].exhausted
 
+    async def test_a_suspended_subscription_still_reports_its_usage(self, db):
+        """Suspending used to drop the pools, so the usage read as 0 (and readers fell back to credits)."""
+        service = QuotaService(db)
+        pools = [{"key": "default", "label": "Messages", "limit": 50}]
+        sub = MagicMock(current_period_start=datetime(2026, 11, 28, tzinfo=UTC), current_period_end=None)
+        usage = MagicMock()
+        usage.all.return_value = [("default", 50)]
+        db.execute.return_value = usage
+        with (
+            patch.object(service, "_active_plan", AsyncMock(return_value=None)),
+            patch.object(service, "_latest_plan", AsyncMock(return_value=(sub, MagicMock(quota_pools=pools)))),
+        ):
+            statuses = await service.list_pool_statuses(uuid4())
+
+        assert [(s.key, s.used, s.limit) for s in statuses] == [("default", 50, 50)]
+
+    async def test_no_subscription_at_all_reports_no_pools(self, db):
+        service = QuotaService(db)
+        with (
+            patch.object(service, "_active_plan", AsyncMock(return_value=None)),
+            patch.object(service, "_latest_plan", AsyncMock(return_value=None)),
+        ):
+            assert await service.list_pool_statuses(uuid4()) == []
+
     async def test_a_plan_without_pools_runs_no_usage_query(self, db):
         service = QuotaService(db)
         sub = MagicMock(current_period_start=None, current_period_end=None)

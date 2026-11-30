@@ -125,11 +125,13 @@ class TestEndpoints:
             patch.object(account, "PlanRestrictionService") as restrictions,
         ):
             quota.return_value.list_pool_statuses = AsyncMock(return_value=[pool])
+            quota.return_value.latest_subscription_status = AsyncMock(return_value="ACTIVE")
             restrictions.return_value.get_usage_stats = AsyncMock(return_value=stats)
             body = client.get("/api/v1/public/account/usage").json()
 
         assert auth == ["billing:read"]
         assert body["metering"] == "quota_pools"
+        assert body["subscription_status"] == "ACTIVE"
         assert body["credits"] is None
         assert body["pools"][0]["used"] == 900 and body["pools"][0]["remaining"] == 1600
         assert body["period_end"].startswith("2026-12-01")
@@ -144,6 +146,7 @@ class TestEndpoints:
             patch.object(account, "PlanRestrictionService") as restrictions,
         ):
             quota.return_value.list_pool_statuses = AsyncMock(return_value=[])
+            quota.return_value.latest_subscription_status = AsyncMock(return_value="ACTIVE")
             credit.return_value.get_balance = AsyncMock(return_value=balance)
             restrictions.return_value.get_usage_stats = AsyncMock(return_value={"usage": {}})
             body = client.get("/api/v1/public/account/usage").json()
@@ -156,6 +159,25 @@ class TestEndpoints:
             "available": 2880,
             "last_reset_at": body["credits"]["last_reset_at"],
         }
+
+    def test_usage_of_a_suspended_subscription_keeps_its_counts(self, client, auth):
+        """Suspending showed 0/100 credits instead of the plan's real usage."""
+        pool = PoolStatus("default", "Messages", 50, 50, START, END)
+        with (
+            patch.object(account, "QuotaService") as quota,
+            patch.object(account, "CreditService") as credit,
+            patch.object(account, "PlanRestrictionService") as restrictions,
+        ):
+            quota.return_value.list_pool_statuses = AsyncMock(return_value=[pool])
+            quota.return_value.latest_subscription_status = AsyncMock(return_value="SUSPENDED")
+            restrictions.return_value.get_usage_stats = AsyncMock(return_value={"usage": {}})
+            body = client.get("/api/v1/public/account/usage").json()
+
+        assert body["subscription_status"] == "SUSPENDED"
+        assert body["metering"] == "quota_pools"
+        assert body["pools"][0]["used"] == 50 and body["pools"][0]["limit"] == 50
+        assert body["credits"] is None
+        credit.return_value.get_balance.assert_not_called()
 
     def test_plans_lists_every_available_plan(self, client, auth):
         with patch.object(account, "SubscriptionService") as service:
