@@ -126,6 +126,9 @@ class ResourceUsage(BaseModel):
 class UsageResponse(BaseModel):
     # "quota_pools" when the plan meters messages per pool, "credits" when it uses a shared balance
     metering: str
+    # Status of the subscription the usage belongs to. Usage stays visible while it is SUSPENDED, CANCELLED or
+    # EXPIRED; messages are refused then, whatever the remaining count says.
+    subscription_status: str | None = None
     period_start: datetime | None
     period_end: datetime | None
     pools: list[PoolUsage]
@@ -234,7 +237,9 @@ async def set_subscription(
 
 async def build_usage_response(db: AsyncSession, tenant_id: UUID) -> UsageResponse:
     """Usage in the tenant's current billing period: message pools or credits, plus resource counts."""
-    pool_statuses = await QuotaService(db).list_pool_statuses(tenant_id)
+    quota = QuotaService(db)
+    pool_statuses = await quota.list_pool_statuses(tenant_id)
+    subscription_status = await quota.latest_subscription_status(tenant_id)
 
     credits: CreditsUsage | None = None
     if not pool_statuses:
@@ -250,6 +255,7 @@ async def build_usage_response(db: AsyncSession, tenant_id: UUID) -> UsageRespon
 
     return UsageResponse(
         metering="quota_pools" if pool_statuses else "credits",
+        subscription_status=subscription_status,
         period_start=pool_statuses[0].period_start if pool_statuses else None,
         period_end=pool_statuses[0].period_end if pool_statuses else None,
         pools=[

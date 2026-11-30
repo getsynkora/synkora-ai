@@ -95,6 +95,28 @@ class QuotaService:
         row = result.first()
         return (row[0], row[1]) if row else None
 
+    async def _latest_plan(self, tenant_id: uuid.UUID) -> tuple[TenantSubscription, SubscriptionPlan] | None:
+        """The tenant's most recent subscription in any status (suspended, cancelled, ...) with its plan."""
+        result = await self.db.execute(
+            select(TenantSubscription, SubscriptionPlan)
+            .join(SubscriptionPlan, SubscriptionPlan.id == TenantSubscription.plan_id)
+            .where(TenantSubscription.tenant_id == tenant_id)
+            .order_by(TenantSubscription.created_at.desc())
+            .limit(1)
+        )
+        row = result.first()
+        return (row[0], row[1]) if row else None
+
+    async def latest_subscription_status(self, tenant_id: uuid.UUID) -> str | None:
+        """Status of the tenant's most recent subscription (ACTIVE, TRIAL, SUSPENDED, ...), or None without one."""
+        status = await self.db.scalar(
+            select(TenantSubscription.status)
+            .where(TenantSubscription.tenant_id == tenant_id)
+            .order_by(TenantSubscription.created_at.desc())
+            .limit(1)
+        )
+        return getattr(status, "value", status)
+
     async def _has_inactive_subscription(self, tenant_id: uuid.UUID) -> bool:
         """True when the tenant's most recent subscription is suspended, cancelled or expired."""
         status = await self.db.scalar(
@@ -170,11 +192,16 @@ class QuotaService:
         return self._status(pool, used, period)
 
     async def list_pool_statuses(self, tenant_id: uuid.UUID) -> list[PoolStatus]:
-        """All pools on the tenant's plan with this period's usage (empty if the plan has none)."""
-        active = await self._active_plan(tenant_id)
-        if not active:
+        """
+        All pools on the tenant's plan with this period's usage (empty if the plan has none).
+
+        A suspended, cancelled or expired subscription still reports its plan's pools and what was used: the count
+        is kept, so showing it is the truth, while showing no pools made readers fall back to credits and see 0.
+        """
+        current = await self._active_plan(tenant_id) or await self._latest_plan(tenant_id)
+        if not current:
             return []
-        subscription, plan = active
+        subscription, plan = current
         pools = plan.quota_pools or []
         if not pools:
             return []
