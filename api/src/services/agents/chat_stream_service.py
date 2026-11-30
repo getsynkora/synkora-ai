@@ -2273,7 +2273,9 @@ class ChatStreamService:
                         resolve_typesafe_client_for_pruning,
                     )
 
-                    typesafe_pruning_client = await resolve_typesafe_client_for_pruning(tenant_id, db)
+                    typesafe_pruning_client = await resolve_typesafe_client_for_pruning(
+                        getattr(db_agent, "tenant_id", None), db
+                    )
                     recent_messages, new_summary = await context_manager.maybe_summarize_old_messages(
                         messages=conversation_history,
                         llm_client=llm_client,

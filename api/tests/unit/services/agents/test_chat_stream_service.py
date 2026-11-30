@@ -1,5 +1,6 @@
 """Tests for chat_stream_service.py."""
 
+import uuid
 from unittest.mock import AsyncMock, MagicMock, Mock, patch
 from uuid import uuid4
 
@@ -860,6 +861,56 @@ class TestBuildPrompt:
             )
 
             assert "[Attachment: file.pdf content]" in system_prompt
+
+    @pytest.mark.asyncio
+    async def test_build_prompt_summarizes_a_long_conversation(
+        self, mock_agent_loader, mock_chat_service, mock_db, sample_db_agent
+    ):
+        """A conversation long enough to summarize still builds its prompt, pruning with the agent's tenant."""
+        from src.services.agents.chat_stream_service import ChatStreamService
+
+        service = ChatStreamService(mock_agent_loader, mock_chat_service)
+        history = [{"role": "user" if i % 2 == 0 else "assistant", "content": f"m{i}"} for i in range(30)]
+        llm_client = Mock()
+        llm_client.config.model_name = "claude-sonnet-4-6"
+
+        with (
+            patch("src.services.agents.prompt_builder.SystemPromptBuilder") as mock_builder,
+            patch("src.services.agents.chat_stream_service.get_conversation_cache") as mock_cache,
+            patch("src.services.agents.context_manager.ContextManager") as mock_context,
+            patch(
+                "src.services.agents.context_relevance_pruner.resolve_typesafe_client_for_pruning",
+                new=AsyncMock(return_value=None),
+            ) as resolve_pruner,
+        ):
+            mock_builder.return_value.build_enhanced_prompt = AsyncMock(return_value="System prompt")
+            mock_cache.return_value.get_conversation_summary = AsyncMock(return_value="Earlier summary")
+            mock_cache.return_value.set_conversation_summary = AsyncMock()
+            context = mock_context.return_value
+            context.should_summarize.return_value = True
+            context.maybe_summarize_old_messages = AsyncMock(return_value=(history[-10:], "Earlier summary"))
+            context.build_context.return_value = {
+                "strategy_used": "combined",
+                "estimated_tokens": 100,
+                "compression_applied": True,
+                "has_summary": True,
+                "context_parts": [{"type": "recent_messages", "content": history[-10:]}],
+            }
+
+            _, messages = await service._build_prompt(
+                db=mock_db,
+                db_agent=sample_db_agent,
+                conversation_history=history,
+                attachment_context="",
+                context_text="",
+                message="Hello",
+                perf_config={},
+                conversation_id=str(uuid.uuid4()),
+                llm_client=llm_client,
+            )
+
+        resolve_pruner.assert_awaited_once_with(sample_db_agent.tenant_id, mock_db)
+        assert any("Hello" in m.get("content", "") for m in messages if m.get("role") == "user")
 
     @pytest.mark.asyncio
     async def test_build_prompt_with_history(self, mock_agent_loader, mock_chat_service, mock_db, sample_db_agent):
