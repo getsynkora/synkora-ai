@@ -1,5 +1,6 @@
 """Tests for chat_stream_service.py."""
 
+import json
 import uuid
 from unittest.mock import AsyncMock, MagicMock, Mock, patch
 from uuid import uuid4
@@ -593,6 +594,50 @@ class TestStreamAgentResponse:
         # Should have error event about LLM client
         assert len(events) >= 1
         assert any("error" in str(e).lower() for e in events)
+
+    @pytest.mark.asyncio
+    async def test_a_paused_workspace_refuses_the_chat_before_any_work(
+        self, mock_agent_loader, mock_chat_service, mock_db, sample_db_agent
+    ):
+        """AI switched off by the integrating platform: even an open conversation gets no reply and no quota is taken."""
+        from src.services.agents import chat_stream_service as module
+        from src.services.agents.chat_stream_service import ChatStreamService
+
+        service = ChatStreamService(mock_agent_loader, mock_chat_service)
+        load_result = Mock(error=None, db_agent=sample_db_agent, agent=Mock(), is_workflow=False)
+        mock_agent_loader.load_agent.return_value = load_result
+
+        with (
+            patch.object(module, "_chat_paused", AsyncMock(return_value=True)),
+            patch.object(module, "QuotaService") as quota,
+        ):
+            events = [
+                event
+                async for event in service.stream_agent_response(
+                    agent_name="test-agent",
+                    message="Hello",
+                    conversation_history=None,
+                    conversation_id=None,
+                    attachments=None,
+                    llm_config_id=None,
+                    db=mock_db,
+                )
+            ]
+
+        payloads = [json.loads(e[len("data: ") :]) for e in events if e.startswith("data: ")]
+        assert {"type": "error", "error": module.CHAT_PAUSED_MESSAGE, "error_code": "CHAT_PAUSED"}.items() <= (
+            payloads[-1].items()
+        )
+        assert not any(p.get("type") == "chunk" for p in payloads)
+        quota.return_value.reserve.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_the_chat_switch_lookup_never_blocks_chat_when_it_fails(self):
+        from src.services.agents import chat_stream_service as module
+
+        with patch.object(module, "get_async_session_factory", side_effect=RuntimeError("db down")):
+            assert await module._chat_paused(uuid.uuid4()) is False
+        assert await module._chat_paused(None) is False
 
     @pytest.mark.asyncio
     async def test_stream_agent_response_persists_new_page_context(self, mock_agent_loader, mock_chat_service, mock_db):
