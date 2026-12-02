@@ -82,6 +82,16 @@ class Agent(BaseModel, StatusMixin, TenantMixin):
         Boolean, nullable=False, default=False, comment="Whether agent is publicly visible in marketplace"
     )
 
+    # Public agents appear in the public listings (home page, Browse) only once a platform admin approves them, so a
+    # workspace's test agent never shows up there by itself. Not approved, a public agent still works as before.
+    listing_approved = Column(
+        Boolean,
+        nullable=False,
+        default=False,
+        server_default="false",
+        comment="A platform admin approved this public agent for the public listings (home page, Browse)",
+    )
+
     portal_visibility = Column(
         String(20),
         nullable=False,

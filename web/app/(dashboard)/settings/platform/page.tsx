@@ -5,6 +5,7 @@ import toast from 'react-hot-toast'
 import { apiClient } from '@/lib/api/client'
 import { extractErrorMessage } from '@/lib/api/error'
 import { useProfile } from '@/hooks/useProfile'
+import PlatformPublicAgents from '@/components/platform/PlatformPublicAgents'
 import PlatformWorkspaces from '@/components/platform/PlatformWorkspaces'
 
 interface KeyRotationResult {
@@ -261,6 +262,7 @@ export default function PlatformSettingsPage() {
       )}
 
       {isPlatformAdmin && <PlatformWorkspaces />}
+      {isPlatformAdmin && <PlatformPublicAgents />}
 
       {/* Confirm dialog for Start Rotation */}
       {showConfirmDialog && (

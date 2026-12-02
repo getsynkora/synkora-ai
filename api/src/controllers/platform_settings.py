@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.database import get_async_db
 from src.middleware.auth_middleware import get_current_account, require_platform_admin
+from src.models.agent import Agent
 from src.models.tenant import Account, AccountRole, AccountStatus, Tenant, TenantAccountJoin, TenantStatus
 from src.services.activity.activity_log_service import ActivityLogService
 from src.services.billing.platform_settings_service import PlatformSettingsService
@@ -420,3 +421,99 @@ async def update_workspace_owner(
     )
     logger.info("Owner %s of workspace %s set to %s by platform admin %s", owner.id, tenant.id, body.status, account.id)
     return _workspace_info(tenant, owner)
+
+
+# ---------------------------------------------------------------------------
+# Public agent listings: a public agent shows on the home page and in Browse only once a platform admin approves it
+# ---------------------------------------------------------------------------
+
+
+class PublicAgentInfo(BaseModel):
+    id: uuid.UUID
+    name: str
+    slug: str | None
+    category: str | None
+    description: str | None
+    workspace_id: uuid.UUID
+    workspace_name: str | None
+    listing_approved: bool
+    usage_count: int
+    created_at: datetime
+
+
+class PublicAgentListingUpdate(BaseModel):
+    approved: bool = Field(..., description="True lists the agent on the home page and in Browse; false unlists it")
+
+
+def _public_agent_info(agent: Agent, workspace_name: str | None) -> PublicAgentInfo:
+    return PublicAgentInfo(
+        id=agent.id,
+        name=agent.agent_name,
+        slug=agent.slug,
+        category=agent.category,
+        description=agent.description,
+        workspace_id=agent.tenant_id,
+        workspace_name=workspace_name,
+        listing_approved=bool(agent.listing_approved),
+        usage_count=agent.usage_count or 0,
+        created_at=agent.created_at,
+    )
+
+
+@router.get("/public-agents", response_model=list[PublicAgentInfo])
+async def list_public_agents_for_review(
+    db: AsyncSession = Depends(get_async_db),
+    _: None = Depends(require_platform_admin),
+):
+    """
+    Every public agent (at most 200), those waiting for approval first, so a platform admin can choose which appear on
+    the home page and in Browse.
+    Requires: platform admin
+    """
+    rows = await db.execute(
+        select(Agent, Tenant.name)
+        .join(Tenant, Tenant.id == Agent.tenant_id)
+        .where(Agent.is_public.is_(True))
+        .order_by(Agent.listing_approved, Agent.created_at.desc())
+        .limit(200)
+    )
+    return [_public_agent_info(agent, workspace_name) for agent, workspace_name in rows.all()]
+
+
+@router.patch("/public-agents/{agent_id}", response_model=PublicAgentInfo)
+async def set_public_agent_listing(
+    agent_id: uuid.UUID,
+    body: PublicAgentListingUpdate,
+    db: AsyncSession = Depends(get_async_db),
+    account: Account = Depends(get_current_account),
+    _: None = Depends(require_platform_admin),
+):
+    """
+    Approve a public agent for the home page and Browse, or take it off them. The agent itself is not changed: it stays
+    public and keeps working for its workspace and anyone it is shared with.
+    Requires: platform admin
+    """
+    agent = await db.get(Agent, agent_id)
+    if agent is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Agent not found")
+    if body.approved and not agent.is_public:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Only a public agent can be listed")
+    agent.listing_approved = body.approved
+    await db.commit()
+    await db.refresh(agent)
+    tenant = await db.get(Tenant, agent.tenant_id)
+    ActivityLogService.queue_activity(
+        tenant_id=agent.tenant_id,
+        account_id=account.id,
+        action="agent.listing_approved" if body.approved else "agent.listing_removed",
+        resource_type="agent",
+        resource_id=agent.id,
+        details={"approved": body.approved},
+    )
+    logger.info(
+        "Public listing of agent %s %s by platform admin %s",
+        agent.id,
+        "approved" if body.approved else "removed",
+        account.id,
+    )
+    return _public_agent_info(agent, tenant.name if tenant else None)

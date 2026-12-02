@@ -72,7 +72,7 @@ async def list_public_agents(
     db: AsyncSession = Depends(get_async_db),
 ):
     """
-    List all public agents available in the marketplace.
+    List the public agents a platform admin approved for the marketplace (home page and Browse).
 
     Args:
         category: Filter by category
@@ -88,8 +88,8 @@ async def list_public_agents(
     try:
         from sqlalchemy import asc, desc, or_
 
-        # Base query for public agents
-        query = select(Agent).where(Agent.is_public)
+        # Public agents a platform admin approved for listing; others stay usable but unlisted
+        query = select(Agent).where(Agent.is_public, Agent.listing_approved.is_(True))
 
         # Apply filters
         if category:
