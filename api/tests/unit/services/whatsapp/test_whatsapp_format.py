@@ -127,3 +127,57 @@ class TestInboundText:
     def test_unreadable_types(self):
         for message in ({"type": "audio", "audio": {}}, {"type": "sticker"}, {"type": "location", "location": {}}):
             assert fmt.inbound_text(message)[0] == ""
+
+
+class TestToWhatsapp:
+    """Agents write Markdown; WhatsApp shows its own formatting, and raw symbols otherwise."""
+
+    def test_markdown_bold_becomes_whatsapp_bold(self):
+        # "**Vehicles**" showed on WhatsApp as a bold "*Vehicles*" with the asterisks visible.
+        assert fmt.to_whatsapp("**Vehicles**\n- Find a vehicle") == "*Vehicles*\n- Find a vehicle"
+        assert fmt.to_whatsapp("a __b__ c") == "a *b* c"
+
+    def test_italic_strikethrough_and_bold_italic(self):
+        assert fmt.to_whatsapp("a *quick* note") == "a _quick_ note"
+        assert fmt.to_whatsapp("~~old~~ price") == "~old~ price"
+        assert fmt.to_whatsapp("***both***") == "*_both_*"
+
+    def test_headings_become_bold_lines(self):
+        assert fmt.to_whatsapp("## Your **trips**\nText") == "*Your trips*\nText"
+
+    def test_star_bullets_become_dash_bullets(self):
+        assert fmt.to_whatsapp("* one\n  + two") == "- one\n  - two"
+
+    def test_links_show_label_and_address(self):
+        assert fmt.to_whatsapp("See [help](https://x.co/help).") == "See help (https://x.co/help)."
+        assert fmt.to_whatsapp("[https://x.co](https://x.co)") == "https://x.co"
+        assert fmt.to_whatsapp("![map](https://x.co/m.png)") == "https://x.co/m.png"
+
+    def test_a_table_becomes_one_line_per_row(self):
+        table = (
+            "Fees:\n\n| Vehicle | Minimum | Per min |\n|---|---|---|\n| Scooter | 30 BDT | 2 BDT |\n| **Bike** | 20 | |"
+        )
+        assert fmt.to_whatsapp(table) == (
+            "Fees:\n\n- *Scooter* — Minimum: 30 BDT, Per min: 2 BDT\n- *Bike* — Minimum: 20"
+        )
+
+    def test_horizontal_rules_are_dropped(self):
+        assert fmt.to_whatsapp("One\n\n---\n\nTwo") == "One\n\nTwo"
+
+    def test_code_is_left_alone(self):
+        assert fmt.to_whatsapp("Run `a**b**` now") == "Run `a**b**` now"
+        assert fmt.to_whatsapp("```python\nx = a**b**\n```") == "```\nx = a**b**\n```"
+
+    def test_plain_text_and_lone_symbols_are_unchanged(self):
+        text = "2 * 3 * 4 = 24, snake_case_name, and a price of 5*"
+        assert fmt.to_whatsapp(text) == text
+        assert fmt.to_whatsapp("Hey there! 👋") == "Hey there! 👋"
+
+    def test_replies_are_converted_before_sending(self):
+        messages, _ = fmt.plan_reply("**Wallet**: 120 BDT")
+        assert messages == [{"type": "text", "text": "*Wallet*: 120 BDT"}]
+
+    def test_option_bodies_are_converted_and_titles_are_plain(self):
+        messages, options = fmt.plan_reply("Pick **one**:<options>**Trips**|`Wallet`</options>")
+        assert options == ["Trips", "Wallet"]
+        assert messages[0]["interactive"]["body"]["text"] == "Pick *one*:"

@@ -337,7 +337,7 @@ class WhatsAppWebhookService:
         options = await self.send_reply(bot, from_number, agent_response or SORRY_TEXT)
         await self._remember_options(redis, bot, from_number, options)
 
-        bot.last_message_at = datetime.now(UTC)
+        bot.last_message_at = datetime.now(UTC).replace(tzinfo=None)  # the column stores naive UTC
         await self.db_session.commit()
 
         logger.info(f"Processed WhatsApp message from {from_number} for bot {bot.id}")

@@ -152,6 +152,16 @@ async def test_reply_without_options_forgets_the_old_ones(world):
     assert [c["message"] for c in agent.calls] == ["hi", "A", "1"]
 
 
+async def test_a_turn_records_the_last_message_time_as_naive_utc(world):
+    # The column is TIMESTAMP WITHOUT TIME ZONE: an aware datetime made saving it fail after every reply.
+    agent = FakeStream("**Done**")
+    with patch.object(svc, "_get_whatsapp_chat_service", return_value=agent):
+        await world.service._process_message(world.bot, _message("hi"), {})
+    assert world.bot.last_message_at is not None
+    assert world.bot.last_message_at.tzinfo is None
+    assert world.sent[-1]["text"]["body"] == "*Done*"
+
+
 async def test_redelivered_message_is_answered_once(world):
     agent = FakeStream("Hello", "Hello again")
     with patch.object(svc, "_get_whatsapp_chat_service", return_value=agent):

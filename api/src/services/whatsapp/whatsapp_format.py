@@ -8,7 +8,10 @@ An agent offers choices by ending its reply with an options block:
 The block is taken out of the text and shown the way WhatsApp users are used to: up to 3 short options as reply
 buttons, up to 10 as a list, otherwise as a numbered list. The user can tap an option, or type its number ("2",
 "#2", "option 2", "٢", "2️⃣") or its name; the agent then receives the option's own text, so it never has to work
-out what "2" meant."""
+out what "2" meant.
+
+Agents write Markdown, which WhatsApp does not render: replies are rewritten into WhatsApp's own formatting first
+(see to_whatsapp)."""
 
 import re
 from typing import Any
@@ -34,6 +37,132 @@ _OPTIONS_RE = re.compile(r"<options>(.*?)</options>", re.IGNORECASE | re.DOTALL)
 _ARABIC_DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹", "01234567890123456789")
 
 
+# --- Markdown -> WhatsApp formatting -----------------------------------------------------------------------------
+# WhatsApp formats *bold*, _italic_, ~strikethrough~, `code`, ```monospace```, "- " lists and "> " quotes. Agents write
+# Markdown (**bold**, # headings, [links](url), tables), which WhatsApp shows as raw symbols ("*Vehicles*" with the
+# asterisks still visible for **Vehicles**).
+
+_FENCE_RE = re.compile(r"^\s*```")
+_HEADING_RE = re.compile(r"^\s{0,3}#{1,6}\s+(.+?)\s*#*\s*$")
+_RULE_RE = re.compile(r"^\s{0,3}([-*_])(\s*\1){2,}\s*$")
+_STAR_BULLET_RE = re.compile(r"^(\s*)[*+]\s+")
+_TABLE_SEPARATOR_RE = re.compile(r"^\s*\|?[\s:|-]*-[\s:|-]*$")
+_INLINE_CODE_RE = re.compile(r"`[^`\n]+`")
+_IMAGE_RE = re.compile(r"!\[([^\]]*)\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
+_LINK_RE = re.compile(r"\[([^\]]+)\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
+_BOLD_ITALIC_RE = re.compile(r"\*\*\*(?=\S)(.+?)(?<=\S)\*\*\*")
+_BOLD_RE = re.compile(r"(\*\*|__)(?=\S)(.+?)(?<=\S)\1")
+_ITALIC_RE = re.compile(r"(?<![\w*])\*(?=[^\s*])([^*\n]+?)(?<=[^\s*])\*(?![\w*])")
+_STRIKE_RE = re.compile(r"~~(?=\S)(.+?)(?<=\S)~~")
+_BOLD_OPEN, _BOLD_CLOSE, _CODE = "\x00", "\x01", "\x02"
+
+
+def _cells(line: str) -> list[str]:
+    return [cell.strip() for cell in line.strip().strip("|").split("|")]
+
+
+def _plain_cell(cell: str) -> str:
+    return re.sub(r"\*\*|__", "", cell).strip()
+
+
+def _table_lines(header: str, rows: list[str]) -> list[str]:
+    """A Markdown table as a list WhatsApp can show: "- *First cell* — Column: value, Column: value"."""
+    names = [_plain_cell(c) for c in _cells(header)]
+    lines = []
+    for row in rows:
+        cells = [_inline(_plain_cell(c)) for c in _cells(row)]
+        if not any(cells):
+            continue
+        rest = [
+            f"{names[i]}: {value}" if i < len(names) and names[i] else value
+            for i, value in enumerate(cells[1:], 1)
+            if value
+        ]
+        first = f"*{cells[0]}*" if cells[0] else ""
+        lines.append("- " + " — ".join(part for part in (first, ", ".join(rest)) if part))
+    return lines
+
+
+def _inline(text: str) -> str:
+    """Inline Markdown on one line to WhatsApp: bold, italic, strikethrough and links. Code spans are left alone."""
+    codes: list[str] = []
+
+    def keep_code(m: re.Match) -> str:
+        codes.append(m.group(0))
+        return f"{_CODE}{len(codes) - 1}{_CODE}"
+
+    text = _INLINE_CODE_RE.sub(keep_code, text)
+    text = _IMAGE_RE.sub(lambda m: m.group(2), text)
+
+    def link(m: re.Match) -> str:
+        label, url = m.group(1).strip(), m.group(2)
+        bare = re.sub(r"^(https?://)?(www\.)?", "", url).rstrip("/")
+        return (
+            url
+            if label in (url, bare) or re.sub(r"^(https?://)?(www\.)?", "", label).rstrip("/") == bare
+            else f"{label} ({url})"
+        )
+
+    text = _LINK_RE.sub(link, text)
+    text = _BOLD_ITALIC_RE.sub(lambda m: f"{_BOLD_OPEN}_{m.group(1)}_{_BOLD_CLOSE}", text)
+    text = _BOLD_RE.sub(lambda m: f"{_BOLD_OPEN}{m.group(2)}{_BOLD_CLOSE}", text)
+    text = _ITALIC_RE.sub(lambda m: f"_{m.group(1)}_", text)
+    text = _STRIKE_RE.sub(lambda m: f"~{m.group(1)}~", text)
+    text = text.replace(_BOLD_OPEN, "*").replace(_BOLD_CLOSE, "*")
+    return re.sub(f"{_CODE}(\\d+){_CODE}", lambda m: codes[int(m.group(1))], text)
+
+
+def to_whatsapp(text: str) -> str:
+    """Rewrite an agent's Markdown reply in WhatsApp's formatting, so it shows as formatted text, not symbols.
+
+    **bold** / __bold__ -> *bold*, *italic* -> _italic_, ~~strike~~ -> ~strike~, # Heading -> *Heading*, "* item" ->
+    "- item", [label](url) -> "label (url)", tables -> one list line per row, horizontal rules dropped. Code blocks
+    and `code` are kept as they are (WhatsApp shows them in monospace).
+    """
+    lines = (text or "").split("\n")
+    out: list[str] = []
+    in_fence = False
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        if _FENCE_RE.match(line):
+            in_fence = not in_fence
+            out.append("```" if in_fence else line.strip())  # WhatsApp has no language tag after ```
+            i += 1
+            continue
+        if in_fence:
+            out.append(line)
+            i += 1
+            continue
+        if "|" in line and i + 1 < len(lines) and "|" in lines[i + 1] and _TABLE_SEPARATOR_RE.match(lines[i + 1]):
+            rows = []
+            j = i + 2
+            while j < len(lines) and lines[j].strip() and "|" in lines[j]:
+                rows.append(lines[j])
+                j += 1
+            out.extend(_table_lines(line, rows))
+            i = j
+            continue
+        if _RULE_RE.match(line):
+            out.append("")
+            i += 1
+            continue
+        heading = _HEADING_RE.match(line)
+        if heading:
+            out.append(f"*{_plain_cell(heading.group(1))}*")
+            i += 1
+            continue
+        out.append(_inline(_STAR_BULLET_RE.sub(r"\1- ", line)))
+        i += 1
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(out)).strip()
+
+
+def _plain_option(option: str) -> str:
+    """An option title without Markdown symbols (buttons and list rows show plain text)."""
+    option = re.sub(r"\*\*|__|~~|`", "", option)
+    return re.sub(r"^\*(.+)\*$", r"\1", option).strip()
+
+
 def split_options(reply: str) -> tuple[str, list[str]]:
     """Take the options block out of an agent reply: (text without the block, options). The last block wins."""
     reply = reply or ""
@@ -44,7 +173,7 @@ def split_options(reply: str) -> tuple[str, list[str]]:
     options: list[str] = []
     seen: set[str] = set()
     for raw in re.split(r"[|\n]", blocks[-1]):
-        option = re.sub(r"^\s*(?:\d{1,2}[.)]|[-*•])\s+", "", raw).strip()[:MAX_OPTION_LENGTH]
+        option = _plain_option(re.sub(r"^\s*(?:\d{1,2}[.)]|[-*•])\s+", "", raw))[:MAX_OPTION_LENGTH]
         if option and option.casefold() not in seen:
             seen.add(option.casefold())
             options.append(option)
@@ -121,6 +250,7 @@ def plan_reply(reply: str) -> tuple[list[dict[str, Any]], list[str]]:
     where fallback is the numbered text to send instead if Meta refuses the interactive message.
     """
     text, options = split_options(reply)
+    text = to_whatsapp(text)
     if not options:
         return [{"type": "text", "text": chunk} for chunk in chunk_text(text)], []
     lead_chunks: list[str] = []
