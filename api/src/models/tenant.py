@@ -151,6 +151,15 @@ class Tenant(BaseModel, StatusMixin):
         server_default=false(),
         comment="Plan is paid for outside Synkora and set through the API (enabled by a platform operator)",
     )
+    # The integrating platform switched AI off for its customer; separate from billing so a resume never lifts a
+    # billing suspension
+    chat_paused = Column(
+        Boolean,
+        nullable=False,
+        default=False,
+        server_default=false(),
+        comment="AI chat switched off through the API: every chat in the workspace is refused until resumed",
+    )
 
     # Platform OAuth app preferences
     disabled_platform_oauth_providers = Column(

@@ -235,6 +235,53 @@ async def set_subscription(
     return await build_plan_response(db, tenant.id)
 
 
+class ChatSwitch(BaseModel):
+    enabled: bool = Field(..., description="False refuses every chat in the workspace until set back to true")
+
+
+@router.get("/chat", response_model=ChatSwitch)
+async def get_chat_switch(
+    api_key: AgentApiKey = Depends(require_permission("billing:read")),
+    db: AsyncSession = Depends(get_async_db),
+):
+    """
+    Whether AI chat is switched on for this workspace.
+
+    Requires permission: billing:read
+    """
+    tenant = await db.get(Tenant, api_key.tenant_id)
+    return ChatSwitch(enabled=not (tenant and tenant.chat_paused))
+
+
+@router.put("/chat", response_model=ChatSwitch)
+async def set_chat_switch(
+    body: ChatSwitch,
+    request: Request,
+    api_key: AgentApiKey = Depends(require_permission("billing:manage")),
+    db: AsyncSession = Depends(get_async_db),
+):
+    """
+    Switch AI chat on or off for this workspace, for a platform that turns AI off for its customer.
+
+    While off, every chat in the workspace (widgets, messaging bots, the console) is refused from its next message,
+    including conversations already open, and no message is counted. Unlike ``status: SUSPENDED`` on the
+    subscription it is not a billing state: switching back on never lifts a billing suspension.
+    Requires permission: billing:manage (platform key)
+    """
+    if not is_platform_key(api_key):
+        raise HTTPException(status_code=403, detail="Only a platform key can switch chat on or off")
+    tenant = await db.get(Tenant, api_key.tenant_id)
+    if tenant is None:
+        raise HTTPException(status_code=404, detail="Workspace not found")
+    tenant.chat_paused = not body.enabled
+    await db.commit()
+    audit_api_action(
+        api_key, request, "account.chat_switched", "tenant", resource_id=tenant.id, details={"enabled": body.enabled}
+    )
+    logger.info("Chat %s for tenant %s by platform key", "resumed" if body.enabled else "paused", tenant.id)
+    return ChatSwitch(enabled=body.enabled)
+
+
 async def build_usage_response(db: AsyncSession, tenant_id: UUID) -> UsageResponse:
     """Usage in the tenant's current billing period: message pools or credits, plus resource counts."""
     quota = QuotaService(db)

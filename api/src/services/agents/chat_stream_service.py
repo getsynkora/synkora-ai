@@ -161,6 +161,23 @@ class _QuotaRun:
     settled: bool = False
 
 
+CHAT_PAUSED_MESSAGE = "The AI assistant is turned off right now."
+
+
+async def _chat_paused(tenant_id) -> bool:
+    """True when the workspace's integrating platform switched AI chat off. A lookup failure never blocks chat."""
+    if not tenant_id:
+        return False
+    try:
+        from src.models.tenant import Tenant
+
+        async with get_async_session_factory()() as session:
+            return bool(await session.scalar(select(Tenant.chat_paused).where(Tenant.id == tenant_id)))
+    except Exception as e:  # noqa: BLE001
+        logger.warning("Could not read chat switch for tenant %s: %s", tenant_id, type(e).__name__)
+        return False
+
+
 class ChatStreamService:
     """Orchestrates chat streaming for agents."""
 
@@ -412,6 +429,14 @@ class ChatStreamService:
             db_agent = load_result.db_agent
             agent = load_result.agent
             is_workflow_agent = load_result.is_workflow
+
+            # The integrating platform switched AI off for this workspace: refuse before any work or quota.
+            if await _chat_paused(tenant_id or db_agent.tenant_id):
+                logger.info("chat refused: reason=chat_paused tenant_id=%s agent=%s", tenant_id, agent_name)
+                if user_message_saved:
+                    await self.chat_service.mark_message_failed(message=user_message_saved, error="chat_paused", db=db)
+                yield await generate_error_event(CHAT_PAUSED_MESSAGE, error_code="CHAT_PAUSED")
+                return
 
             # QUOTA: take one unit from the agent's plan pool before doing any work, so the
             # limit holds even when many messages arrive at once. Plans without pools skip this.

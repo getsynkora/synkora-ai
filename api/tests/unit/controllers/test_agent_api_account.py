@@ -398,3 +398,50 @@ class TestSetSubscription:
             response = client.put("/api/v1/public/account/subscription", json={"plan": "Nope"})
         assert response.status_code == 404
         assert response.json()["detail"] == "Plan not found"
+
+
+class TestChatSwitch:
+    """A platform switches AI chat off for its customer's workspace, separately from billing."""
+
+    @pytest.fixture
+    def tenant(self):
+        return MagicMock(id=TENANT, chat_paused=False)
+
+    @pytest.fixture
+    def switch_client(self, tenant):
+        db = AsyncMock()
+        db.get = AsyncMock(return_value=tenant)
+        app = FastAPI()
+        app.include_router(account.router)
+        app.dependency_overrides[get_async_db] = lambda: db
+        return TestClient(app), db
+
+    def test_reads_the_switch(self, switch_client, auth, tenant):
+        client, _ = switch_client
+        tenant.chat_paused = True
+        assert client.get("/api/v1/public/account/chat").json() == {"enabled": False}
+        assert auth == ["billing:read"]
+
+    def test_a_platform_key_switches_chat_off_and_on(self, switch_client, auth, tenant):
+        client, db = switch_client
+        with (
+            patch.object(account, "is_platform_key", return_value=True),
+            patch.object(account, "audit_api_action") as audit,
+        ):
+            assert client.put("/api/v1/public/account/chat", json={"enabled": False}).json() == {"enabled": False}
+            assert tenant.chat_paused is True
+            assert client.put("/api/v1/public/account/chat", json={"enabled": True}).json() == {"enabled": True}
+            assert tenant.chat_paused is False
+
+        assert auth == ["billing:manage", "billing:manage"]
+        assert db.commit.await_count == 2
+        assert audit.call_args.args[2] == "account.chat_switched"
+        assert audit.call_args.kwargs["details"] == {"enabled": True}
+
+    def test_an_agent_key_cannot_switch_chat(self, switch_client, auth, tenant):
+        client, db = switch_client
+        with patch.object(account, "is_platform_key", return_value=False):
+            response = client.put("/api/v1/public/account/chat", json={"enabled": False})
+        assert response.status_code == 403
+        assert tenant.chat_paused is False
+        db.commit.assert_not_awaited()
