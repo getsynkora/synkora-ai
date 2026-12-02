@@ -445,3 +445,82 @@ class TestChatSwitch:
         assert response.status_code == 403
         assert tenant.chat_paused is False
         db.commit.assert_not_awaited()
+
+
+class TestWidgetSwitch:
+    """A platform switches one of its customer's chat widgets on or off."""
+
+    @pytest.fixture
+    def widget(self):
+        return MagicMock(id=uuid4(), tenant_id=TENANT, widget_name="Rider App", is_active=True, key_prefix="widget_abc")
+
+    @pytest.fixture
+    def widget_client(self, widget):
+        db = AsyncMock()
+        db.scalar = AsyncMock(return_value=widget)
+        app = FastAPI()
+        app.include_router(account.router)
+        app.dependency_overrides[get_async_db] = lambda: db
+        return TestClient(app), db
+
+    def _url(self, widget):
+        return f"/api/v1/public/account/widgets/{widget.id}"
+
+    def test_reads_the_switch(self, widget_client, auth, widget):
+        client, _ = widget_client
+        widget.is_active = False
+        assert client.get(self._url(widget)).json() == {"id": str(widget.id), "name": "Rider App", "active": False}
+        assert auth == ["billing:read"]
+
+    def test_a_platform_key_switches_a_widget_off_and_on(self, widget_client, auth, widget):
+        client, db = widget_client
+        with (
+            patch.object(account, "is_platform_key", return_value=True),
+            patch.object(account, "audit_api_action") as audit,
+            patch.object(account, "invalidate_widget_cache", new=AsyncMock()) as invalidate,
+        ):
+            assert client.put(self._url(widget), json={"active": False}).json()["active"] is False
+            assert widget.is_active is False
+            assert client.put(self._url(widget), json={"active": True}).json()["active"] is True
+            assert widget.is_active is True
+
+        assert auth == ["billing:manage", "billing:manage"]
+        assert db.commit.await_count == 2
+        # The cached key is dropped each time, so the very next message sees the change.
+        assert invalidate.await_args_list[-1].args == ("widget_abc",)
+        assert invalidate.await_count == 2
+        assert audit.call_args.args[2] == "account.widget_switched"
+        assert audit.call_args.kwargs["details"] == {"active": True}
+
+    def test_setting_the_same_state_is_not_audited(self, widget_client, auth, widget):
+        client, _ = widget_client
+        with (
+            patch.object(account, "is_platform_key", return_value=True),
+            patch.object(account, "audit_api_action") as audit,
+            patch.object(account, "invalidate_widget_cache", new=AsyncMock()),
+        ):
+            assert client.put(self._url(widget), json={"active": True}).status_code == 200
+        audit.assert_not_called()
+
+    def test_an_agent_key_cannot_switch_a_widget(self, widget_client, auth, widget):
+        client, db = widget_client
+        with patch.object(account, "is_platform_key", return_value=False):
+            response = client.put(self._url(widget), json={"active": False})
+        assert response.status_code == 403
+        assert widget.is_active is True
+        db.commit.assert_not_awaited()
+
+    def test_a_widget_of_another_workspace_is_not_found(self, widget_client, auth, widget):
+        client, db = widget_client
+        db.scalar.return_value = None  # the query is scoped to the key's workspace
+        with patch.object(account, "is_platform_key", return_value=True):
+            assert client.put(self._url(widget), json={"active": False}).status_code == 404
+            assert client.get(self._url(widget)).status_code == 404
+        db.commit.assert_not_awaited()
+        query = str(db.scalar.await_args.args[0])
+        assert "agent_widgets.tenant_id" in query
+
+    def test_a_malformed_id_is_not_found(self, widget_client, auth):
+        client, db = widget_client
+        assert client.get("/api/v1/public/account/widgets/not-a-uuid").status_code == 404
+        db.scalar.assert_not_awaited()
