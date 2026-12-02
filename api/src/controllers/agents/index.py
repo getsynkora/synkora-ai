@@ -813,7 +813,7 @@ async def list_agent_categories(db: AsyncSession = Depends(get_async_db)):
         # Get categories with counts
         categories_result = await db.execute(
             select(Agent.category, func.count(Agent.id).label("count"))
-            .filter(Agent.is_public, Agent.category.isnot(None))
+            .filter(Agent.is_public, Agent.listing_approved.is_(True), Agent.category.isnot(None))
             .group_by(Agent.category)
         )
         categories = categories_result.all()
