@@ -21,7 +21,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.database import get_async_db
 from src.middleware.agent_api_auth import require_permission
+from src.middleware.widget_auth import invalidate_widget_cache
 from src.models.agent_api_key import AgentApiKey
+from src.models.agent_widget import AgentWidget
 from src.models.quota_usage import QuotaUsageEvent
 from src.models.subscription_plan import SubscriptionPlan
 from src.models.tenant import Tenant
@@ -280,6 +282,81 @@ async def set_chat_switch(
     )
     logger.info("Chat %s for tenant %s by platform key", "resumed" if body.enabled else "paused", tenant.id)
     return ChatSwitch(enabled=body.enabled)
+
+
+class WidgetSwitch(BaseModel):
+    active: bool = Field(..., description="False refuses every chat through this widget until set back to true")
+
+
+class WidgetSwitchResponse(WidgetSwitch):
+    id: str
+    name: str
+
+
+async def _own_widget(db: AsyncSession, api_key: AgentApiKey, widget_id: str) -> AgentWidget:
+    """The widget with this id in the key's own workspace; 404 for any other id, so ids in other workspaces can't be
+    probed."""
+    try:
+        widget_uuid = UUID(widget_id)
+    except ValueError:
+        raise HTTPException(status_code=404, detail="Widget not found") from None
+    widget = await db.scalar(
+        select(AgentWidget).where(AgentWidget.id == widget_uuid, AgentWidget.tenant_id == api_key.tenant_id)
+    )
+    if widget is None:
+        raise HTTPException(status_code=404, detail="Widget not found")
+    return widget
+
+
+@router.get("/widgets/{widget_id}", response_model=WidgetSwitchResponse)
+async def get_widget_switch(
+    widget_id: str,
+    api_key: AgentApiKey = Depends(require_permission("billing:read")),
+    db: AsyncSession = Depends(get_async_db),
+):
+    """
+    Whether a chat widget of this workspace is switched on.
+
+    Requires permission: billing:read
+    """
+    widget = await _own_widget(db, api_key, widget_id)
+    return WidgetSwitchResponse(id=str(widget.id), name=widget.widget_name, active=bool(widget.is_active))
+
+
+@router.put("/widgets/{widget_id}", response_model=WidgetSwitchResponse)
+async def set_widget_switch(
+    widget_id: str,
+    body: WidgetSwitch,
+    request: Request,
+    api_key: AgentApiKey = Depends(require_permission("billing:manage")),
+    db: AsyncSession = Depends(get_async_db),
+):
+    """
+    Switch one chat widget of this workspace on or off, for a platform that turns a chat surface off for its customer.
+
+    While off, the widget's key is refused from the next message on, including conversations already open; other
+    widgets and the rest of the workspace keep working.
+    Requires permission: billing:manage (platform key)
+    """
+    if not is_platform_key(api_key):
+        raise HTTPException(status_code=403, detail="Only a platform key can switch a widget on or off")
+    widget = await _own_widget(db, api_key, widget_id)
+    changed = bool(widget.is_active) != body.active
+    widget.is_active = body.active
+    await db.commit()
+    # The widget's key is cached for a few minutes; drop it so the change applies to the very next message.
+    await invalidate_widget_cache(widget.key_prefix)
+    if changed:
+        audit_api_action(
+            api_key,
+            request,
+            "account.widget_switched",
+            "widget",
+            resource_id=widget.id,
+            details={"active": body.active},
+        )
+        logger.info("Widget %s %s by platform key", widget.id, "activated" if body.active else "deactivated")
+    return WidgetSwitchResponse(id=str(widget.id), name=widget.widget_name, active=body.active)
 
 
 async def build_usage_response(db: AsyncSession, tenant_id: UUID) -> UsageResponse:
