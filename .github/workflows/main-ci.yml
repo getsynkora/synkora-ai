@@ -124,10 +124,17 @@ jobs:
 
       - name: Scan Python dependencies (pip-audit)
         run: |
-          pip-audit \
-            --requirement /tmp/requirements-audit.txt \
-            --format markdown \
-            --output api/pip-audit-report.md
+          # PyPI sometimes answers slowly; a timeout must not fail CI. A real vulnerability fails every attempt.
+          for attempt in 1 2 3; do
+            pip-audit \
+              --timeout 60 \
+              --requirement /tmp/requirements-audit.txt \
+              --format markdown \
+              --output api/pip-audit-report.md && exit 0
+            echo "pip-audit attempt $attempt failed; retrying in 20s"
+            sleep 20
+          done
+          exit 1
         continue-on-error: false
 
       - name: Set up Node.js

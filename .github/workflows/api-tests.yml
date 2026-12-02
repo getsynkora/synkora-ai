@@ -70,8 +70,13 @@ jobs:
       - name: Audit Python dependencies for CVEs
         run: |
           uv export --no-hashes --no-emit-project --format requirements-txt -o /tmp/requirements-audit.txt
-          uvx pip-audit \
-            --requirement /tmp/requirements-audit.txt
+          # PyPI sometimes answers slowly; a timeout must not fail CI. A real vulnerability fails every attempt.
+          for attempt in 1 2 3; do
+            uvx pip-audit --timeout 60 --requirement /tmp/requirements-audit.txt && exit 0
+            echo "pip-audit attempt $attempt failed; retrying in 20s"
+            sleep 20
+          done
+          exit 1
 
       - name: Run unit tests
         env:
