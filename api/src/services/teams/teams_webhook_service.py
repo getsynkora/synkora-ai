@@ -212,7 +212,7 @@ class TeamsWebhookService:
             )
             self.db_session.add(assistant_message)
             conversation.increment_message_count()
-            bot.last_message_at = datetime.now(UTC)
+            bot.last_message_at = datetime.now(UTC).replace(tzinfo=None)  # the column stores naive UTC
             await self.db_session.commit()
 
             logger.info(f"Processed Teams message from {user_name} for bot {bot.id}")

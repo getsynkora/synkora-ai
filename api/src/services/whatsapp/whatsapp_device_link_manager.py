@@ -392,7 +392,7 @@ async def _process_message_async(
             )
             db.add(assistant_msg)
             conversation.increment_message_count()
-            bot.last_message_at = datetime.now(UTC)
+            bot.last_message_at = datetime.now(UTC).replace(tzinfo=None)  # the column stores naive UTC
             await db.commit()
 
             logger.info(f"Replied to {sender_phone} via device-link bot {bot_id}")
