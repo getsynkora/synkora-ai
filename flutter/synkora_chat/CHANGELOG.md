@@ -1,3 +1,13 @@
+## 1.16.1
+
+- **Fix: replies with a table were cut off on phones.** When a reply contained
+  a table, the whole message was put in a sideways-scrolling box wider than the
+  screen, so the text around the table ran past the bubble's edge and the
+  table's right-hand columns were hidden with no sign they could be scrolled
+  to. Now only the table scrolls sideways, with a visible scrollbar, and the
+  text wraps inside the bubble as usual. Table columns take their natural width
+  (long cells wrap at 220 px), so a small table no longer stretches or scrolls.
+
 ## 1.16.0
 
 - **Languages.** `SynkoraChatWidget` now takes a `locale` (and optional

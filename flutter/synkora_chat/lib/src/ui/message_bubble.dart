@@ -4,11 +4,16 @@ import 'package:flutter_markdown/flutter_markdown.dart';
 import '../client/models.dart';
 import '../l10n/synkora_chat_strings.dart';
 import '../theme/chat_text_styles.dart';
+import 'markdown_segments.dart';
 
 const _kInk = Color(0xFF1A1A2E);
 const _kMuted = Color(0xFF94A3B8);
 const _kTableBorder = Color(0x1E0F172A);
 const _kTableRow = Color(0x080F172A);
+
+/// A table column wraps its text past this width, so one long cell can't make
+/// the table endlessly wide.
+const _kMaxTableColumnWidth = 220.0;
 
 class MessageBubble extends StatelessWidget {
   final ChatMessage message;
@@ -377,6 +382,9 @@ class _MarkdownContent extends StatefulWidget {
 
 class _MarkdownContentState extends State<_MarkdownContent> {
   MarkdownStyleSheet? _styleSheet;
+  // Tables scroll sideways, where there is no width to share out, so their
+  // columns take their natural width (capped) instead of flexing.
+  MarkdownStyleSheet? _tableStyleSheet;
   Color? _lastPrimaryColor;
   ThemeData? _lastTheme;
 
@@ -419,6 +427,12 @@ class _MarkdownContentState extends State<_MarkdownContent> {
       _lastPrimaryColor = widget.primaryColor;
       _lastTheme = theme;
       _styleSheet = _buildStyleSheet(theme);
+      _tableStyleSheet = _styleSheet!.copyWith(
+        tableColumnWidth: const MinColumnWidth(
+          IntrinsicColumnWidth(),
+          FixedColumnWidth(_kMaxTableColumnWidth),
+        ),
+      );
     }
   }
 
@@ -436,28 +450,70 @@ class _MarkdownContentState extends State<_MarkdownContent> {
     final theme = Theme.of(context);
     _ensureStyleSheet(theme);
 
-    final body = MarkdownBody(
-      data: widget.content,
-      styleSheet: _styleSheet!,
-      shrinkWrap: true,
-      onTapLink: (text, href, title) {
-        if (href != null && widget.onLinkTap != null) widget.onLinkTap!(href);
-      },
-    );
-
-    if (widget.content.contains('|')) {
-      return SingleChildScrollView(
-        scrollDirection: Axis.horizontal,
-        child: ConstrainedBox(
-          constraints: BoxConstraints(
-            minWidth: 0,
-            maxWidth: MediaQuery.of(context).size.width * 1.5,
-          ),
-          child: body,
-        ),
-      );
+    final segments = splitMarkdownTables(widget.content);
+    if (!segments.any((segment) => segment.isTable)) {
+      return _markdown(widget.content, _styleSheet!);
     }
-    return body;
+
+    // Only the tables scroll sideways; the text around them wraps at the
+    // bubble's width as usual.
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        for (var i = 0; i < segments.length; i++) ...[
+          if (i > 0) const SizedBox(height: 10),
+          segments[i].isTable
+              ? _ScrollableTable(
+                  child: _markdown(segments[i].text, _tableStyleSheet!),
+                )
+              : _markdown(segments[i].text, _styleSheet!),
+        ],
+      ],
+    );
+  }
+
+  Widget _markdown(String data, MarkdownStyleSheet styleSheet) => MarkdownBody(
+        data: data,
+        styleSheet: styleSheet,
+        shrinkWrap: true,
+        onTapLink: (text, href, title) {
+          if (href != null && widget.onLinkTap != null) widget.onLinkTap!(href);
+        },
+      );
+}
+
+/// A table that scrolls sideways when it is wider than the bubble, with a
+/// visible scrollbar so the hidden columns are discoverable.
+class _ScrollableTable extends StatefulWidget {
+  final Widget child;
+  const _ScrollableTable({required this.child});
+
+  @override
+  State<_ScrollableTable> createState() => _ScrollableTableState();
+}
+
+class _ScrollableTableState extends State<_ScrollableTable> {
+  final _controller = ScrollController();
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scrollbar(
+      controller: _controller,
+      thumbVisibility: true,
+      child: SingleChildScrollView(
+        controller: _controller,
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.only(bottom: 8),
+        child: widget.child,
+      ),
+    );
   }
 }
 
