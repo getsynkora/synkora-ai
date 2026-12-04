@@ -64,6 +64,17 @@ The user can tap an option, or type its number (`2`, `#2`, `option 2`, `٢`, `2�
 the option's own text (`Order History`), never the bare number. The last reply's options are remembered for 24 hours;
 a reply without options clears them. Replies longer than one WhatsApp message are split into several.
 
+**Asking for a location.** An agent that needs the user's location ends its reply with `<request_location/>`:
+
+```text
+Please share your location so I can find the nearest store.
+<request_location/>
+```
+
+The reply is sent with WhatsApp's **Send location** button; one tap opens the location picker on the user's phone.
+An options block in the same reply follows as its own message. If Meta refuses the button, the text is sent with
+how to share a location instead ("tap 📎 (or +) → Location → Send your current location").
+
 Inbound locations reach the agent as `[Shared location: latitude …, longitude …]`. Audio, video, documents and
 stickers get a short "I can only read text, photos and locations" reply.
 
