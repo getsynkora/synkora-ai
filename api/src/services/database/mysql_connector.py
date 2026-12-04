@@ -1,12 +1,28 @@
 """MySQL database connector using aiomysql."""
 
 import logging
+import struct
 from typing import Any
 
 from src.models.database_connection import DatabaseConnection
 from src.services.agents.security import decrypt_value
 
 logger = logging.getLogger(__name__)
+
+_COM_SET_OPTION = 0x1B
+_MYSQL_OPTION_MULTI_STATEMENTS_OFF = 1
+
+
+async def _disable_multi_statements(conn: Any) -> None:
+    """Turn off multi-statement execution for this session (COM_SET_OPTION).
+
+    aiomysql always sets CLIENT.MULTI_STATEMENTS at connect time, which would let "SELECT 1; COMMIT; DROP ..."
+    leave the READ ONLY transaction. Raises if the server refuses, so the caller fails closed.
+    """
+    await conn._execute_command(_COM_SET_OPTION, struct.pack("<H", _MYSQL_OPTION_MULTI_STATEMENTS_OFF))
+    packet = await conn._read_packet()  # raises on an ERR packet
+    if not (packet.is_eof_packet() or packet.is_ok_packet()):
+        raise RuntimeError("Unexpected reply to COM_SET_OPTION")
 
 
 class MySQLConnector:
@@ -22,8 +38,10 @@ class MySQLConnector:
         database_connection: DatabaseConnection,
         pool_size: int = 10,
         timeout: float = 30.0,
+        read_only: bool = False,
     ):
         self.database_connection = database_connection
+        self.read_only = read_only
         self.pool_size = pool_size
         self.timeout = timeout
         self._pool = None
@@ -68,10 +86,22 @@ class MySQLConnector:
             return {"success": False, "rows": [], "row_count": 0, "columns": [], "error": "Not connected"}
 
         try:
+            import aiomysql  # noqa: PLC0415  (deferred import — optional dep; was previously undefined here)
+
             async with self._pool.acquire() as conn:
-                async with conn.cursor(aiomysql.DictCursor) as cur:  # type: ignore[name-defined]
-                    await cur.execute(query, params or ())
-                    rows = await cur.fetchall()
+                async with conn.cursor(aiomysql.DictCursor) as cur:
+                    if self.read_only:
+                        # One statement per call, inside a READ ONLY transaction that is always rolled back.
+                        await _disable_multi_statements(conn)
+                        await cur.execute("START TRANSACTION READ ONLY")
+                        try:
+                            await cur.execute(query, params or ())
+                            rows = await cur.fetchall()
+                        finally:
+                            await conn.rollback()
+                    else:
+                        await cur.execute(query, params or ())
+                        rows = await cur.fetchall()
                     columns = [d[0] for d in cur.description] if cur.description else []
                     return {
                         "success": True,

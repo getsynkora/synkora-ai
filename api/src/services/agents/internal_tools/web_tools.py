@@ -6,7 +6,6 @@ and extract text from URLs.
 """
 
 import asyncio
-import ipaddress
 import logging
 import os
 import socket
@@ -16,6 +15,9 @@ from urllib.parse import urlparse
 import httpx
 from bs4 import BeautifulSoup
 
+from src.services.security.public_http import fetch_public_url, pinned_client
+from src.services.security.url_validator import is_private_ip
+
 logger = logging.getLogger(__name__)
 
 # Maximum content length to return (characters)
@@ -23,6 +25,8 @@ MAX_CONTENT_LENGTH = 50000
 
 # Request timeout in seconds
 REQUEST_TIMEOUT = 30
+
+_MAX_DOWNLOAD_REDIRECTS = 5
 
 # Maximum bytes to download via internal_download_url_bytes
 MAX_DOWNLOAD_BYTES = 20 * 1024 * 1024  # 20MB
@@ -77,20 +81,9 @@ def _is_ip_blocked(ip_str: str) -> bool:
     """
     Check if an IP address is in a private/blocked range.
 
-    Blocks: private networks, loopback, link-local, multicast, reserved.
+    Blocks anything not globally routable, including IPv4-mapped/6to4/Teredo forms of private addresses.
     """
-    try:
-        ip = ipaddress.ip_address(ip_str)
-        return (
-            ip.is_private
-            or ip.is_loopback
-            or ip.is_link_local
-            or ip.is_multicast
-            or ip.is_reserved
-            or ip.is_unspecified
-        )
-    except ValueError:
-        return False
+    return is_private_ip(ip_str)
 
 
 def _resolve_hostname(hostname: str) -> list:
@@ -245,8 +238,8 @@ async def internal_download_url_bytes(
     raw response body so callers can re-host it elsewhere (e.g. attach a
     screenshot's S3 URL as a genuine Slack file upload).
 
-    Does not follow redirects — a redirect response is treated as an error so
-    that the SSRF check on the original URL cannot be bypassed via a hop.
+    Follows up to 5 redirects manually: every hop is re-validated (SSRF + domain
+    blocklist) and fetched over a connection pinned to the checked IP.
 
     Streams the response body and aborts as soon as max_bytes is exceeded,
     rather than buffering the entire body before checking the size cap.
@@ -261,43 +254,49 @@ async def internal_download_url_bytes(
     if not url or not url.startswith(("http://", "https://")):
         return {"error": "Invalid URL. Must start with http:// or https://"}
 
-    is_safe, error = await _is_url_safe(url)
-    if not is_safe:
-        return {"error": f"URL blocked for security: {error}"}
-
-    # Domain blocklist check (platform-level + any passed via config)
+    # Domain blocklist (platform-level + any passed via config)
     platform_blocked = _load_platform_blocked_domains()
     agent_blocked: list[str] = (config or {}).get("blocked_domains", []) if config else []
     all_blocked = platform_blocked + agent_blocked
-    if all_blocked and _is_domain_blocked(url, all_blocked):
-        parsed_host = urlparse(url).hostname or url
-        logger.warning("URL blocked by domain blocklist: %s", parsed_host)
-        return {"error": f"URL blocked by domain policy: {parsed_host}"}
 
     try:
-        async with (
-            httpx.AsyncClient(
-                timeout=REQUEST_TIMEOUT,
-                follow_redirects=False,
-                headers={"User-Agent": USER_AGENT},
-            ) as client,
-            client.stream("GET", url) as response,
-        ):
-            if response.is_redirect:
-                return {"error": "Redirects are not supported for downloads; provide a direct URL"}
+        for _ in range(_MAX_DOWNLOAD_REDIRECTS + 1):
+            # Every hop gets the same checks as the original URL.
+            if not url.startswith(("http://", "https://")):
+                return {"error": "Redirect to an unsupported URL scheme"}
+            is_safe, error = await _is_url_safe(url)
+            if not is_safe:
+                return {"error": f"URL blocked for security: {error}"}
+            if all_blocked and _is_domain_blocked(url, all_blocked):
+                parsed_host = urlparse(url).hostname or url
+                logger.warning("URL blocked by domain blocklist: %s", parsed_host)
+                return {"error": f"URL blocked by domain policy: {parsed_host}"}
 
-            if response.status_code >= 400:
-                return {"error": f"HTTP {response.status_code}: {response.reason_phrase}"}
+            # Pinned to the validated IP (no DNS rebinding); httpx itself never follows redirects.
+            async with (
+                pinned_client(url, timeout=REQUEST_TIMEOUT) as client,
+                client.stream("GET", url, headers={"User-Agent": USER_AGENT}) as response,
+            ):
+                if response.is_redirect:
+                    location = response.headers.get("location")
+                    if not location:
+                        return {"error": "Redirect has no destination"}
+                    url = str(httpx.URL(url).join(location))
+                    continue
 
-            chunks: list[bytes] = []
-            total_bytes = 0
-            async for chunk in response.aiter_bytes():
-                total_bytes += len(chunk)
-                if total_bytes > max_bytes:
-                    return {"error": f"File exceeds maximum size of {max_bytes} bytes"}
-                chunks.append(chunk)
+                if response.status_code >= 400:
+                    return {"error": f"HTTP {response.status_code}: {response.reason_phrase}"}
 
-            return {"content": b"".join(chunks), "content_type": response.headers.get("content-type", "")}
+                chunks: list[bytes] = []
+                total_bytes = 0
+                async for chunk in response.aiter_bytes():
+                    total_bytes += len(chunk)
+                    if total_bytes > max_bytes:
+                        return {"error": f"File exceeds maximum size of {max_bytes} bytes"}
+                    chunks.append(chunk)
+
+                return {"content": b"".join(chunks), "content_type": response.headers.get("content-type", "")}
+        return {"error": "Too many redirects"}
 
     except httpx.TimeoutException:
         return {"error": f"Request timed out after {REQUEST_TIMEOUT} seconds"}
@@ -365,37 +364,11 @@ async def internal_web_fetch(
         if use_reader:
             return await _fetch_via_jina(url, max_length)
 
-        async with httpx.AsyncClient(
-            timeout=REQUEST_TIMEOUT,
-            follow_redirects=False,  # SSRF: manually follow redirects to re-validate each hop
-            headers={"User-Agent": USER_AGENT},
-        ) as client:
-            response = await client.get(url)
-
-        # Handle redirects with SSRF re-validation on each hop
-        redirect_count = 0
-        while response.is_redirect and redirect_count < 5:
-            redirect_url = str(response.headers.get("location", ""))
-            if not redirect_url:
-                break
-            # Resolve relative redirects
-            if redirect_url.startswith("/"):
-                from urllib.parse import urlparse as _urlparse
-
-                parsed = _urlparse(url)
-                redirect_url = f"{parsed.scheme}://{parsed.netloc}{redirect_url}"
-            # Re-check SSRF for redirect target
-            hop_safe, hop_error = await _is_url_safe(redirect_url)
-            if not hop_safe:
-                return {"error": f"Redirect blocked for security: {hop_error}"}
-            async with httpx.AsyncClient(
-                timeout=REQUEST_TIMEOUT,
-                follow_redirects=False,
-                headers={"User-Agent": USER_AGENT},
-            ) as client:
-                response = await client.get(redirect_url)
-            url = redirect_url
-            redirect_count += 1
+        # SSRF: every redirect hop is re-validated and each connection is pinned to the checked IP.
+        response = await fetch_public_url(
+            url, timeout=REQUEST_TIMEOUT, headers={"User-Agent": USER_AGENT}, max_bytes=MAX_DOWNLOAD_BYTES
+        )
+        url = str(response.request.url)
 
         content_type = response.headers.get("content-type", "")
         status_code = response.status_code

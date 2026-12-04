@@ -9,6 +9,7 @@ Plotly.js for interactive charts.  No server-side rendering at view time.
 from __future__ import annotations
 
 import json  # used by section renderers added in this module
+from html import escape as _esc
 from typing import Any
 
 _PLOTLY_CDN = "https://cdn.plot.ly/plotly-2.32.0.min.js"
@@ -86,12 +87,12 @@ def _render_kpi_row(kpis: list[dict], data: list[dict]) -> str:
         prefix = kpi.get("prefix", "")
         suffix = kpi.get("suffix", "")
         val = _aggregate(data, column, agg)
-        display = f"{prefix}{_format_number(val)}{suffix}"
+        display = _esc(f"{prefix}{_format_number(val)}{suffix}")
         cards.append(
             f'<div style="background:{_D["card_bg"]};border:1px solid {_D["card_border"]};'
             f'border-radius:10px;padding:20px 24px;flex:1;min-width:140px;">'
             f'<div style="font-size:10px;font-weight:700;text-transform:uppercase;'
-            f'letter-spacing:0.08em;color:{_D["label_color"]};margin-bottom:8px;">{label}</div>'
+            f'letter-spacing:0.08em;color:{_D["label_color"]};margin-bottom:8px;">{_esc(str(label))}</div>'
             f'<div style="font-size:28px;font-weight:700;color:{_D["accent"]};">{display}</div>'
             f"</div>"
         )
@@ -241,13 +242,14 @@ def _render_chart(section: dict, chart_idx: int, data: list[dict]) -> str:
     return (
         f'<div style="background:{_D["card_bg"]};border:1px solid {_D["card_border"]};'
         f'border-radius:10px;padding:20px 24px;margin-bottom:24px;">'
-        f'<div style="font-size:13px;font-weight:600;color:{_D["value_color"]};margin-bottom:16px;">{title}</div>'
+        f'<div style="font-size:13px;font-weight:600;color:{_D["value_color"]};margin-bottom:16px;">'
+        f"{_esc(str(title))}</div>"
         f'<div id="{div_id}" style="height:280px;"></div>'
         f"<script>(function(){{"
         f"var t={trace_json};var l={layout_json};var c={cfg_json};"
         f"window.__charts=window.__charts||{{}};"
         f"window.__charts['{div_id}']={{trace:t,layout:l,config:c,"
-        f"xCol:{json.dumps(x_col)},yCol:{json.dumps(y_col)},agg:{json.dumps(agg)}}};"
+        f"xCol:{_safe_json(x_col)},yCol:{_safe_json(y_col)},agg:{_safe_json(agg)}}};"
         f"Plotly.newPlot('{div_id}',[t],l,c);"
         f"}})();</script></div>"
     )
@@ -269,7 +271,7 @@ def _render_table(section: dict, data: list[dict]) -> str:
         f'<th onclick="sortTable(this)" style="padding:10px 12px;text-align:left;'
         f"font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:0.08em;"
         f"color:{_D['label_color']};cursor:pointer;user-select:none;"
-        f'border-bottom:1px solid {_D["card_border"]};">{c} ↕</th>'
+        f'border-bottom:1px solid {_D["card_border"]};">{_esc(str(c))} ↕</th>'
         for c in valid_cols
     )
 
@@ -279,7 +281,8 @@ def _render_table(section: dict, data: list[dict]) -> str:
     pag_id = f"pg_{uid}"
 
     title_html = (
-        f'<div style="font-size:13px;font-weight:600;color:{_D["value_color"]};margin-bottom:16px;">{title}</div>'
+        f'<div style="font-size:13px;font-weight:600;color:{_D["value_color"]};margin-bottom:16px;">'
+        f"{_esc(str(title))}</div>"
         if title
         else ""
     )
@@ -300,6 +303,8 @@ def _render_table(section: dict, data: list[dict]) -> str:
         f"var PS={page_size};"
         f"var tbodyId='{tbody_id}',pagId='{pag_id}';"
         f"var curPage=0,curRows=ROWS;"
+        f"function esc(v){{return String(v).replace(/[&<>\"']/g,function(ch){{"
+        f"return '&#'+ch.charCodeAt(0)+';';}});}}"
         f"window.__tables=window.__tables||{{}};"
         f"window.__tables['{tbody_id}']={{allRows:ROWS,cols:{_safe_json(valid_cols)},ps:PS}};"
         f"function render(rows,pg){{"
@@ -308,7 +313,7 @@ def _render_table(section: dict, data: list[dict]) -> str:
         f"tb.innerHTML=sl.map(function(r){{"
         f"return '<tr>'+r.map(function(c){{"
         f"return '<td style=\"padding:10px 12px;border-bottom:1px solid {_D['card_border']};'+"
-        f"'color:{_D['body_color']};\">'+(c||'')+'</td>';"
+        f"'color:{_D['body_color']};\">'+esc(c||'')+'</td>';"
         f"}}).join('')+'</tr>';"
         f"}}).join('');"
         f"var pages=Math.ceil(rows.length/PS);"
@@ -332,12 +337,12 @@ def _render_filter(section: dict, data: list[dict]) -> str:
     column = section.get("column", "")
     label = section.get("label") or f"Filter by {column}"
     values = sorted({str(row.get(column, "")) for row in data if row.get(column) is not None})
-    options = '<option value="">All</option>' + "".join(f'<option value="{v}">{v}</option>' for v in values)
+    options = '<option value="">All</option>' + "".join(f'<option value="{_esc(v)}">{_esc(v)}</option>' for v in values)
     return (
         f'<div style="display:inline-flex;flex-direction:column;gap:4px;">'
         f'<label style="font-size:10px;font-weight:700;text-transform:uppercase;'
-        f'letter-spacing:0.08em;color:{_D["label_color"]};">{label}</label>'
-        f'<select data-filter-col="{column}" onchange="applyFilters()" '
+        f'letter-spacing:0.08em;color:{_D["label_color"]};">{_esc(str(label))}</label>'
+        f'<select data-filter-col="{_esc(str(column))}" onchange="applyFilters()" '
         f'style="padding:6px 12px;border:1px solid {_D["card_border"]};border-radius:8px;'
         f'font-size:13px;color:{_D["body_color"]};background:#fff;outline:none;">'
         f"{options}</select></div>"
@@ -349,11 +354,15 @@ def _render_text(section: dict) -> str:
     heading = section.get("heading", "")
     body = section.get("body", "")
     h = (
-        f'<h2 style="font-size:18px;font-weight:700;color:{_D["value_color"]};margin:0 0 8px 0;">{heading}</h2>'
+        f'<h2 style="font-size:18px;font-weight:700;color:{_D["value_color"]};margin:0 0 8px 0;">{_esc(str(heading))}</h2>'
         if heading
         else ""
     )
-    p = f'<p style="font-size:14px;color:{_D["body_color"]};margin:0;line-height:1.6;">{body}</p>' if body else ""
+    p = (
+        f'<p style="font-size:14px;color:{_D["body_color"]};margin:0;line-height:1.6;">{_esc(str(body))}</p>'
+        if body
+        else ""
+    )
     return f'<div style="margin-bottom:24px;">{h}{p}</div>'
 
 
@@ -419,7 +428,7 @@ def _build_full_html(
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>{title}</title>
+  <title>{_esc(str(title))}</title>
   <script src="{_PLOTLY_CDN}"></script>
   <style>
     *,*::before,*::after{{box-sizing:border-box;margin:0;padding:0;}}
@@ -435,7 +444,7 @@ def _build_full_html(
 </head>
 <body>
   <div class="dash-container">
-  <h1>{title}</h1>
+  <h1>{_esc(str(title))}</h1>
   {filter_html}
   {content_html}
   <footer class="dash-footer">
@@ -451,6 +460,7 @@ def _build_full_html(
   <script>
     const ALL_DATA={data_json};
     const FILTER_COLS={filter_cols_json};
+    function esc(v){{return String(v).replace(/[&<>"']/g,function(ch){{return '&#'+ch.charCodeAt(0)+';';}});}}
     function getFilteredData(){{
       var d=ALL_DATA;
       FILTER_COLS.forEach(function(col){{
@@ -502,7 +512,7 @@ def _build_full_html(
         var ps=tbl.ps||20;
         var rows=filtered.map(function(r){{return tbl.cols.map(function(c){{return r[c]!==undefined?String(r[c]):'';}})}});
         tb.innerHTML=rows.slice(0,ps).map(function(r){{
-          return '<tr>'+r.map(function(c){{return '<td style="padding:10px 12px;border-bottom:1px solid {d["card_border"]};color:{d["body_color"]};">'+c+'</td>';}}).join('')+'</tr>';
+          return '<tr>'+r.map(function(c){{return '<td style="padding:10px 12px;border-bottom:1px solid {d["card_border"]};color:{d["body_color"]};">'+esc(c)+'</td>';}}).join('')+'</tr>';
         }}).join('');
       }});
     }}

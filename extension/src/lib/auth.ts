@@ -21,10 +21,49 @@ const PKCE_STATE_KEY = 'snkr_pkce_state';
 
 function assertTrustedSynkoraUrl(url: string): void {
   const parsed = new URL(url);
-  const isLocalHttp = parsed.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(parsed.hostname);
+  const isLocalHttp = parsed.protocol === 'http:' && LOCAL_HOSTS.includes(parsed.hostname);
   if (parsed.protocol !== 'https:' && !isLocalHttp) {
     throw new Error(t('httpsRequired'));
   }
+}
+
+const LOCAL_HOSTS = ['localhost', '127.0.0.1', '[::1]'];
+
+function isIpHost(hostname: string): boolean {
+  return /^\d{1,3}(\.\d{1,3}){3}$/.test(hostname) || hostname.startsWith('[');
+}
+
+/**
+ * The API URL comes from the auth callback and later receives the refresh token and bearer.
+ * It must use HTTPS (HTTP only on localhost) and be on localhost or on the same registrable
+ * domain (last two labels) as the connected Synkora instance.
+ */
+function assertTrustedApiUrl(apiUrl: string, synkoraUrl: string): void {
+  let api: URL;
+  let instance: URL;
+  try {
+    api = new URL(apiUrl);
+    instance = new URL(synkoraUrl);
+  } catch {
+    throw new Error(t('untrustedApiUrl'));
+  }
+  const apiHost = api.hostname.toLowerCase();
+  const instanceHost = instance.hostname.toLowerCase();
+  if (LOCAL_HOSTS.includes(apiHost)) {
+    if (api.protocol !== 'https:' && api.protocol !== 'http:') throw new Error(t('untrustedApiUrl'));
+    return;
+  }
+  if (api.protocol !== 'https:' || api.username || api.password) throw new Error(t('untrustedApiUrl'));
+  if (apiHost === instanceHost) return;
+  const apiLabels = apiHost.split('.');
+  const instanceLabels = instanceHost.split('.');
+  const sameSite =
+    !isIpHost(apiHost) &&
+    !isIpHost(instanceHost) &&
+    apiLabels.length >= 2 &&
+    instanceLabels.length >= 2 &&
+    apiLabels.slice(-2).join('.') === instanceLabels.slice(-2).join('.');
+  if (!sameSite) throw new Error(t('untrustedApiUrl'));
 }
 
 // ── PKCE helpers ──────────────────────────────────────────────────────────────
@@ -124,13 +163,27 @@ export async function loadSynkoraUrl(): Promise<string | null> {
   return (result[SYNKORA_URL_KEY] as string | undefined) ?? null;
 }
 
-export async function storeApiUrl(url: string): Promise<void> {
-  await chrome.storage.local.set({ [API_URL_KEY]: url.replace(/\/$/, '') });
+/** Stores the API URL from the auth callback. Throws if it is not trusted for the connected instance. */
+export async function storeApiUrl(url: string, synkoraUrl?: string): Promise<void> {
+  const normalized = url.replace(/\/$/, '');
+  const instanceUrl = synkoraUrl ?? (await loadSynkoraUrl());
+  if (!instanceUrl) throw new Error(t('untrustedApiUrl'));
+  assertTrustedApiUrl(normalized, instanceUrl);
+  await chrome.storage.local.set({ [API_URL_KEY]: normalized });
 }
 
+/** Returns the stored API URL, or null if none is stored or it is not trusted for the connected instance. */
 export async function loadApiUrl(): Promise<string | null> {
-  const result = await chrome.storage.local.get(API_URL_KEY);
-  return (result[API_URL_KEY] as string | undefined) ?? null;
+  const result = await chrome.storage.local.get([API_URL_KEY, SYNKORA_URL_KEY]);
+  const apiUrl = result?.[API_URL_KEY] as string | undefined;
+  const instanceUrl = result?.[SYNKORA_URL_KEY] as string | undefined;
+  if (!apiUrl || !instanceUrl) return null;
+  try {
+    assertTrustedApiUrl(apiUrl, instanceUrl);
+  } catch {
+    return null;
+  }
+  return apiUrl;
 }
 
 // ── Auth URL builder ──────────────────────────────────────────────────────────
@@ -171,6 +224,7 @@ export async function exchangeCodeForTokens(
   if (pkce.state !== returnedState) throw new Error('State mismatch — possible CSRF attack');
 
   // Use the API URL returned in the callback (stored during auth), falling back to synkoraUrl
+  if (apiUrl) assertTrustedApiUrl(apiUrl, synkoraUrl);
   const resolvedApiUrl = apiUrl ?? (await loadApiUrl()) ?? synkoraUrl;
   const redirectUri = `https://${chrome.runtime.id}.chromiumapp.org/`;
   const resp = await fetch(`${resolvedApiUrl}/console/api/auth/extension/token`, {

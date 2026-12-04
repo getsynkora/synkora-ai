@@ -21,6 +21,7 @@ from src.models.conversation import Conversation, ConversationStatus
 from src.models.message import Message, MessageRole
 from src.models.phone_call import PhoneCall, PhoneCallStatus
 from src.models.phone_number import PhoneNumber
+from src.services.phone.phone_config_service import PhoneConfigService
 from src.services.voice.inbound.base_provider import BaseInboundCallProvider
 
 logger = logging.getLogger(__name__)
@@ -72,7 +73,7 @@ class VapiProvider(BaseInboundCallProvider):
 
         # Resolve agent: try phone number first (inbound phone call),
         # then fall back to Vapi assistant ID (web call — no phone number).
-        phone_record = await self._find_phone_number(phone_number_str, db)
+        phone_record = await self._find_phone_number(phone_number_str, db, vapi_assistant_id)
         tenant_id = None
 
         if phone_record:
@@ -287,14 +288,11 @@ class VapiProvider(BaseInboundCallProvider):
     # Helpers
     # ------------------------------------------------------------------
 
-    async def _find_phone_number(self, number: str, db: AsyncSession) -> PhoneNumber | None:
-        """Look up PhoneNumber by E.164 number string."""
-        if not number:
-            return None
-        result = await db.execute(
-            select(PhoneNumber).where(PhoneNumber.phone_number == number, PhoneNumber.is_active.is_(True))
-        )
-        return result.scalar_one_or_none()
+    async def _find_phone_number(
+        self, number: str, db: AsyncSession, vapi_assistant_id: str | None = None
+    ) -> PhoneNumber | None:
+        """Look up PhoneNumber by E.164 number string (tolerates duplicate active rows)."""
+        return await PhoneConfigService.find_active_phone_number(number, db, vapi_assistant_id or None)
 
     async def _find_agent_by_assistant_id(self, vapi_assistant_id: str, db: AsyncSession) -> Agent | None:
         """Look up Agent by vapi_assistant_id stored in phone_config (used for web calls)."""

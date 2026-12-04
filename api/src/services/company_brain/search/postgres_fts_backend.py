@@ -41,11 +41,18 @@ class PostgresFTSBackend(BaseSearchBackend):
 
         return SessionLocal()
 
-    def _build_where(self, tenant_id: str, filters: SearchFilter | None) -> tuple[str, list[Any]]:
+    def _build_where(
+        self, tenant_id: str, filters: SearchFilter | None, knowledge_base_id: str | int | None = None
+    ) -> tuple[str, list[Any]]:
         """Build a parameterised WHERE clause from the filter."""
         clauses = ["dsd.tenant_id = $1"]
         params: list[Any] = [tenant_id]
         idx = 2
+
+        if knowledge_base_id is not None:
+            clauses.append(f"ds.knowledge_base_id = ${idx}")
+            params.append(int(knowledge_base_id))
+            idx += 1
 
         if filters:
             if filters.source_types:
@@ -77,7 +84,7 @@ class PostgresFTSBackend(BaseSearchBackend):
         offset: int = 0,
     ) -> SearchResponse:
         start = time.monotonic()
-        where, params = self._build_where(tenant_id, filters)
+        where, params = self._build_where(tenant_id, filters, knowledge_base_id)
         params_with_query = [query] + params
 
         # Renumber WHERE params because $1 is now the query

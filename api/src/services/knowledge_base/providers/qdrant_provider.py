@@ -3,6 +3,7 @@
 import logging
 import uuid
 from typing import Any
+from urllib.parse import urlsplit
 
 from qdrant_client import QdrantClient
 from qdrant_client.models import (
@@ -38,9 +39,35 @@ class QdrantProvider(BaseVectorDBProvider):
         self.port = config.get("port", 6333)
         self.api_key = config.get("api_key")
         self.url = config.get("url")
+        # No url/host: the platform default (localhost:6333), not a tenant-chosen destination.
+        self._managed = not self.url and not config.get("host")
+
+    def _check_target(self) -> None:
+        """SSRF guard for tenant-supplied Qdrant URLs (see check_network_target)."""
+        from src.config.settings import settings
+        from src.services.security.url_validator import check_network_target
+
+        if self._managed:
+            return
+        if self.url:
+            parsed = urlsplit(self.url)
+            if parsed.scheme not in ("http", "https") or parsed.username or parsed.password:
+                raise ConnectionError("Qdrant URL must be http(s) without embedded credentials")
+            target = ((parsed.hostname or "").lower(), parsed.port or 6333)
+        else:
+            target = (str(self.host).lower(), int(self.port))
+        platform = urlsplit(settings.qdrant_url or "")
+        # qdrant-client uses port 6333 when the URL has none.
+        if platform.hostname and target == (platform.hostname.lower(), platform.port or 6333):
+            # Existing KBs store the platform Qdrant URL explicitly; it stays reachable.
+            return
+        error = check_network_target(*target)
+        if error:
+            raise ConnectionError(f"Qdrant destination not allowed: {error}")
 
     def connect(self) -> None:
         """Establish connection to Qdrant."""
+        self._check_target()
         try:
             # Configure timeout to prevent hanging connections in K8s
             timeout = self.config.get("timeout", 30)  # 30 seconds default
@@ -122,6 +149,7 @@ class QdrantProvider(BaseVectorDBProvider):
         self,
         collection_name: str,
         vectors: list[dict[str, Any]],
+        namespace: str | None = None,  # Pinecone-only; Qdrant isolates by collection
     ) -> list[str]:
         """Add vectors to a collection."""
         if not self.client:
@@ -153,6 +181,7 @@ class QdrantProvider(BaseVectorDBProvider):
         limit: int = 10,
         filters: dict[str, Any] | None = None,
         score_threshold: float | None = None,
+        namespace: str | None = None,  # Pinecone-only; Qdrant isolates by collection
     ) -> list[dict[str, Any]]:
         """Search for similar vectors."""
         if not self.client:
@@ -185,6 +214,7 @@ class QdrantProvider(BaseVectorDBProvider):
         self,
         collection_name: str,
         vector_ids: list[str],
+        namespace: str | None = None,  # Pinecone-only; Qdrant isolates by collection
     ) -> None:
         """Delete vectors from a collection."""
         if not self.client:

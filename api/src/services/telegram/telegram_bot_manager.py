@@ -65,7 +65,12 @@ class TelegramBotManager:
 
             # Encrypt token
             encrypted_token = encrypt_value(bot_token)
-            encrypted_webhook_secret = encrypt_value(webhook_secret) if webhook_secret else None
+            # Always have a webhook secret: Telegram sends it back on every call so we can authenticate them.
+            if not webhook_secret:
+                from .telegram_webhook_service import generate_webhook_secret
+
+                webhook_secret = generate_webhook_secret()
+            encrypted_webhook_secret = encrypt_value(webhook_secret)
 
             # Create bot with info from validation
             telegram_bot = TelegramBot(
@@ -157,7 +162,7 @@ class TelegramBotManager:
             if webhook_url is not None:
                 telegram_bot.webhook_url = webhook_url
 
-            if webhook_secret is not None:
+            if webhook_secret:  # an empty value never clears the secret
                 telegram_bot.webhook_secret = encrypt_value(webhook_secret)
 
             if is_active is not None:

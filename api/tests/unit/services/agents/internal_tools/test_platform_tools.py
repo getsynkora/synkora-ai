@@ -20,6 +20,55 @@ from src.services.agents.internal_tools.platform_tools import (
 )
 
 
+@pytest.fixture(autouse=True)
+def tenant_admin_caller():
+    """Mutating platform tools require a tenant ADMIN/OWNER; treat the test caller as one."""
+    with patch(
+        "src.services.auth_service.AuthService.check_permission", new=AsyncMock(return_value=True)
+    ) as check_permission:
+        yield check_permission
+
+
+class TestPlatformToolsRequireTenantAdmin:
+    @pytest.fixture
+    def runtime_context(self):
+        ctx = MagicMock()
+        ctx.tenant_id = uuid4()
+        ctx.user_id = uuid4()
+        ctx.db_session = AsyncMock(spec=AsyncSession)
+        return ctx
+
+    @pytest.mark.asyncio
+    async def test_missing_user_id_is_refused(self, runtime_context, tenant_admin_caller):
+        runtime_context.user_id = None
+
+        result = await platform_attach_knowledge_base(
+            agent_name="any-agent",
+            knowledge_base_id=1,
+            runtime_context=runtime_context,
+        )
+
+        assert result["success"] is False
+        assert "signed-in" in result["error"]
+        tenant_admin_caller.assert_not_called()
+        runtime_context.db_session.execute.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_non_admin_member_is_refused(self, runtime_context, tenant_admin_caller):
+        tenant_admin_caller.return_value = False
+
+        result = await platform_attach_knowledge_base(
+            agent_name="any-agent",
+            knowledge_base_id=1,
+            runtime_context=runtime_context,
+        )
+
+        assert result["success"] is False
+        assert "Admin or Owner" in result["error"]
+        tenant_admin_caller.assert_awaited_once()
+        runtime_context.db_session.execute.assert_not_called()
+
+
 class TestPlatformDatabaseConnectionTools:
     @pytest.fixture
     def runtime_context(self):

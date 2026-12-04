@@ -64,6 +64,11 @@ async def internal_render_newsletter(
         return {"success": False, "error": f"Invalid JSON: {exc}"}
 
     tenant_id: str = (config or {}).get("tenant_id", "default")
+    # Prefer the tenant of the running agent: the stored email body is bound to it (see step 6)
+    _rc = (config or {}).get("_runtime_context")
+    _rc_tenant = _rc.get("tenant_id") if isinstance(_rc, dict) else getattr(_rc, "tenant_id", None)
+    if _rc_tenant:
+        tenant_id = str(_rc_tenant)
     date_str: str = data.get("date", "unknown")
     file_id: str = uuid.uuid4().hex[:8]
 
@@ -267,9 +272,13 @@ async def internal_render_newsletter(
     #    tool-call arguments (large JSON causes truncation errors).
     #    internal_send_email resolves the key automatically.
     # ------------------------------------------------------------------
-    render_key = f"newsletter:rendered:{tenant_id}:{file_id}"
+    # SECURITY: the key is namespaced and bound to the tenant; internal_send_email only
+    # resolves keys of this exact shape for its own tenant.
+    render_key = f"email_body:{tenant_id}:{file_id}"
     try:
         from src.config.redis import get_redis_async
+
+        uuid.UUID(tenant_id)  # no tenant to bind the key to -> return the HTML inline instead
 
         await (get_redis_async()).set(
             render_key,

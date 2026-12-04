@@ -10,6 +10,13 @@ import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
 
+@pytest.fixture(autouse=True)
+def _no_redis_quota():
+    """Hourly send caps are covered in test_sec2_tools_email.py; keep these tests off Redis."""
+    with patch("src.services.agents.internal_tools.email_tools._reserve_send_quota", AsyncMock(return_value=None)):
+        yield
+
+
 class TestInternalSendEmail:
     """Tests for internal_send_email function."""
 
@@ -347,6 +354,7 @@ class TestInternalSendBulkEmails:
             recipients=recipients,
             subject="Test",
             body="Hello",
+            runtime_context=MagicMock(user_id="account-1"),
         )
 
         assert result["success"] is False

@@ -246,6 +246,8 @@ This is an automated scheduled task. Complete it thoroughly and provide your fin
 
                 # Collect response chunks
                 response_chunks = []
+                # Coded refusals from the stream (out of credits, subscription inactive, allowance used up, chat paused)
+                refusals: list[dict] = []
 
                 async def process_agent():
                     """Stream agent response and collect chunks."""
@@ -259,6 +261,8 @@ This is an automated scheduled task. Complete it thoroughly and provide your fin
                     task_shared_state = {
                         "task_config": context_items if context_items else {},
                         "captured_email": {},
+                        # One charge per execution: this run has no conversation to key the deduction on
+                        "billing_run_id": f"task_{execution.id}",
                     }
 
                     async_session_factory = create_celery_async_session()
@@ -272,7 +276,11 @@ This is an automated scheduled task. Complete it thoroughly and provide your fin
                             llm_config_id=None,
                             db=async_db,
                             user_id=str(task.created_by) if task.created_by else None,
+                            # Bill and limit the run against the task's own tenant (the agent was loaded from it above)
+                            tenant_id=task.tenant_id,
                             shared_state=task_shared_state,
+                            trigger_source="scheduler",
+                            trigger_detail=task.name,
                         ):
                             # Parse SSE events
                             if sse_event.startswith("data: "):
@@ -280,6 +288,8 @@ This is an automated scheduled task. Complete it thoroughly and provide your fin
                                     event_data = json_module.loads(sse_event[6:])
                                     if event_data.get("type") == "chunk":
                                         response_chunks.append(event_data.get("content", ""))
+                                    elif event_data.get("type") == "error" and event_data.get("error_code"):
+                                        refusals.append(event_data)
                                 except json_module.JSONDecodeError:
                                     pass
 
@@ -290,6 +300,10 @@ This is an automated scheduled task. Complete it thoroughly and provide your fin
                 loop.close()
 
                 response_text = "".join(response_chunks)
+
+                if refusals and not response_text:
+                    # Nothing ran: record the execution as failed with the reason instead of an empty success
+                    raise RuntimeError(f"{refusals[0].get('error_code')}: {refusals[0].get('error')}")
 
                 # Dispatch to agent subscribers
                 if agent_id and agent.allow_subscriptions:

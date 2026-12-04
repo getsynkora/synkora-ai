@@ -11,8 +11,8 @@ from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.database import get_async_db
-from src.middleware import get_current_account, get_current_tenant_id
-from src.models import Account
+from src.middleware import get_current_account, get_current_tenant_id, require_role
+from src.models import Account, AccountRole
 from src.services import AppService
 
 router = APIRouter()
@@ -118,6 +118,7 @@ async def create_app(
     tenant_id: UUID = Depends(get_current_tenant_id),
     current_account: Account = Depends(get_current_account),
     db: AsyncSession = Depends(get_async_db),
+    _: None = Depends(require_role(AccountRole.ADMIN)),
 ):
     """
     Create a new app.
@@ -198,6 +199,7 @@ async def update_app(
     tenant_id: UUID = Depends(get_current_tenant_id),
     current_account: Account = Depends(get_current_account),
     db: AsyncSession = Depends(get_async_db),
+    _: None = Depends(require_role(AccountRole.ADMIN)),
 ):
     """
     Update app.
@@ -248,6 +250,7 @@ async def delete_app(
     tenant_id: UUID = Depends(get_current_tenant_id),
     current_account: Account = Depends(get_current_account),
     db: AsyncSession = Depends(get_async_db),
+    _: None = Depends(require_role(AccountRole.ADMIN)),
 ):
     """
     Delete app.

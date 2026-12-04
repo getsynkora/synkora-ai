@@ -70,6 +70,13 @@ class SlackBotManager:
             if connection_mode == "event" and not signing_secret:
                 raise ValueError("Signing secret is required for Event Mode")
 
+            # The agent must belong to the tenant the bot is created for
+            agent_check = await self.db_session.execute(
+                select(Agent.id).where(Agent.id == agent_id, Agent.tenant_id == tenant_id)
+            )
+            if agent_check.scalar_one_or_none() is None:
+                raise ValueError(f"Agent {agent_id} not found")
+
             # Fetch the bot's own Slack user id (needed to @-mention this bot from
             # another agent's bot) — best-effort, don't fail bot creation over it.
             slack_bot_user_id = await self._fetch_bot_user_id(slack_bot_token)

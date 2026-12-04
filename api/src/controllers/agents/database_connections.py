@@ -9,6 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.attributes import flag_modified
 
+from src.controllers.database_connections import validate_connection_target
 from src.core.database import get_async_db
 from src.middleware.auth_middleware import get_current_account, get_current_tenant_id, require_role
 from src.models import Account, AccountRole
@@ -86,10 +87,10 @@ async def update_agent_database_connections(
 
     # Validate all provided IDs belong to this tenant
     if body.connection_ids:
-        count = len(
+        connections = (
             (
                 await db.execute(
-                    select(DatabaseConnection.id).where(
+                    select(DatabaseConnection).where(
                         DatabaseConnection.id.in_([UUID(cid) for cid in body.connection_ids]),
                         DatabaseConnection.tenant_id == tenant_id,
                     )
@@ -98,11 +99,14 @@ async def update_agent_database_connections(
             .scalars()
             .all()
         )
-        if count != len(body.connection_ids):
+        if len(connections) != len(body.connection_ids):
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="One or more connection IDs are invalid",
             )
+        # Connections saved before target validation existed may point at internal hosts.
+        for connection in connections:
+            await validate_connection_target(connection.database_type, connection.host, connection.port)
 
     metadata = dict(agent.agent_metadata or {})
     metadata["allowed_database_connections"] = body.connection_ids

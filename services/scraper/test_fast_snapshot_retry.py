@@ -25,6 +25,7 @@ class _FakePage:
         # Each entry is either an exception instance (raised) or a return value.
         self._results = list(evaluate_results)
         self.calls = 0
+        self.url = "about:blank"  # the endpoint re-checks page/frame URLs before returning content
         self.main_frame = self
         self.frames = [self]  # single-frame page — no child frames to walk
 

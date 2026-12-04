@@ -8,6 +8,7 @@ import asyncio
 import json
 import logging
 import os
+import shutil
 import subprocess
 import tempfile
 from collections.abc import Callable
@@ -15,6 +16,12 @@ from datetime import UTC, datetime
 from uuid import UUID
 
 logger = logging.getLogger(__name__)
+
+
+def _host_network_enabled() -> bool:
+    from src.config.settings import settings
+
+    return bool(getattr(settings, "load_test_k6_host_network", False))
 
 
 class K6ExecutorError(Exception):
@@ -57,6 +64,15 @@ class K6Executor:
         self._container_id: str | None = None
         self._cancelled = False
 
+    def _write_script(self) -> tuple[str, str]:
+        """Write the script into its own private temp directory; return (dir, path)."""
+        script_dir = tempfile.mkdtemp(prefix="k6-")
+        os.chmod(script_dir, 0o755)  # k6 container runs as non-root and must read the mount
+        script_path = os.path.join(script_dir, "script.js")
+        with open(script_path, "w") as f:
+            f.write(self.k6_script)
+        return script_dir, script_path
+
     async def execute_local(
         self,
         on_metrics: Callable[[dict], None] | None = None,
@@ -70,10 +86,7 @@ class K6Executor:
         Returns:
             dict: Summary results
         """
-        # Write script to temp file
-        with tempfile.NamedTemporaryFile(mode="w", suffix=".js", delete=False) as f:
-            f.write(self.k6_script)
-            script_path = f.name
+        script_dir, script_path = self._write_script()
 
         try:
             # Build K6 command
@@ -154,11 +167,7 @@ class K6Executor:
             return results
 
         finally:
-            # Cleanup
-            try:
-                os.unlink(script_path)
-            except Exception:
-                pass
+            shutil.rmtree(script_dir, ignore_errors=True)
 
     async def execute_docker(
         self,
@@ -173,16 +182,13 @@ class K6Executor:
         Returns:
             dict: Summary results
         """
-        # Write script to temp file
-        with tempfile.NamedTemporaryFile(mode="w", suffix=".js", delete=False) as f:
-            f.write(self.k6_script)
-            script_path = f.name
+        script_dir, script_path = self._write_script()
 
         try:
-            script_dir = os.path.dirname(script_path)
             script_name = os.path.basename(script_path)
 
-            # Build Docker command
+            # Mount only this run's private script directory, read-only. Host networking is
+            # opt-in (LOAD_TEST_K6_HOST_NETWORK) for local development against localhost targets.
             cmd = [
                 "docker",
                 "run",
@@ -190,12 +196,11 @@ class K6Executor:
                 "--name",
                 f"k6-{self.test_run_id}",
                 "-v",
-                f"{script_dir}:/scripts",
-                "--network",
-                # host network lets k6 reach localhost services.
-                # SECURITY: user-supplied k6 scripts can probe any host-reachable address.
-                # For multi-tenant SaaS deployments, replace with an isolated bridge network.
-                "host",
+                f"{script_dir}:/scripts:ro",
+            ]
+            if _host_network_enabled():
+                cmd.extend(["--network", "host"])
+            cmd += [
                 self.docker_image,
                 "run",
                 "--out",
@@ -258,10 +263,7 @@ class K6Executor:
             return results
 
         finally:
-            try:
-                os.unlink(script_path)
-            except Exception:
-                pass
+            shutil.rmtree(script_dir, ignore_errors=True)
 
     async def cancel(self) -> None:
         """Cancel the running test."""

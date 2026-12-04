@@ -68,7 +68,13 @@ from fastapi import FastAPI, Request, status
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
-from browser_session import BrowserSession
+from browser_session import (
+    BrowserSession,
+    NetworkGuard,
+    _ip_blocked,
+    current_tenant,
+    page_block_reason,
+)
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -76,6 +82,9 @@ logger = logging.getLogger(__name__)
 app = FastAPI(title="Synkora Scraper Service", version="1.0.1")
 SCRAPER_API_KEY = os.getenv("SCRAPER_API_KEY")
 APP_ENV = os.getenv("APP_ENV", "development").lower()
+# Explicit local-development escape hatch; never honoured in staging/production.
+SCRAPER_ALLOW_UNAUTHENTICATED = os.getenv("SCRAPER_ALLOW_UNAUTHENTICATED", "").lower() in {"1", "true", "yes"}
+_TENANT_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 SCRAPER_MAX_CONCURRENT_REQUESTS = int(os.getenv("SCRAPER_MAX_CONCURRENT_REQUESTS", "8"))
 _request_semaphore = asyncio.Semaphore(max(1, SCRAPER_MAX_CONCURRENT_REQUESTS))
 
@@ -94,14 +103,28 @@ if APP_ENV in {"production", "staging"} and not SCRAPER_API_KEY:
 
 @app.middleware("http")
 async def require_scraper_key(request: Request, call_next):
-    if request.url.path == "/health" or not SCRAPER_API_KEY:
+    if request.url.path == "/health":
         return await call_next(request)
 
-    supplied = request.headers.get("X-Scraper-Key", "")
-    if not hmac.compare_digest(supplied, SCRAPER_API_KEY):
-        return JSONResponse(status_code=status.HTTP_401_UNAUTHORIZED, content={"detail": "Invalid scraper key"})
+    if SCRAPER_API_KEY:
+        supplied = request.headers.get("X-Scraper-Key", "")
+        if not hmac.compare_digest(supplied.encode(), SCRAPER_API_KEY.encode()):
+            return JSONResponse(status_code=status.HTTP_401_UNAUTHORIZED, content={"detail": "Invalid scraper key"})
+    elif not SCRAPER_ALLOW_UNAUTHENTICATED:
+        # Fail closed: no key configured and no explicit dev opt-out.
+        return JSONResponse(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            content={"detail": "Scraper API key is not configured"},
+        )
 
-    return await call_next(request)
+    tenant = request.headers.get("X-Tenant-Id")
+    if tenant is not None and not _TENANT_ID_PATTERN.match(tenant):
+        return JSONResponse(status_code=status.HTTP_400_BAD_REQUEST, content={"detail": "Invalid tenant id"})
+    token = current_tenant.set(tenant)
+    try:
+        return await call_next(request)
+    finally:
+        current_tenant.reset(token)
 
 
 @app.middleware("http")
@@ -154,6 +177,8 @@ BLOCKED_IP_RANGES = [
     ipaddress.ip_network("fc00::/7"),
     ipaddress.ip_network("fe80::/10"),
     ipaddress.ip_network("ff00::/8"),
+    ipaddress.ip_network("::/128"),
+    ipaddress.ip_network("64:ff9b::/96"),
 ]
 
 
@@ -166,7 +191,7 @@ def _is_internal_ip(hostname: str) -> bool:
             addresses = list({ipaddress.ip_address(info[4][0]) for info in infos})
         if not addresses:
             return True
-        return any(any(ip in net for net in BLOCKED_IP_RANGES) for ip in addresses)
+        return any(_ip_blocked(ip) for ip in addresses)
     except Exception:
         return True
 
@@ -188,7 +213,7 @@ def _is_url_allowed(url: str) -> bool:
         return False
 
 
-async def _guard_page_requests(page) -> None:
+async def _guard_page_requests(page) -> NetworkGuard:
     async def _route(route):
         if _is_url_allowed(route.request.url):
             await route.continue_()
@@ -196,6 +221,22 @@ async def _guard_page_requests(page) -> None:
             await route.abort()
 
     await page.route("**/*", _route)
+    # route() never sees redirect hops; the guard checks hop URLs and the real remote IP.
+    guard = NetworkGuard()
+    guard.attach(page)
+    return guard
+
+
+async def _ensure_page_allowed(page, guard: NetworkGuard | None = None) -> None:
+    """Raise before any content/screenshot leaves when the page or one of its frames is on a blocked address."""
+    reason = await page_block_reason(page, guard)
+    if reason:
+        try:
+            if not page.is_closed():
+                await page.goto("about:blank")
+        except Exception:
+            pass
+        raise PermissionError(reason)
 
 
 def _get_locator_strategies(page, ref: str, state=None) -> list:
@@ -500,6 +541,8 @@ async def scrape_apple(req: AppleScrapeRequest):
 async def _get_session_and_page(session_id: str, page_id: str | None = None):
     session = await BrowserSession.get_or_create(session_id)
     page = await session.get_page(page_id)
+    # Never act on (or read from) a page that ended up on an internal address since the last call.
+    await _ensure_page_allowed(page, getattr(session, "guard", None))
     return session, page
 
 
@@ -538,9 +581,10 @@ async def browser_simple_navigate(req: SimpleNavigateRequest):
             browser = await p.chromium.launch(headless=True, args=["--no-sandbox", "--disable-setuid-sandbox"])
             try:
                 page = await browser.new_page()
-                await _guard_page_requests(page)
+                guard = await _guard_page_requests(page)
                 page.set_default_timeout(30000)
                 response = await page.goto(req.url, wait_until=req.wait_for, timeout=20000)
+                await _ensure_page_allowed(page, guard)
                 title = await page.title()
                 text_content = await page.evaluate("document.body.innerText")
                 meta_description = await page.evaluate("""
@@ -548,7 +592,7 @@ async def browser_simple_navigate(req: SimpleNavigateRequest):
                 """)
                 if len(text_content) > 50000:
                     text_content = text_content[:50000] + "..."
-                return {
+                result = {
                     "success": True,
                     "url": req.url,
                     "title": title,
@@ -557,6 +601,8 @@ async def browser_simple_navigate(req: SimpleNavigateRequest):
                     "status_code": response.status if response else None,
                     "final_url": page.url,
                 }
+                await _ensure_page_allowed(page, guard)
+                return result
             finally:
                 await browser.close()
     except Exception as e:
@@ -574,8 +620,9 @@ async def browser_extract_links(req: ExtractLinksRequest):
             browser = await p.chromium.launch(headless=True, args=["--no-sandbox", "--disable-setuid-sandbox"])
             try:
                 page = await browser.new_page()
-                await _guard_page_requests(page)
+                guard = await _guard_page_requests(page)
                 await page.goto(req.url, wait_until="domcontentloaded", timeout=20000)
+                await _ensure_page_allowed(page, guard)
                 links = await page.evaluate("""
                     () => Array.from(document.querySelectorAll('a')).map(a => ({
                         href: a.href, text: a.textContent.trim(), title: a.title
@@ -599,8 +646,9 @@ async def browser_extract_structured_data(req: ExtractStructuredDataRequest):
             browser = await p.chromium.launch(headless=True, args=["--no-sandbox", "--disable-setuid-sandbox"])
             try:
                 page = await browser.new_page()
-                await _guard_page_requests(page)
+                guard = await _guard_page_requests(page)
                 await page.goto(req.url, wait_until="domcontentloaded", timeout=20000)
+                await _ensure_page_allowed(page, guard)
                 elements = await page.query_selector_all(req.selector)
                 data = [{"text": (await e.inner_text()).strip(), "html": await e.inner_html()} for e in elements]
                 return {"success": True, "url": req.url, "selector": req.selector, "data": data, "count": len(data)}
@@ -621,8 +669,9 @@ async def browser_check_element_exists(req: CheckElementExistsRequest):
             browser = await p.chromium.launch(headless=True, args=["--no-sandbox", "--disable-setuid-sandbox"])
             try:
                 page = await browser.new_page()
-                await _guard_page_requests(page)
+                guard = await _guard_page_requests(page)
                 await page.goto(req.url, wait_until="domcontentloaded", timeout=20000)
+                await _ensure_page_allowed(page, guard)
                 element = await page.query_selector(req.selector)
                 exists = element is not None
                 result = {"success": True, "url": req.url, "selector": req.selector, "exists": exists}
@@ -656,10 +705,7 @@ async def browser_navigate(req: NavigateRequest):
         session, page = await _get_session_and_page(req.session_id, req.page_id)
         timeout = normalize_timeout(req.timeout_ms, 30000)
         response = await page.goto(req.url, wait_until=req.wait_until, timeout=timeout)
-        final_url = page.url
-        if not _is_url_allowed(final_url):
-            await page.goto("about:blank")
-            return {"success": False, "error": f"Final URL not allowed: {final_url}"}
+        await _ensure_page_allowed(page, getattr(session, "guard", None))
         return {
             "success": True,
             "url": page.url,
@@ -764,6 +810,7 @@ async def browser_snapshot(req: SnapshotRequest):
             except Exception:
                 pass
 
+        await _ensure_page_allowed(page, getattr(session, "guard", None))
         return {
             "success": True,
             "snapshot": "\n".join(snapshot_lines),
@@ -811,7 +858,7 @@ async def browser_fast_snapshot(req: FastSnapshotRequest):
     content script's contentDocument access, which same-origin policy would block.
     """
     try:
-        _, page = await _get_session_and_page(req.session_id, req.page_id)
+        session, page = await _get_session_and_page(req.session_id, req.page_id)
         state = None
         last_error: Exception | None = None
         for attempt in range(_SNAPSHOT_RETRY_ATTEMPTS):
@@ -856,6 +903,7 @@ async def browser_fast_snapshot(req: FastSnapshotRequest):
         state["frame_data"] = frame_data
 
         state["fingerprint"] = _fast_fingerprint(state)
+        await _ensure_page_allowed(page, getattr(session, "guard", None))
         return {"success": True, **state, "session_id": req.session_id, "page_id": req.page_id}
     except Exception as e:
         logger.error(f"Fast snapshot error: {e}")
@@ -1378,6 +1426,7 @@ async def browser_screenshot(req: ScreenshotRequest):
         else:
             opts["full_page"] = req.full_page
             img_bytes = await page.screenshot(**opts)
+        await _ensure_page_allowed(page, getattr(session, "guard", None))
         return {
             "success": True,
             "image_base64": base64.b64encode(img_bytes).decode("utf-8"),
@@ -1470,6 +1519,7 @@ async def browser_evaluate(req: EvaluateRequest):
             result = await locator.evaluate(req.expression)
         else:
             result = await page.evaluate(req.expression)
+        await _ensure_page_allowed(page, getattr(session, "guard", None))
         return {"success": True, "result": result, "session_id": req.session_id}
     except Exception as e:
         return {"success": False, "error": str(e)}
@@ -1536,10 +1586,7 @@ async def browser_new_page(req: NewPageRequest):
             if not _is_url_allowed(req.url):
                 return {"success": False, "error": f"URL not allowed: {req.url}"}
             await page.goto(req.url)
-            final_url = page.url
-            if not _is_url_allowed(final_url):
-                await page.goto("about:blank")
-                return {"success": False, "error": f"Final URL not allowed: {final_url}"}
+            await _ensure_page_allowed(page, getattr(session, "guard", None))
         return {"success": True, "page_id": page_id, "url": page.url, "session_id": req.session_id}
     except Exception as e:
         return {"success": False, "error": str(e)}
@@ -1604,6 +1651,7 @@ async def browser_wait_for_new_page(req: WaitForNewPageRequest):
         new_page_id = await session.wait_for_new_page(existing, req.timeout_ms)
         if new_page_id:
             page = session.pages[new_page_id]
+            await _ensure_page_allowed(page, getattr(session, "guard", None))
             session.current_page_id = new_page_id
             return {"success": True, "new_page_id": new_page_id, "url": page.url, "title": await page.title(), "session_id": req.session_id}
         return {"success": False, "error": "No new page appeared within timeout"}
@@ -1672,6 +1720,7 @@ async def browser_pdf(req: PdfRequest):
     try:
         session, page = await _get_session_and_page(req.session_id, req.page_id)
         pdf_bytes = await page.pdf(format=req.format, print_background=req.print_background)
+        await _ensure_page_allowed(page, getattr(session, "guard", None))
         return {
             "success": True,
             "action": "pdf",

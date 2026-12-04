@@ -7,16 +7,20 @@ SECURITY: Uses Redis-backed state storage for CSRF protection.
 SECURITY: Validates redirect URLs and URL-encodes error messages.
 """
 
+import hashlib
+import hmac
 import logging
+import secrets
 import uuid
 from typing import cast
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from src.config import settings
 from src.utils.config_helper import get_app_base_url
 
 from ...core.database import get_async_db
@@ -36,7 +40,7 @@ from ...services.security.oauth_security import (
     build_oauth_redirect_url,
     sanitize_redirect_url,
 )
-from ...services.security.oauth_state_service import create_oauth_state
+from ...services.security.oauth_state_service import create_oauth_state, get_oauth_state
 
 logger = logging.getLogger(__name__)
 
@@ -137,6 +141,68 @@ async def _authorize_oauth_connection(
         account.id, tenant_id, "oauth_apps", "update"
     ):
         raise HTTPException(403, "Permission required to manage shared OAuth connections")
+
+
+# SECURITY: OAuth state is bound to the browser that started the flow. A nonce lives in an
+# HttpOnly cookie and only its hash is stored in the (server-side) state, so a victim who
+# opens an attacker's authorization link cannot complete it in the attacker's context.
+OAUTH_BINDING_COOKIE = "oauth_binding"
+OAUTH_BINDING_COOKIE_PATH = "/api/v1/oauth"
+_OAUTH_BINDING_MAX_AGE = 3600
+
+
+def _binding_hash(nonce: str) -> str:
+    return hashlib.sha256(nonce.encode()).hexdigest()
+
+
+def oauth_browser_binding(request: Request | None) -> tuple[str, str]:
+    """Return (cookie nonce, hash for the OAuth state). Reuses the browser's nonce so parallel flows work."""
+    nonce = (request.cookies.get(OAUTH_BINDING_COOKIE) if request is not None else None) or ""
+    if not (32 <= len(nonce) <= 128):
+        nonce = secrets.token_urlsafe(32)
+    return nonce, _binding_hash(nonce)
+
+
+def set_oauth_binding_cookie(response: Response, nonce: str) -> None:
+    """Set the HttpOnly, SameSite=Lax nonce cookie sent back on the provider's top-level redirect."""
+    response.set_cookie(
+        key=OAUTH_BINDING_COOKIE,
+        value=nonce,
+        httponly=True,
+        secure=settings.is_production,
+        samesite="lax",
+        max_age=_OAUTH_BINDING_MAX_AGE,
+        path=OAUTH_BINDING_COOKIE_PATH,
+        domain=getattr(settings, "cookie_domain", None),
+    )
+
+
+def bound_redirect(url: str, nonce: str) -> RedirectResponse:
+    """RedirectResponse to the provider that also sets the browser-binding cookie."""
+    response = RedirectResponse(url=url)
+    set_oauth_binding_cookie(response, nonce)
+    return response
+
+
+def _verify_oauth_browser_binding(request: Request, state_data: dict) -> None:
+    expected = state_data.get("browser_binding")
+    nonce = request.cookies.get(OAUTH_BINDING_COOKIE)
+    if not isinstance(expected, str) or not nonce or not hmac.compare_digest(expected, _binding_hash(nonce)):
+        logger.warning("OAuth callback rejected: state not bound to this browser")
+        raise HTTPException(400, "OAuth authorization was started in a different browser; please try again")
+
+
+async def require_oauth_browser_binding(request: Request, state: str | None = None) -> None:
+    """Callback route dependency: the state must have been issued to this browser.
+
+    Unknown/expired state is left to the endpoint, which rejects it itself.
+    """
+    if not state:
+        return
+    state_data = get_oauth_state(state, delete=False)
+    if state_data is None:
+        return
+    _verify_oauth_browser_binding(request, state_data)
 
 
 async def _get_callback_oauth_app(db: AsyncSession, state_data: dict) -> OAuthApp:
@@ -500,6 +566,8 @@ async def initiate_oauth(
     current_account: Account = Depends(get_current_account),
     tenant_id: uuid.UUID = Depends(get_current_tenant_id),
     db: AsyncSession = Depends(get_async_db),
+    request: Request = None,
+    response: Response = None,
 ):
     """
     Securely initiate OAuth flow for user-level token storage.
@@ -530,7 +598,8 @@ async def initiate_oauth(
             from importlib import import_module
 
             handler = getattr(import_module(f"src.controllers.oauth.{provider}"), f"{provider}_authorize")
-            response = await handler(
+            handler_response = await handler(
+                request=request,
                 oauth_app_id=data.oauth_app_id,
                 redirect_url=data.redirect_url,
                 user_level=data.user_level,
@@ -538,7 +607,11 @@ async def initiate_oauth(
                 tenant_id=tenant_id,
                 db=db,
             )
-            return {"auth_url": response.headers["location"], "provider": provider}
+            # Carry the browser-binding cookie set by the handler onto this JSON response
+            if response is not None:
+                for cookie in handler_response.headers.getlist("set-cookie"):
+                    response.headers.append("set-cookie", cookie)
+            return {"auth_url": handler_response.headers["location"], "provider": provider}
         base_url = await get_app_base_url(db, oauth_app.tenant_id or tenant_id)
         redirect_url = data.redirect_url or f"{base_url}/oauth-apps"
 
@@ -563,7 +636,9 @@ async def initiate_oauth(
 
         redirect_uri = oauth_app.redirect_uri
 
-        # SECURITY: Generate state for CSRF protection with user context (Redis-backed)
+        # SECURITY: Generate state for CSRF protection with user context (Redis-backed),
+        # bound to this browser via an HttpOnly cookie nonce.
+        binding_nonce, binding = oauth_browser_binding(request)
         state = create_oauth_state(
             {
                 "oauth_app_id": data.oauth_app_id,
@@ -572,10 +647,13 @@ async def initiate_oauth(
                 "account_id": str(current_account.id),
                 "auth_version": current_account.auth_version or 0,
                 "tenant_id": str(tenant_id),
+                "browser_binding": binding,
             }
         )
         if not state:
             raise HTTPException(status_code=500, detail="Failed to create OAuth state")
+        if response is not None:
+            set_oauth_binding_cookie(response, binding_nonce)
 
         # Get authorization URL based on provider
         auth_url = None

@@ -34,6 +34,14 @@ class AccountLinkingService:
     """Service for linking social auth providers to accounts."""
 
     @staticmethod
+    def _is_email_verified(provider_data: dict | None) -> bool:
+        """True only when the provider explicitly reported the email as verified."""
+        verified = (provider_data or {}).get("email_verified", False)
+        if isinstance(verified, str):
+            return verified.strip().lower() == "true"
+        return verified is True
+
+    @staticmethod
     async def find_account_by_email(db: AsyncSession, email: str) -> Account | None:
         """
         Find an account by email address.
@@ -176,6 +184,10 @@ class AccountLinkingService:
             email=provider_email,
             password_hash=None,  # No password for social login
             status=AccountStatus.ACTIVE,
+            # Only a provider-verified address counts as proven (domain claims / auto-join rely on it)
+            email_verified_at=(
+                datetime.now(UTC).isoformat() if AccountLinkingService._is_email_verified(provider_data) else None
+            ),
         )
         db.add(account)
         await db.flush()
@@ -227,52 +239,11 @@ class AccountLinkingService:
             # Log error but don't fail registration if subscription creation fails
             logger.error(f"Failed to create free subscription for tenant {tenant.id}: {e}")
 
-        # Auto-assign user to company tenant if domain matches
-        email_domain = provider_email.split("@")[-1].lower() if "@" in provider_email else None
-        if email_domain:
-            try:
-                # Find tenant with matching domain that has auto-assign enabled
-                stmt = select(Tenant).filter(
-                    Tenant.domain == email_domain,
-                    Tenant.auto_assign_domain_users == "true",
-                    Tenant.status == TenantStatus.ACTIVE,
-                )
-                result = await db.execute(stmt)
-                company_tenant = result.scalar_one_or_none()
+        # SECURITY: join a domain-claimed workspace only when the provider verified the email
+        if AccountLinkingService._is_email_verified(provider_data):
+            from src.services.auth_service import AuthService
 
-                if company_tenant and company_tenant.id != tenant.id:
-                    logger.info(f"Found company tenant {company_tenant.name} for domain {email_domain}")
-
-                    # Check if user is not already a member
-                    stmt = select(TenantAccountJoin).filter_by(tenant_id=company_tenant.id, account_id=account.id)
-                    result = await db.execute(stmt)
-                    existing_membership = result.scalar_one_or_none()
-
-                    if not existing_membership:
-                        # Get member role for company tenant
-                        stmt = select(Role).filter_by(name="Member", tenant_id=None, is_system=True)
-                        result = await db.execute(stmt)
-                        member_role = result.scalar_one_or_none()
-
-                        if not member_role:
-                            stmt = select(Role).filter_by(name="member", tenant_id=None, is_system=True)
-                            result = await db.execute(stmt)
-                            member_role = result.scalar_one_or_none()
-
-                        # Add user as member of company tenant
-                        company_membership = TenantAccountJoin(
-                            tenant_id=company_tenant.id,
-                            account_id=account.id,
-                            role=AccountRole.NORMAL,
-                            role_id=member_role.id if member_role else None,
-                            joined_at=datetime.now(UTC).isoformat(),
-                        )
-                        db.add(company_membership)
-                        await db.commit()
-                        logger.info(f"Auto-assigned user {provider_email} to company tenant {company_tenant.name}")
-            except Exception as e:
-                logger.error(f"Error auto-assigning user to company tenant: {e}")
-                # Don't fail registration if auto-assignment fails
+            await AuthService.auto_assign_domain_tenant(db, account)
 
         return account, tenant, social_auth
 
@@ -407,14 +378,22 @@ class AccountLinkingService:
         if account:
             # Update last login
             await AccountLinkingService.update_last_login(db, provider, provider_user_id)
+            # The provider vouches for this address again: remember that it is proven
+            if (
+                not account.email_verified_at
+                and AccountLinkingService._is_email_verified(provider_data)
+                and (provider_email or "").strip().lower() == (account.email or "").strip().lower()
+            ):
+                account.email_verified_at = datetime.now(UTC).isoformat()
+                await db.commit()
             # Get primary tenant
             stmt = (
                 select(TenantAccountJoin)
                 .filter_by(account_id=account.id)
                 .options(selectinload(TenantAccountJoin.tenant))
             )
-            result = await db.execute(stmt)
-            membership = result.scalar_one_or_none()
+            result = await db.execute(stmt.order_by(TenantAccountJoin.created_at))
+            membership = result.scalars().first()
             tenant = membership.tenant if membership else None
             return account, tenant, False
 
@@ -425,9 +404,7 @@ class AccountLinkingService:
             # SECURITY: Check if we can safely auto-link this provider
 
             # Check if OAuth provider verified the email
-            email_verified = provider_data.get("email_verified", False)
-            if isinstance(email_verified, str):
-                email_verified = email_verified.lower() == "true"
+            email_verified = AccountLinkingService._is_email_verified(provider_data)
 
             # Check if existing account has a password (password-based account)
             has_password = existing_account.password_hash is not None
@@ -468,9 +445,13 @@ class AccountLinkingService:
                     .filter_by(account_id=existing_account.id)
                     .options(selectinload(TenantAccountJoin.tenant))
                 )
-                result = await db.execute(stmt)
-                membership = result.scalar_one_or_none()
+                result = await db.execute(stmt.order_by(TenantAccountJoin.created_at))
+                membership = result.scalars().first()
                 tenant = membership.tenant if membership else None
+                # The provider verified this address for the account it is now linked to
+                if not existing_account.email_verified_at:
+                    existing_account.email_verified_at = datetime.now(UTC).isoformat()
+                    await db.commit()
                 return existing_account, tenant, False
 
             # SECURITY: For password-based accounts or unverified emails, reject auto-linking

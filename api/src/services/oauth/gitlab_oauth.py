@@ -4,14 +4,19 @@ GitLab OAuth Implementation.
 Provides OAuth authentication for GitLab API access with self-hosted instance support.
 """
 
+import asyncio
 import logging
 import urllib.parse
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+import httpx
+
 from .http_client import get_httpx_client
 
 logger = logging.getLogger(__name__)
+
+GITLAB_SAAS_URL = "https://gitlab.com"
 
 
 class GitLabOAuth:
@@ -64,6 +69,29 @@ class GitLabOAuth:
 
         return f"{self._AUTH_URL}?{urllib.parse.urlencode(params)}"
 
+    async def _request(self, method: str, url: str, **kwargs) -> httpx.Response:
+        """Server-side call to the GitLab instance.
+
+        SECURITY: base_url is tenant-supplied (self-hosted GitLab), so non-gitlab.com
+        instances are SSRF-checked (no private/internal addresses), DNS-pinned and never
+        follow redirects.
+        """
+        if self.base_url == GITLAB_SAAS_URL:
+            client = await get_httpx_client()
+            return await client.request(method, url, follow_redirects=False, **kwargs)
+
+        from src.services.security.public_http import request_checked_url
+        from src.services.security.url_validator import private_network_targets_allowed, validate_url
+
+        # Self-hosted GitLab on a private network works only where the operator allows private targets
+        # (ALLOW_PRIVATE_NETWORK_TARGETS, on by default in development).
+        allow_private = private_network_targets_allowed()
+        is_valid, error = await asyncio.to_thread(validate_url, url, block_private_ips=not allow_private)
+        if not is_valid:
+            raise ValueError(f"GitLab instance URL is not allowed: {error}")
+        private_hosts = {(urllib.parse.urlparse(url).hostname or "").lower()} if allow_private else None
+        return await request_checked_url(method, url, timeout=30.0, private_hosts=private_hosts, **kwargs)
+
     async def get_access_token(self, code: str) -> dict[str, Any]:
         """
         Exchange authorization code for access token.
@@ -87,8 +115,7 @@ class GitLabOAuth:
 
         headers = {"Accept": "application/json"}
 
-        client = await get_httpx_client()
-        response = await client.post(self._TOKEN_URL, data=data, headers=headers)
+        response = await self._request("POST", self._TOKEN_URL, data=data, headers=headers)
         response_json = response.json()
 
         access_token = response_json.get("access_token")
@@ -117,8 +144,7 @@ class GitLabOAuth:
         """
         headers = {"Authorization": f"Bearer {token}"}
 
-        client = await get_httpx_client()
-        response = await client.get(self._USER_INFO_URL, headers=headers)
+        response = await self._request("GET", self._USER_INFO_URL, headers=headers)
         response.raise_for_status()
         user_info = response.json()
 
@@ -149,8 +175,7 @@ class GitLabOAuth:
 
         headers = {"Accept": "application/json"}
 
-        client = await get_httpx_client()
-        response = await client.post(self._TOKEN_URL, data=data, headers=headers)
+        response = await self._request("POST", self._TOKEN_URL, data=data, headers=headers)
         response_json = response.json()
 
         access_token = response_json.get("access_token")
@@ -184,8 +209,7 @@ class GitLabOAuth:
                 "token": token,
             }
 
-            client = await get_httpx_client()
-            response = await client.post(self._REVOKE_URL, data=data)
+            response = await self._request("POST", self._REVOKE_URL, data=data)
             # GitLab returns 200 on successful revocation
             return response.status_code == 200
         except Exception as e:

@@ -620,10 +620,36 @@ class TestDownloadIfOwnUrl:
         mock_body.read.return_value = b"screenshot bytes"
         mock_client.get_object.return_value = {"Body": mock_body}
 
-        result = await service.download_if_own_url("http://localhost:9000/test-bucket/agent-uploads/shot.png")
+        tenant = str(uuid.uuid4())
+
+        result = await service.download_if_own_url(
+            f"http://localhost:9000/test-bucket/tenants/{tenant}/shot.png", tenant=tenant
+        )
 
         assert result == b"screenshot bytes"
-        mock_client.get_object.assert_called_once_with(Bucket="test-bucket", Key="agent-uploads/shot.png")
+        mock_client.get_object.assert_called_once_with(Bucket="test-bucket", Key=f"tenants/{tenant}/shot.png")
+
+    @pytest.mark.asyncio
+    async def test_refuses_own_url_without_tenant(self, mock_s3_service):
+        service, mock_client = mock_s3_service
+        tenant = str(uuid.uuid4())
+
+        result = await service.download_if_own_url(f"http://localhost:9000/test-bucket/tenants/{tenant}/shot.png")
+
+        assert result is None
+        mock_client.get_object.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_refuses_own_url_of_another_tenant(self, mock_s3_service):
+        service, mock_client = mock_s3_service
+        other_tenant = str(uuid.uuid4())
+
+        result = await service.download_if_own_url(
+            f"http://localhost:9000/test-bucket/tenants/{other_tenant}/shot.png", tenant=str(uuid.uuid4())
+        )
+
+        assert result is None
+        mock_client.get_object.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_returns_none_for_non_own_url(self, mock_s3_service):

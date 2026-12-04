@@ -1,5 +1,6 @@
 from datetime import datetime
 from unittest.mock import AsyncMock, MagicMock, patch
+from uuid import uuid4
 
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -101,12 +102,13 @@ class TestRAGService:
     async def test_enrich_with_document_metadata(self, service, mock_s3_service):
         mock_s3_service.return_value.generate_presigned_url.return_value = "url"
 
-        results = [{"payload": {"doc_id": "123"}}]
+        results = [{"payload": {"doc_id": "123"}, "knowledge_base_id": 1}]
 
         mock_doc = MagicMock(spec=Document)
         mock_doc.id = "123"
+        mock_doc.knowledge_base_id = 1
         mock_doc.title = "Doc 1"
-        mock_doc.s3_key = "key"
+        mock_doc.s3_key = "knowledge-bases/kb-1/x"
         mock_doc.metadata = {}
         mock_doc.created_at = datetime.now()
 
@@ -115,11 +117,37 @@ class TestRAGService:
         mock_result.scalars.return_value.all.return_value = [mock_doc]
         service.db.execute = AsyncMock(return_value=mock_result)
 
-        enriched = await service._enrich_with_document_metadata(results)
+        enriched = await service._enrich_with_document_metadata(results, tenant_id=uuid4())
 
         assert "document" in enriched[0]
         assert enriched[0]["document"]["title"] == "Doc 1"
         assert enriched[0]["document"]["presigned_url"] == "url"
+        mock_s3_service.return_value.generate_presigned_url.assert_called_once_with(
+            key="knowledge-bases/kb-1/x", expiration=3600
+        )
+
+    @pytest.mark.asyncio
+    async def test_enrich_does_not_presign_keys_outside_the_document_kb(self, service, mock_s3_service):
+        mock_s3_service.return_value.generate_presigned_url.return_value = "url"
+
+        results = [{"payload": {"doc_id": "123"}, "knowledge_base_id": 1}]
+
+        mock_doc = MagicMock(spec=Document)
+        mock_doc.id = "123"
+        mock_doc.knowledge_base_id = 1
+        mock_doc.title = "Doc 1"
+        mock_doc.s3_key = "knowledge-bases/kb-2/secret"
+        mock_doc.metadata = {}
+        mock_doc.created_at = datetime.now()
+
+        mock_result = MagicMock()
+        mock_result.scalars.return_value.all.return_value = [mock_doc]
+        service.db.execute = AsyncMock(return_value=mock_result)
+
+        enriched = await service._enrich_with_document_metadata(results, tenant_id=uuid4())
+
+        assert "presigned_url" not in enriched[0]["document"]
+        mock_s3_service.return_value.generate_presigned_url.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_retrieve_context(self, service, mock_kb):

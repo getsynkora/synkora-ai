@@ -13,7 +13,6 @@ sys.modules["google.oauth2.credentials"] = MagicMock()
 # Ensure serpapi mock has GoogleSearch
 mock_serpapi = MagicMock()
 sys.modules["serpapi"] = mock_serpapi
-sys.modules["bs4"] = MagicMock()
 
 # Import the module we want to patch
 from src.services.agents.adk_tools import (
@@ -74,13 +73,15 @@ class TestWebTools:
 
     @pytest.mark.asyncio
     async def test_web_crawl(self):
+        mock_response = MagicMock()
+        mock_response.text = "<html></html>"
         with (
-            patch("httpx.AsyncClient") as MockClient,
+            # web_crawl must go through the SSRF-safe public fetcher, not a raw httpx client.
+            patch(
+                "src.services.security.public_http.fetch_public_url", new=AsyncMock(return_value=mock_response)
+            ) as mock_fetch,
             patch("bs4.BeautifulSoup") as MockBS,
         ):
-            mock_client_instance = MockClient.return_value
-            mock_client_instance.__aenter__.return_value.get.return_value.text = "<html></html>"
-
             mock_soup = MockBS.return_value
             mock_soup.get_text.return_value = "content"
             mock_soup.title.string = "Title"
@@ -89,6 +90,14 @@ class TestWebTools:
 
             assert result["title"] == "Title"
             assert result["content"] == "content"
+            mock_fetch.assert_awaited_once_with("http://test.com", timeout=10.0)
+
+    @pytest.mark.asyncio
+    async def test_web_crawl_refuses_private_destination(self):
+        result = await web_crawl("http://127.0.0.1/admin")
+
+        assert "error" in result
+        assert "title" not in result
 
 
 class TestGitHubTools:

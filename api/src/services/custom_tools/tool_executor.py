@@ -13,9 +13,13 @@ import httpx
 
 from src.services.agents.security import decrypt_value
 from src.services.custom_tools.openapi_parser import OpenAPIParser
+from src.services.security.public_http import pinned_client
 from src.services.security.url_validator import validate_url
 
 logger = logging.getLogger(__name__)
+
+_MAX_REDIRECTS = 5
+_REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 
 
 class ToolExecutor:
@@ -191,21 +195,36 @@ class ToolExecutor:
         method = operation["method"].lower()
 
         try:
-            async with httpx.AsyncClient(timeout=self.timeout) as client:
+            # Pinned to the validated IP on every request (no DNS rebinding). Redirects are followed
+            # manually and only within the configured origin, so credentials never leave it.
+            async with pinned_client(url, timeout=self.timeout) as client:
                 logger.info(f"Executing {method.upper()} {url} with params: {query_params}")
-
-                if method == "get":
-                    response = await client.get(url, params=query_params, headers=headers)
-                elif method == "post":
-                    response = await client.post(url, params=query_params, json=body, headers=headers)
-                elif method == "put":
-                    response = await client.put(url, params=query_params, json=body, headers=headers)
-                elif method == "patch":
-                    response = await client.patch(url, params=query_params, json=body, headers=headers)
-                elif method == "delete":
-                    response = await client.delete(url, params=query_params, headers=headers)
-                else:
+                if method not in {"get", "post", "put", "patch", "delete"}:
                     raise ValueError(f"Unsupported HTTP method: {method}")
+
+                for _ in range(_MAX_REDIRECTS + 1):
+                    request_kwargs: dict[str, Any] = {"params": query_params, "headers": headers}
+                    if method in {"post", "put", "patch"}:
+                        request_kwargs["json"] = body
+                    response = await getattr(client, method)(url, **request_kwargs)
+                    if response.status_code not in _REDIRECT_STATUSES:
+                        break
+                    location = response.headers.get("location")
+                    if not location:
+                        break
+                    target = httpx.URL(url).join(location)
+                    if target.userinfo or origin(target) != origin(configured):
+                        return {
+                            "success": False,
+                            "status_code": response.status_code,
+                            "error": "Tool API redirected to another origin; cross-origin redirects are not followed",
+                        }
+                    # The Location already carries its own query string.
+                    url, query_params = str(target), None
+                    if response.status_code == 303 or (response.status_code in {301, 302} and method == "post"):
+                        method, body = "get", None
+                else:
+                    return {"success": False, "error": "Too many redirects"}
 
                 # Raise for HTTP errors
                 response.raise_for_status()

@@ -8,6 +8,7 @@ with Redis backend for distributed rate limiting.
 import logging
 import threading
 import time
+from collections import OrderedDict, deque
 from dataclasses import dataclass
 from typing import Any
 
@@ -45,8 +46,12 @@ class RateLimiter:
     - Sliding window rate limiting
     - Redis backend for distributed operation
     - Configurable limits per key pattern
-    - Fails open when Redis is unavailable (allows requests, logs warning)
+    - Fails open when Redis is unavailable (allows requests, logs warning), except for callers that pass
+      ``fail_closed=True`` (auth-sensitive paths): those are limited by an in-process window instead
     """
+
+    # In-process fallback: at most this many keys are remembered (oldest dropped first)
+    LOCAL_MAX_KEYS = 10000
 
     DEFAULT_REQUESTS = 100
     DEFAULT_WINDOW = 60  # seconds
@@ -71,6 +76,10 @@ class RateLimiter:
 
         # Custom limits per key pattern
         self._custom_limits: dict[str, tuple[int, int]] = {}
+
+        # In-process sliding windows, used only when Redis is unavailable for a fail-closed check
+        self._local: OrderedDict[str, deque[float]] = OrderedDict()
+        self._local_lock = threading.Lock()
 
         logger.info(f"Rate limiter initialized: default={default_requests} requests/{default_window}s")
 
@@ -108,10 +117,38 @@ class RateLimiter:
 
         return (self.default_requests, self.default_window)
 
-    async def _check_redis(self, key: str, max_requests: int, window: int) -> RateLimitResult:
+    def _check_local(self, key: str, max_requests: int, window: int) -> RateLimitResult:
+        """
+        Sliding window kept in this process. Each worker counts on its own, so the effective limit is the
+        configured one times the number of workers: weaker than Redis, but not an open door.
+        """
+        now = time.time()
+        with self._local_lock:
+            hits = self._local.get(key)
+            if hits is None:
+                hits = self._local[key] = deque()
+                while len(self._local) > self.LOCAL_MAX_KEYS:
+                    self._local.popitem(last=False)
+            else:
+                self._local.move_to_end(key)
+            while hits and hits[0] <= now - window:
+                hits.popleft()
+            if len(hits) < max_requests:
+                hits.append(now)
+                return RateLimitResult(allowed=True, remaining=max_requests - len(hits), reset_time=now + window)
+            return RateLimitResult(
+                allowed=False, remaining=0, reset_time=now + window, retry_after=max(hits[0] + window - now, 1.0)
+            )
+
+    async def _check_redis(
+        self, key: str, max_requests: int, window: int, fail_closed: bool = False
+    ) -> RateLimitResult:
         """Check rate limit using async Redis — non-blocking, safe to call from ASGI middleware."""
         redis = self._get_redis()
         if not redis:
+            if fail_closed:
+                logger.warning("Redis unavailable for rate limiting — limiting in-process")
+                return self._check_local(key, max_requests, window)
             logger.warning("Redis unavailable for rate limiting — allowing request (fail open)")
             return RateLimitResult(allowed=True, remaining=max_requests, reset_time=time.time() + window)
 
@@ -152,6 +189,9 @@ class RateLimiter:
                 )
 
         except Exception as e:
+            if fail_closed:
+                logger.warning(f"Redis rate limit check failed: {e} — limiting in-process")
+                return self._check_local(key, max_requests, window)
             logger.warning(f"Redis rate limit check failed: {e} — allowing request (fail open)")
             return RateLimitResult(allowed=True, remaining=max_requests, reset_time=time.time() + window)
 
@@ -160,6 +200,7 @@ class RateLimiter:
         key: str,
         max_requests: int | None = None,
         window: int | None = None,
+        fail_closed: bool = False,
     ) -> RateLimitResult:
         """
         Check if a request should be rate limited.
@@ -168,6 +209,7 @@ class RateLimiter:
             key: Rate limit key (e.g., "user:123", "ip:1.2.3.4")
             max_requests: Optional override for max requests
             window: Optional override for window size
+            fail_closed: Keep limiting (in-process) when Redis is unavailable instead of allowing the request
 
         Returns:
             RateLimitResult with allowed status and headers
@@ -176,7 +218,7 @@ class RateLimiter:
         max_requests = max_requests or limit_requests
         window = window or limit_window
 
-        return await self._check_redis(f"ratelimit:{key}", max_requests, window)
+        return await self._check_redis(f"ratelimit:{key}", max_requests, window, fail_closed)
 
     async def is_allowed(
         self,

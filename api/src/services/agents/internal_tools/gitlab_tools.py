@@ -25,6 +25,7 @@ from .git_helpers import (
     async_makedirs,
     async_rmtree,
     async_run_git_command,
+    git_ref_error,
 )
 
 logger = logging.getLogger(__name__)
@@ -1097,8 +1098,13 @@ async def internal_gitlab_clone_repo(
         if depth > 0:
             clone_cmd.extend(["--depth", str(depth)])
         if branch:
+            ref_error = git_ref_error(branch)
+            if ref_error:
+                return {"success": False, "error": ref_error, "repo_path": None}
             clone_cmd.extend(["--branch", branch])
-        clone_cmd.extend([repo_url, repo_dir])
+        if repo_url.startswith("-"):
+            return {"success": False, "error": "Invalid repository URL", "repo_path": None}
+        clone_cmd.extend(["--", repo_url, repo_dir])
 
         logger.info(
             f"Cloning GitLab repo '{repo_url}' into {repo_dir} (depth={depth or 'full'}, branch={branch or 'default'})"

@@ -201,7 +201,7 @@ class WhatsAppWebService:
     # ------------------------------------------------------------------
 
     @classmethod
-    async def start_session(cls, session_id: str) -> None:
+    async def start_session(cls, session_id: str, tenant_id: str | None = None) -> None:
         """
         Start a new QR linking session.
 
@@ -242,6 +242,8 @@ class WhatsAppWebService:
                 "qr_data": None,
                 "phone_number": None,
                 "session_db_b64": None,
+                # The workspace that started the session; only it may save or cancel it.
+                "tenant_id": str(tenant_id) if tenant_id else None,
             },
         )
 
@@ -428,6 +430,14 @@ class WhatsAppWebService:
         if data is None:
             return "not_found"
         return data.get("status", "not_found")
+
+    @classmethod
+    def session_belongs_to(cls, session_id: str, tenant_id) -> bool:
+        """Whether the QR session exists and was started by this tenant."""
+        data = cls._redis_read(session_id)
+        if not data or not data.get("tenant_id") or not tenant_id:
+            return False
+        return data.get("tenant_id") == str(tenant_id)
 
     @classmethod
     def get_phone_number(cls, session_id: str) -> str | None:

@@ -1,10 +1,11 @@
 'use client'
 
-import { memo, useState, useMemo, useRef, useEffect } from 'react'
+import { memo, useState, useMemo, useRef, useEffect, type ReactNode } from 'react'
 import Image from 'next/image'
 import dynamic from 'next/dynamic'
 import { Copy, Check, RefreshCw, Sparkles, FileText, Image as ImageIcon, Download, File, Trash2, ThumbsUp, ThumbsDown, Square } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import { isTrustedImageUrl, imageHost } from '@/lib/utils/safe-url'
 import { Message, Attachment, GeneratedImageData, GeneratedVideoData, FormDefinition } from '../types'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
@@ -260,8 +261,12 @@ function TableWithExport({ children, ...props }: any) {
     setExporting('csv')
     try {
       const { headers, rows } = extractTableData()
+      // Neutralise spreadsheet formulas: a cell starting with = + - @ (or tab/CR) gets a leading
+      // quote so Excel/Sheets treat it as text. Plain signed numbers are left alone.
+      const csvSafe = (cell: string) =>
+        /^[=+\-@\t\r]/.test(cell) && !/^[+-]?\d[\d.,\s]*%?$/.test(cell) ? `'${cell}` : cell
       const csvRows = [headers, ...rows].map(row =>
-        row.map(cell => `"${cell.replace(/"/g, '""')}"`).join(',')
+        row.map(cell => `"${csvSafe(cell).replace(/"/g, '""')}"`).join(',')
       )
       const csv = '\uFEFF' + csvRows.join('\r\n') // BOM for Excel UTF-8
       const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' })
@@ -282,18 +287,38 @@ function TableWithExport({ children, ...props }: any) {
       const { headers, rows } = extractTableData()
       const thStyle = 'text-align:left;padding:8px 12px;border:1px solid rgb(var(--taupe));background:#f3f4f6;font-size:12px;font-weight:600;color:#374151;'
       const tdStyle = 'padding:8px 12px;border:1px solid rgb(var(--taupe));font-size:12px;color:#374151;'
-      const tableHtml = `
-        <table style="border-collapse:collapse;width:100%;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;">
-          <thead><tr>${headers.map(h => `<th style="${thStyle}">${h}</th>`).join('')}</tr></thead>
-          <tbody>${rows.map((row, i) =>
-            `<tr style="${i % 2 !== 0 ? 'background:#f9fafb;' : ''}">${row.map(cell => `<td style="${tdStyle}">${cell}</td>`).join('')}</tr>`
-          ).join('')}</tbody>
-        </table>`
       const win = window.open('', '_blank')
       if (!win) return
-      win.document.write(`<!DOCTYPE html><html><head><title>${t('tableExport')}</title>
-        <style>@media print{body{margin:16px}}</style>
-        </head><body>${tableHtml}</body></html>`)
+      // Cell text comes from LLM output: build the print document with DOM APIs only,
+      // never by writing HTML strings into the (same-origin) window.
+      const doc = win.document
+      doc.open()
+      doc.write('<!DOCTYPE html><html><head></head><body></body></html>')
+      doc.title = t('tableExport')
+      const style = doc.createElement('style')
+      style.textContent = '@media print{body{margin:16px}}'
+      doc.head.appendChild(style)
+
+      const tableEl = doc.createElement('table')
+      tableEl.style.cssText = "border-collapse:collapse;width:100%;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;"
+      const headRow = tableEl.createTHead().insertRow()
+      headers.forEach(h => {
+        const th = doc.createElement('th')
+        th.style.cssText = thStyle
+        th.textContent = h
+        headRow.appendChild(th)
+      })
+      const tbody = tableEl.createTBody()
+      rows.forEach((row, i) => {
+        const tr = tbody.insertRow()
+        if (i % 2 !== 0) tr.style.background = '#f9fafb'
+        row.forEach(cell => {
+          const td = tr.insertCell()
+          td.style.cssText = tdStyle
+          td.textContent = cell
+        })
+      })
+      doc.body.appendChild(tableEl)
       win.document.close()
       win.focus()
       win.print()
@@ -594,11 +619,9 @@ export const ChatMessage = memo(function ChatMessage({
         {imageUrls.length > 0 && (
           <div className="space-y-3 mb-3">
             {imageUrls.map((url, index) => (
-              <EmbeddedImage
-                key={`img-${index}`}
-                url={url}
-                primaryColor={primaryColor}
-              />
+              <ClickToLoadImage key={`img-${index}`} src={url} primaryColor={primaryColor}>
+                <EmbeddedImage url={url} primaryColor={primaryColor} />
+              </ClickToLoadImage>
             ))}
           </div>
         )}
@@ -771,17 +794,19 @@ export const ChatMessage = memo(function ChatMessage({
                   </strong>
                 ),
                 img: ({ src, alt, ...props }: any) => {
-                  // Render images inline with the markdown
-                  if (!src) return null
+                  // Render images inline with the markdown (untrusted hosts are click-to-load)
+                  if (!src || typeof src !== 'string') return null
                   return (
                     <span className="block my-3">
-                      <img
-                        src={src}
-                        alt={alt || t('image')}
-                        className="max-w-full h-auto rounded-lg border border-line"
-                        loading="lazy"
-                        {...props}
-                      />
+                      <ClickToLoadImage src={src} primaryColor={primaryColor}>
+                        <img
+                          src={src}
+                          alt={alt || t('image')}
+                          className="max-w-full h-auto rounded-lg border border-line"
+                          loading="lazy"
+                          {...props}
+                        />
+                      </ClickToLoadImage>
                     </span>
                   )
                 },
@@ -1333,6 +1358,30 @@ function AttachmentPreview({ attachment }: AttachmentPreviewProps) {
     default:
       return null
   }
+}
+
+/**
+ * ClickToLoadImage - Auto-renders images only from trusted hosts (our app, API, storage).
+ * Images from any other host show a placeholder and load only after the user clicks,
+ * so prompt-injected image URLs can't silently exfiltrate conversation data.
+ */
+function ClickToLoadImage({ src, primaryColor = '#0d9488', children }: { src: string; primaryColor?: string; children: ReactNode }) {
+  const [revealed, setRevealed] = useState(false)
+  if (revealed || isTrustedImageUrl(src)) return <>{children}</>
+  return (
+    <span className="inline-flex max-w-full items-center gap-2 rounded-lg border border-line bg-cream px-3 py-2 text-xs text-ink-soft">
+      <ImageIcon size={14} className="flex-shrink-0 text-ash" />
+      <span className="truncate">Image from {imageHost(src)}</span>
+      <button
+        type="button"
+        onClick={() => setRevealed(true)}
+        className="flex-shrink-0 font-medium underline"
+        style={{ color: primaryColor }}
+      >
+        Show
+      </button>
+    </span>
+  )
 }
 
 /**

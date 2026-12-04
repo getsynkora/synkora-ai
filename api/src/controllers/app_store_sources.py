@@ -118,6 +118,18 @@ async def create_app_store_source(
     tenant_id: UUID = Depends(get_current_tenant_id),
 ):
     """Create a new app store source."""
+    if request.knowledge_base_id is not None:
+        from src.models.knowledge_base import KnowledgeBase
+
+        # SECURITY: reviews are embedded into this KB — it must belong to the caller's tenant
+        kb_result = await db.execute(
+            select(KnowledgeBase.id).where(
+                KnowledgeBase.id == request.knowledge_base_id, KnowledgeBase.tenant_id == tenant_id
+            )
+        )
+        if kb_result.scalar_one_or_none() is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Knowledge base not found")
+
     try:
         # Create app store source
         source = AppStoreSource(
@@ -324,7 +336,10 @@ async def get_insights(
 
         # Get LLM config from knowledge base if available
         if source.knowledge_base_id:
-            kb_stmt = select(KnowledgeBase).where(KnowledgeBase.id == source.knowledge_base_id)
+            # SECURITY: never decrypt and use another tenant's KB LLM credentials
+            kb_stmt = select(KnowledgeBase).where(
+                KnowledgeBase.id == source.knowledge_base_id, KnowledgeBase.tenant_id == tenant_id
+            )
             kb_result = await db.execute(kb_stmt)
             knowledge_base = kb_result.scalar_one_or_none()
 

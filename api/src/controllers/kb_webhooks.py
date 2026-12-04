@@ -25,7 +25,9 @@ from sqlalchemy import select
 
 from src.core.database import get_async_session_factory
 from src.models.data_source import DataSource, DataSourceStatus, DataSourceType
+from src.models.knowledge_base import KnowledgeBase
 from src.services.company_brain.ingestion.stream_producer import StreamProducer
+from src.services.data_sources.config_secrets import reveal_secret
 
 logger = logging.getLogger(__name__)
 
@@ -65,8 +67,8 @@ async def slack_events_webhook(
     # 1. Verify timestamp (prevent replay: reject if > 5 min old)
     _verify_timestamp(x_slack_request_timestamp)
 
-    # 2. Look up the Slack data source and its signing secret
-    ds = await _get_slack_data_source(kb_id)
+    # 2. Look up the same-tenant Slack data source whose signing secret signed this request
+    ds = await _get_slack_data_source(kb_id, raw_body, x_slack_request_timestamp, x_slack_signature)
     signing_secret = _extract_signing_secret(ds)
     tenant_id = str(ds.tenant_id)
 
@@ -147,39 +149,52 @@ def _verify_signature(
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid Slack signature")
 
 
-async def _get_slack_data_source(kb_id: int) -> DataSource:
-    """Return the active Slack DataSource linked to the given KnowledgeBase."""
+async def _get_slack_data_source(kb_id: int, body: bytes, timestamp: str | None, signature: str | None) -> DataSource:
+    """Return the active Slack DataSource of this KB whose signing secret signed the request.
+
+    SECURITY: only data sources owned by the KB's tenant are candidates — a data source
+    of another tenant pointing at this kb_id must never authenticate (with its own
+    signing secret) events into this KB. When several same-tenant sources exist, the
+    one whose secret verifies is chosen; if none does, the first is returned and the
+    caller's signature check rejects the request.
+    """
     factory = get_async_session_factory()
     async with factory() as session:
         result = await session.execute(
             select(DataSource)
+            .join(KnowledgeBase, KnowledgeBase.id == DataSource.knowledge_base_id)
             .where(
                 DataSource.knowledge_base_id == kb_id,
+                DataSource.tenant_id == KnowledgeBase.tenant_id,
                 DataSource.type == DataSourceType.SLACK,
                 DataSource.status == DataSourceStatus.ACTIVE,
             )
-            .limit(1)
+            .order_by(DataSource.id)
         )
-        ds = result.scalar_one_or_none()
+        candidates = list(result.scalars().all())
 
-    if not ds:
+    if not candidates:
         logger.warning("No active Slack data source for kb_id=%d", kb_id)
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Slack data source not found for this knowledge base"
         )
 
-    return ds
+    for ds in candidates:
+        try:
+            _verify_signature(body, timestamp, signature, _extract_signing_secret(ds))
+            return ds
+        except HTTPException:
+            continue
+    return candidates[0]
 
 
 def _extract_signing_secret(ds: DataSource) -> str:
+    """Plaintext signing secret; handles encrypted values and legacy plaintext."""
     cfg = ds.config or {}
     secret_raw = cfg.get("signing_secret_encrypted") or cfg.get("signing_secret")
-    if not secret_raw:
+    if not secret_raw or not isinstance(secret_raw, str):
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Signing secret not configured")
-
-    from src.services.agents.security import decrypt_value
-
-    return decrypt_value(secret_raw) if secret_raw.startswith("gAAAAA") else secret_raw
+    return reveal_secret(secret_raw)
 
 
 def _slack_event_to_document(body: dict, event: dict, tenant_id: str) -> dict | None:

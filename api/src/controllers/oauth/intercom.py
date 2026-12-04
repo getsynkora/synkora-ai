@@ -8,7 +8,7 @@ Also supports Personal Access Tokens (api_token auth method — no OAuth flow ne
 import logging
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import RedirectResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -29,6 +29,9 @@ from .base import (
     _get_or_create_tenant_clone,
     _safe_error_redirect,
     _safe_success_redirect,
+    bound_redirect,
+    oauth_browser_binding,
+    require_oauth_browser_binding,
 )
 
 logger = logging.getLogger(__name__)
@@ -38,6 +41,7 @@ router = APIRouter()
 
 @router.get("/intercom/authorize")
 async def intercom_authorize(
+    request: Request,
     oauth_app_id: int = Query(...),
     redirect_url: str = Query(None),
     user_level: bool = Query(False),
@@ -69,6 +73,7 @@ async def intercom_authorize(
             logger.error("Failed to decrypt Intercom client secret: %s", e)
             raise HTTPException(status_code=500, detail="Failed to decrypt OAuth credentials")
 
+        binding_nonce, binding = oauth_browser_binding(request)
         state = create_oauth_state(
             {
                 "oauth_app_id": oauth_app_id,
@@ -77,6 +82,7 @@ async def intercom_authorize(
                 "account_id": str(current_account.id),
                 "auth_version": current_account.auth_version or 0,
                 "tenant_id": str(tenant_id) if tenant_id else None,
+                "browser_binding": binding,
             }
         )
         if not state:
@@ -90,7 +96,7 @@ async def intercom_authorize(
         auth_url = oauth.get_authorization_url(state=state)
 
         logger.info("Initiating Intercom OAuth for app %s (user_level=%s)", oauth_app_id, user_level)
-        return RedirectResponse(url=auth_url)
+        return bound_redirect(auth_url, binding_nonce)
 
     except HTTPException:
         raise
@@ -99,7 +105,7 @@ async def intercom_authorize(
         raise HTTPException(status_code=500, detail="Internal server error")
 
 
-@router.get("/intercom/callback")
+@router.get("/intercom/callback", dependencies=[Depends(require_oauth_browser_binding)])
 async def intercom_callback(
     code: str = Query(...),
     state: str = Query(...),

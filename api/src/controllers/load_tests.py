@@ -1,5 +1,6 @@
 """Load Test API endpoints."""
 
+import asyncio
 import logging
 from uuid import UUID
 
@@ -28,6 +29,17 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/load-tests", tags=["load-tests"])
 
 
+async def _check_target_resolves_publicly(target_url: str) -> None:
+    """Reject targets whose hostname resolves to a private/internal address (SSRF)."""
+    from src.services.security.url_validator import validate_url
+
+    is_valid, error = await asyncio.to_thread(
+        validate_url, target_url, allowed_schemes=["http", "https"], block_private_ips=True
+    )
+    if not is_valid:
+        raise HTTPException(status_code=400, detail=f"Invalid target_url: {error}")
+
+
 # ============================================================================
 # Load Test CRUD Endpoints
 # ============================================================================
@@ -46,6 +58,8 @@ async def create_load_test(
             target_type = TargetType(request.target_type)
         except ValueError:
             raise HTTPException(status_code=400, detail=f"Invalid target type: {request.target_type}")
+
+        await _check_target_resolves_publicly(request.target_url)
 
         # Create load test
         load_test = LoadTest(
@@ -173,6 +187,7 @@ async def update_load_test(
         if request.description is not None:
             load_test.description = request.description
         if request.target_url is not None:
+            await _check_target_resolves_publicly(request.target_url)
             load_test.target_url = request.target_url
         if request.target_type is not None:
             try:

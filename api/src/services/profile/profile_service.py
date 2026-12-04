@@ -51,8 +51,16 @@ class ProfileService:
         location: str | None = None,
         website: str | None = None,
         interface_language: str | None = None,
+        current_password: str | None = None,
+        session_is_fresh: bool = False,
     ) -> Account | None:
         """Update user profile information.
+
+        SECURITY: changing the email address is two-step. It requires the current password
+        (accounts without one must have signed in during the last 10 minutes), stores the new
+        address as ``pending_email`` and sends a confirmation link to it plus a notice to the
+        current address. ``email`` itself only changes when that link is confirmed
+        (AuthService.confirm_email_change).
 
         Args:
             account_id: User account ID
@@ -64,6 +72,8 @@ class ProfileService:
             location: Location
             website: Website URL
             interface_language: Language of the platform's screens ("en", "de")
+            current_password: Required when changing the email of a password account
+            session_is_fresh: The caller signed in within the last 10 minutes (password-less accounts)
 
         Returns:
             Updated Account object or None if not found
@@ -75,11 +85,18 @@ class ProfileService:
         if not account:
             return None
 
+        email_change_token = None
+        if email is not None and email.strip().lower() != (account.email or "").lower():
+            from ...services.auth_service import AuthService
+
+            email = email.strip()
+            self._authorize_email_change(account, current_password, session_is_fresh)
+            # Does not touch account.email: it changes only when the emailed link is confirmed
+            email_change_token = await AuthService.request_email_change(self.db, account, email)
+
         # Update only provided fields; treat empty strings as None for nullable fields
         if name is not None:
             account.name = name  # name is required, keep as-is
-        if email is not None:
-            account.email = email  # email is required, keep as-is
         if avatar_url is not None:
             account.avatar_url = avatar_url or None
         if phone is not None:
@@ -102,7 +119,64 @@ class ProfileService:
 
         await self.db.commit()
         await self.db.refresh(account)
+
+        if email_change_token is not None:
+            await self._notify_email_change(account, email_change_token)
         return account
+
+    @staticmethod
+    def _authorize_email_change(account: Account, current_password: str | None, session_is_fresh: bool) -> None:
+        """Re-authenticate the user before an email change is requested."""
+        from ...services.auth_service import AuthService
+
+        if account.password_hash:
+            if not current_password or not AuthService.verify_password(current_password, account.password_hash):
+                raise ValueError("Your current password is required to change your email address")
+        elif not session_is_fresh:
+            raise ValueError(
+                "To change your email address, please sign out, sign in again and retry within 10 minutes."
+            )
+
+    async def _notify_email_change(self, account: Account, token: str) -> None:
+        """Best effort: send the confirmation link to the NEW address and a notice to the current one."""
+        from html import escape
+
+        new_email = account.pending_email
+        try:
+            from ...models import TenantAccountJoin
+            from ...services.integrations.email_service import EmailService
+            from ...utils.config_helper import get_app_base_url
+
+            base_url = await get_app_base_url(self.db)
+            result = await self.db.execute(select(TenantAccountJoin).filter_by(account_id=account.id).limit(1))
+            membership = result.scalars().first()
+            sent = await EmailService(self.db).send_verification_email(
+                to_email=new_email,
+                verification_token=token,
+                tenant_id=membership.tenant_id if membership else None,
+                base_url=base_url,
+            )
+            if not (sent or {}).get("success"):
+                logger.error(f"Failed to send email-change confirmation for account {account.id}")
+        except Exception as e:
+            logger.error(f"Failed to send email-change confirmation for account {account.id}: {e}")
+
+        try:
+            from ...tasks.email_tasks import send_email_task
+
+            send_email_task.delay(
+                tenant_id="",
+                to_email=account.email,
+                subject="A change of your Synkora email address was requested",
+                html_body=(
+                    f"<p>A request was made to change the email address on your Synkora account to "
+                    f"<strong>{escape(new_email or '')}</strong>.</p>"
+                    "<p>Your address stays the same until the link sent to the new address is confirmed.</p>"
+                    "<p>If you did not make this request, change your password and contact support immediately.</p>"
+                ),
+            )
+        except Exception as e:
+            logger.error(f"Failed to queue email-change notice for account {account.id}: {e}")
 
     async def update_notification_preferences(self, account_id: UUID, preferences: dict) -> Account | None:
         """Update user notification preferences.

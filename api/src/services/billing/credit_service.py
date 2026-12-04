@@ -14,6 +14,7 @@ from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from uuid import UUID
 
+from prometheus_client import Counter
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -22,6 +23,13 @@ from src.models.credit_transaction import CreditTransaction, TransactionType
 from src.models.usage_analytics import UsageAnalytics
 
 logger = logging.getLogger(__name__)
+
+# Replies that were delivered but could not be charged (the balance ran out between the pre-check and the deduction)
+UNBILLED_USAGE = Counter(
+    "billing_unbilled_usage_total",
+    "Agent replies delivered without a credit deduction",
+    ["reason"],
+)
 
 
 class InsufficientCreditsError(Exception):
@@ -147,13 +155,21 @@ class CreditService:
         description: str,
         reference_id: UUID | None = None,
         reference_type: str | None = None,
-    ) -> CreditTransaction:
+    ) -> CreditTransaction | None:
         """
         Deduct credits from a tenant's balance.
+
+        A zero amount (e.g. a 100% discount) is a no-op and returns None; a negative amount raises
+        ValueError, since it would otherwise increase the balance.
 
         SECURITY: Uses SELECT ... FOR UPDATE to prevent race conditions
         when multiple concurrent requests try to deduct credits.
         """
+        if amount < 0:
+            raise ValueError("Deduction amount must not be negative")
+        if amount == 0:
+            return None
+
         # SECURITY: Use row-level locking to prevent race condition
         # This locks the row until the transaction is committed
         result = await self.db.execute(
@@ -208,6 +224,9 @@ class CreditService:
         SECURITY: Uses SELECT ... FOR UPDATE to prevent race conditions
         when multiple concurrent refunds are processed.
         """
+        if amount < 0:
+            raise ValueError("Refund amount must not be negative")
+
         # SECURITY: Use row-level locking to prevent race condition
         result = await self.db.execute(
             select(CreditBalance)
@@ -336,6 +355,10 @@ class CreditService:
             # SECURITY: Use UUID instead of timestamp for better uniqueness
             # Timestamp has 1-second resolution which can cause collisions
             idempotency_key = f"conv_{conversation_id}_{uuid_module.uuid4().hex[:8]}"
+        elif metadata.get("run_id"):
+            # A run with no conversation (scheduled task, webhook, autonomous run): one charge per run id,
+            # so a retried deduction task cannot charge the same run twice.
+            idempotency_key = f"run_{metadata['run_id']}"[:255]
         else:
             # No idempotency key available, proceed without check
             idempotency_key = None
@@ -373,9 +396,17 @@ class CreditService:
 
         # Check if sufficient credits (but don't raise error in async context)
         if balance.available_credits < credit_cost:
+            # The reply was already delivered, so this usage goes unpaid. Record it instead of dropping it silently:
+            # the counter and the "unbilled usage" log line are what reconciliation and alerting key on.
+            UNBILLED_USAGE.labels(reason="insufficient_credits").inc()
             logger.warning(
-                f"Insufficient credits for tenant {tenant_id}: "
-                f"available={balance.available_credits}, required={credit_cost}"
+                "Unbilled usage: insufficient credits tenant=%s agent=%s action=%s available=%s required=%s ref=%s",
+                tenant_id,
+                agent_id,
+                action_type.value,
+                balance.available_credits,
+                credit_cost,
+                idempotency_key,
             )
             return None
 
@@ -519,6 +550,9 @@ class CreditService:
 
         SECURITY: Uses SELECT ... FOR UPDATE to prevent race conditions.
         """
+        if amount < 0:
+            raise ValueError("Deduction amount must not be negative")
+
         # SECURITY: Use row-level locking to prevent race condition
         result = await self.db.execute(
             select(CreditBalance)

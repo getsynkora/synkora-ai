@@ -29,6 +29,7 @@ from src.services.agents.config import AgenticConfig
 from src.services.agents.error_tracker import FunctionCallingErrorTracker
 from src.services.agents.execution_budget import execution_deadline
 from src.services.observability.langfuse_service import LangfuseService
+from src.services.security.output_sanitizer import escape_prompt_attr, neutralize_trust_tags
 
 logger = logging.getLogger(__name__)
 
@@ -378,7 +379,10 @@ class FunctionCallingHandler:
                 content = json.dumps(convert_to_json_serializable(result))
                 # Trust boundary: wrap external tool output to reduce prompt-injection risk
                 if isinstance(content, str) and len(content) > 0:
-                    content = f'<external-tool-result tool="{func_name_i}">\n{content}\n</external-tool-result>'
+                    content = (
+                        f'<external-tool-result tool="{escape_prompt_attr(func_name_i)}">\n'
+                        f"{neutralize_trust_tags(content)}\n</external-tool-result>"
+                    )
                 # PII redaction — no-op when pii_redactor is None (all existing agents unaffected)
                 if self.pii_redactor:
                     content = self.pii_redactor.redact_tool_result(content)
@@ -1138,7 +1142,10 @@ class FunctionCallingHandler:
                 content = json.dumps(convert_to_json_serializable(result)) if not isinstance(result, str) else result
                 # Trust boundary: wrap external tool output to reduce prompt-injection risk
                 if isinstance(content, str) and len(content) > 0:
-                    content = f'<external-tool-result tool="{exec_result.name}">\n{content}\n</external-tool-result>'
+                    content = (
+                        f'<external-tool-result tool="{escape_prompt_attr(exec_result.name)}">\n'
+                        f"{neutralize_trust_tags(content)}\n</external-tool-result>"
+                    )
                 # PII redaction — no-op when pii_redactor is None (all existing agents unaffected)
                 if self.pii_redactor:
                     content = self.pii_redactor.redact_tool_result(content)

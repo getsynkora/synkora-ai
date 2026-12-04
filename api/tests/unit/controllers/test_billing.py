@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 
 from src.controllers.billing import router
 from src.core.database import get_async_db
-from src.middleware.auth_middleware import get_current_tenant_id
+from src.middleware.auth_middleware import get_current_account, get_current_tenant_id
 
 
 @pytest.fixture
@@ -65,17 +65,26 @@ def client(mock_credit_service, mock_subscription_service, mock_usage_service, m
     tenant_id = uuid.uuid4()
     app.dependency_overrides[get_current_tenant_id] = lambda: tenant_id
 
-    return (
-        TestClient(app),
-        tenant_id,
-        {
-            "credit": mock_credit_service,
-            "subscription": mock_subscription_service,
-            "usage": mock_usage_service,
-            "stripe": mock_stripe_service,
-        },
-        mock_db_session,
-    )
+    # Admin-gated endpoints resolve the caller and check their tenant role.
+    mock_account = MagicMock()
+    mock_account.id = uuid.uuid4()
+    app.dependency_overrides[get_current_account] = lambda: mock_account
+
+    with patch(
+        "src.middleware.auth_middleware.AuthService.check_permission", new=AsyncMock(return_value=True)
+    ) as check_permission:
+        yield (
+            TestClient(app),
+            tenant_id,
+            {
+                "credit": mock_credit_service,
+                "subscription": mock_subscription_service,
+                "usage": mock_usage_service,
+                "stripe": mock_stripe_service,
+                "check_permission": check_permission,
+            },
+            mock_db_session,
+        )
 
 
 class TestCreditBalanceEndpoints:
@@ -243,6 +252,17 @@ class TestSubscriptionEndpoints:
 
         assert response.status_code == status.HTTP_404_NOT_FOUND
 
+    def test_cancel_subscription_requires_admin(self, client):
+        """Non-admin members cannot cancel the tenant's subscription."""
+        test_client, tenant_id, mocks, _ = client
+        mocks["check_permission"].return_value = False
+        mock_subscription = mocks["subscription"].return_value
+
+        response = test_client.post("/api/v1/billing/subscription/cancel")
+
+        assert response.status_code == status.HTTP_403_FORBIDDEN
+        mock_subscription.cancel_subscription.assert_not_called()
+
 
 class TestUsageEndpoints:
     """Tests for usage analytics endpoints."""
@@ -379,9 +399,37 @@ class TestPaymentMethodEndpoints:
         mock_stripe = mocks["stripe"].return_value
 
         mock_stripe.detach_payment_method = AsyncMock(return_value=True)
+        mock_stripe.list_payment_methods = AsyncMock(return_value=[{"id": "pm_123"}])
+
+        mock_tenant = MagicMock()
+        mock_tenant.metadata = {"stripe_customer_id": "cus_1"}
+        mock_result = MagicMock()
+        mock_result.scalar_one_or_none.return_value = mock_tenant
+        mock_db.execute = AsyncMock(return_value=mock_result)
 
         response = test_client.delete("/api/v1/billing/payment-methods/pm_123")
 
         assert response.status_code == status.HTTP_200_OK
         data = response.json()
         assert data["success"] is True
+        mock_stripe.list_payment_methods.assert_awaited_once_with("cus_1")
+        mock_stripe.detach_payment_method.assert_awaited_once_with("pm_123")
+
+    def test_delete_payment_method_of_other_customer_is_refused(self, client):
+        """A payment method not attached to the tenant's customer is not detached."""
+        test_client, tenant_id, mocks, mock_db = client
+        mock_stripe = mocks["stripe"].return_value
+
+        mock_stripe.detach_payment_method = AsyncMock(return_value=True)
+        mock_stripe.list_payment_methods = AsyncMock(return_value=[{"id": "pm_mine"}])
+
+        mock_tenant = MagicMock()
+        mock_tenant.metadata = {"stripe_customer_id": "cus_1"}
+        mock_result = MagicMock()
+        mock_result.scalar_one_or_none.return_value = mock_tenant
+        mock_db.execute = AsyncMock(return_value=mock_result)
+
+        response = test_client.delete("/api/v1/billing/payment-methods/pm_someone_else")
+
+        assert response.status_code == status.HTTP_404_NOT_FOUND
+        mock_stripe.detach_payment_method.assert_not_called()

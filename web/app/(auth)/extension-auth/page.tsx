@@ -7,7 +7,17 @@ import AuthPageFrame from '@/components/auth/AuthPageFrame'
 import { useTranslations } from 'next-intl'
 import { SynkoraMark } from '@/components/brand/SynkoraMark'
 
-type Status = 'loading' | 'authorizing' | 'success' | 'needs_login' | 'error'
+type Status = 'loading' | 'consent' | 'authorizing' | 'success' | 'needs_login' | 'error'
+
+/** Human-readable identity of the extension that will receive the auth code. */
+function describeRedirect(redirectUri: string): string {
+  try {
+    const url = new URL(redirectUri)
+    return url.host || url.href
+  } catch {
+    return redirectUri
+  }
+}
 
 function ExtensionAuthContent() {
   const t = useTranslations('auth.extensionAuth')
@@ -16,12 +26,12 @@ function ExtensionAuthContent() {
   const [status, setStatus] = useState<Status>('loading')
   const [error, setError] = useState('')
 
-  useEffect(() => {
-    const code_challenge = searchParams.get('code_challenge')
-    const code_challenge_method = searchParams.get('code_challenge_method') ?? 'S256'
-    const state = searchParams.get('state')
-    const redirect_uri = searchParams.get('redirect_uri')
+  const code_challenge = searchParams.get('code_challenge')
+  const code_challenge_method = searchParams.get('code_challenge_method') ?? 'S256'
+  const state = searchParams.get('state')
+  const redirect_uri = searchParams.get('redirect_uri')
 
+  useEffect(() => {
     if (!code_challenge || !state || !redirect_uri) {
       setError(t('invalidRequest'))
       setStatus('error')
@@ -36,7 +46,15 @@ function ExtensionAuthContent() {
       return
     }
 
-    // Logged in — call the API with Bearer token
+    // Logged in — require explicit user consent before issuing a code
+    setStatus('consent')
+  }, [code_challenge, state, redirect_uri, router])
+
+  const authorize = () => {
+    const token = secureStorage.getAccessToken()
+    if (!code_challenge || !state || !redirect_uri || !token) return
+
+    // Call the API with Bearer token
     setStatus('authorizing')
     const apiUrl = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:5001'
     const params = new URLSearchParams({ code_challenge, code_challenge_method, state, redirect_uri })
@@ -60,7 +78,41 @@ function ExtensionAuthContent() {
         setError(err instanceof Error ? err.message : t('failed'))
         setStatus('error')
       })
-  }, [searchParams, router])
+  }
+
+  const cancel = () => router.replace('/agents')
+
+  if (status === 'consent' && redirect_uri) {
+    return (
+      <div className="flex w-full flex-col items-center gap-4">
+        <p className="text-center text-sm text-ink">
+          An extension is requesting access to your Synkora account:
+        </p>
+        <p className="w-full break-all rounded-lg border border-line bg-cream px-3 py-2 text-center font-mono text-xs text-ink">
+          {describeRedirect(redirect_uri)}
+        </p>
+        <p className="text-center text-xs text-ink-mute">
+          Only authorize if you just started sign-in from this extension.
+        </p>
+        <div className="flex w-full gap-2">
+          <button
+            type="button"
+            onClick={cancel}
+            className="flex-1 rounded-lg border border-line px-3 py-2 text-sm font-medium text-ink hover:bg-sand"
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            onClick={authorize}
+            className="flex-1 rounded-lg bg-ink px-3 py-2 text-sm font-medium text-white hover:opacity-90"
+          >
+            Authorize
+          </button>
+        </div>
+      </div>
+    )
+  }
 
   if (status === 'loading' || status === 'authorizing') {
     return (
@@ -112,7 +164,7 @@ export default function ExtensionAuthPage() {
           </div>
           <div className="text-center">
             <p className="mb-1 text-sm font-medium text-ink">Connecting browser extension</p>
-            <p className="text-xs text-ash">You will be redirected back automatically</p>
+            <p className="text-xs text-ash">You will be redirected back after you authorize</p>
           </div>
           <Suspense fallback={<div className="h-6 w-6 motion-safe:animate-spin rounded-full border-2 border-ink border-t-transparent" />}>
             <ExtensionAuthContent />

@@ -46,6 +46,30 @@
       .replace(/>/g, "&gt;").replace(/"/g, "&quot;");
   }
 
+  // Only http(s) URLs may be used as link targets for tenant-configured URLs.
+  function safeHttpUrl(u) {
+    return /^https?:\/\//i.test(String(u || "").trim()) ? String(u).trim() : "";
+  }
+
+  // Image origins loaded automatically in chat: the widget's own origin and the Synkora API.
+  // Any other host is click-to-load so prompt-injected images can't exfiltrate chat data.
+  var _trustedImgOrigins = {};
+  if (_scriptOrigin) _trustedImgOrigins[_scriptOrigin] = true;
+  var _showImageLabel = "Show image";
+
+  function isTrustedImg(src) {
+    src = String(src || "");
+    if (/^data:image\//i.test(src)) return true;
+    // Browsers read "/\\evil.com" and "/<TAB>/evil.com" as protocol-relative, so never trust a
+    // leading slash: reject backslashes/control characters and compare the resolved origin.
+    if (/[\\\u0000-\u001f\u007f]/.test(src)) return false;
+    try {
+      var u = new URL(src, location.href);
+      if (u.protocol !== "https:" && u.protocol !== "http:") return false;
+      return u.origin === location.origin || !!_trustedImgOrigins[u.origin]; // host page or trusted
+    } catch (e) { return false; }
+  }
+
   // ─── Languages ───────────────────────────────────────────────────────────────
   // English and German are built in. Pass `locale` to init() (e.g. "de", "de-AT"),
   // or leave it out to follow <html lang> and then the browser language. To add a
@@ -83,6 +107,7 @@
       "end_chat": "End chat",
       "copy": "Copy",
       "copied": "Copied!",
+      "show_image": "Show image",
       "failed": "Failed",
       "transcript_title": "Conversation with {agent}",
       "you": "You",
@@ -157,6 +182,7 @@
       "end_chat": "Chat beenden",
       "copy": "Kopieren",
       "copied": "Kopiert!",
+      "show_image": "Bild anzeigen",
       "failed": "Fehlgeschlagen",
       "transcript_title": "Unterhaltung mit {agent}",
       "you": "Sie",
@@ -292,7 +318,14 @@
     // Images
     s = s.replace(/!\[([^\]]*)\]\(([^)]+)\)/g, function (_, alt, src) {
       if (!/^(https?:\/\/|\/|data:image\/)/.test(src)) return esc(alt || "");
-      ph.push('<img src="' + esc(src) + '" alt="' + esc(alt) + '" class="snkr-img" loading="lazy">');
+      if (isTrustedImg(src)) {
+        ph.push('<img src="' + esc(src) + '" alt="' + esc(alt) + '" class="snkr-img" loading="lazy">');
+      } else {
+        var host = src;
+        try { host = new URL(src).host; } catch (e) {}
+        ph.push('<span class="snkr-img-gate">' + esc(host) + ' <button type="button" class="snkr-img-show" data-src="' +
+          esc(src) + '" data-alt="' + esc(alt) + '">' + esc(_showImageLabel) + '</button></span>');
+      }
       return "\x00" + (ph.length - 1) + "\x00";
     });
 
@@ -771,6 +804,8 @@
     .snkr-bubble tr:last-child td { border-bottom: none; }
     .snkr-bubble tr:nth-child(even) td { background: #F1F5F9; }
     .snkr-img { max-width: 100%; border-radius: 8px; margin: 6px 0; display: block; cursor: zoom-in; border: 1px solid #E2E8F0; }
+    .snkr-img-gate { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; margin: 6px 0; padding: 6px 10px; border: 1px solid #E2E8F0; border-radius: 8px; background: #F8FAFC; font-size: 12px; color: #64748B; word-break: break-all; }
+    .snkr-img-show { flex-shrink: 0; border: none; background: none; padding: 0; font: inherit; font-weight: 600; color: #0F172A; text-decoration: underline; cursor: pointer; }
     .snkr-bubble a { color: #0F172A; text-decoration: none; border-bottom: 1px solid var(--snkr-c, #79dfbc); }
     .snkr-bubble a:hover { text-decoration: underline; }
 
@@ -1295,6 +1330,8 @@
     this._localeTag     = pickLocale(cfg.locale);   // e.g. "de-AT", sent to the API
     this._customStrings = cfg.strings || null;
     this._strings       = buildStrings(this._localeTag, this._customStrings);
+    try { _trustedImgOrigins[new URL(this.apiUrl).origin] = true; } catch (e) {}
+    _showImageLabel     = this._t("show_image");
     this._user          = cfg.user || null;
     this._userHash      = cfg.userHash || null;
     this._identityToken = cfg.identityToken || null;
@@ -1719,6 +1756,15 @@
       if (e.target.classList.contains("snkr-img")) {
         window.open(e.target.src, "_blank");
       }
+      // Click-to-load image from an untrusted host (src was scheme-checked in inlineMd)
+      if (e.target.classList.contains("snkr-img-show")) {
+        var img = document.createElement("img");
+        img.className = "snkr-img";
+        img.src = e.target.getAttribute("data-src");
+        img.alt = e.target.getAttribute("data-alt") || "";
+        var gate = e.target.closest(".snkr-img-gate");
+        if (gate) gate.replaceWith(img);
+      }
     });
 
     // Toggle FAB
@@ -1901,18 +1947,24 @@
     rows.forEach(function (row) {
       var bubble = row.querySelector(".snkr-bubble");
       if (!bubble) return;
-      messages.push({
+      // Store the raw message text, never rendered HTML: anything on the host page can write
+      // to its localStorage, so history is re-rendered through the safe renderer on restore.
+      var raw = bubble._snkrRaw || { text: bubble.innerText || bubble.textContent || "", fmt: "text" };
+      if (!raw.text) return;
+      var entry = {
         role: row.classList.contains("user") ? "user" : "agent",
-        html: bubble.innerHTML,
-      });
+        text: String(raw.text),
+        fmt: raw.fmt === "md" ? "md" : "text",
+      };
+      if (raw.op) entry.op = true;
+      messages.push(entry);
     });
+    if (messages.length === 0) return;
     // Use first user message as preview
     var preview = "";
     for (var i = 0; i < messages.length; i++) {
       if (messages[i].role === "user") {
-        var tmp = document.createElement("div");
-        tmp.innerHTML = messages[i].html;
-        preview = (tmp.innerText || tmp.textContent || "").slice(0, 80);
+        preview = messages[i].text.slice(0, 80);
         break;
       }
     }
@@ -1940,13 +1992,27 @@
     this._showHome();
   };
 
+  // Renders a message into a bubble through the safe renderers and remembers the raw text
+  // so _saveToHistory can persist text instead of HTML.
+  Widget.prototype._fillBubble = function (bubble, text, fmt, op) {
+    text = String(text || "");
+    var html = fmt === "md" ? mdParse(text, false, this._t("copy")) : esc(text);
+    if (op) {
+      html = "<strong style=\"font-size:11px;color:#6b7280;display:block;margin-bottom:3px;\">" + esc(this._t("support")) + "</strong>" + html;
+    }
+    bubble.innerHTML = html;
+    bubble._snkrRaw = { text: text, fmt: fmt === "md" ? "md" : "text", op: !!op };
+  };
+
   Widget.prototype._resumeConversation = function (item) {
     this.conversationId = item.conversationId;
     while (this._messages.firstChild) { this._messages.removeChild(this._messages.firstChild); }
     var self = this;
     (item.messages || []).forEach(function (m) {
-      var bubble = self._row(m.role === "user" ? "user" : "agent");
-      bubble.innerHTML = m.html;
+      // Entries saved by older versions hold rendered HTML only; those are dropped, not injected.
+      if (!m || typeof m.text !== "string") return;
+      var isUser = m.role === "user";
+      self._fillBubble(self._row(isUser ? "user" : "agent"), m.text, !isUser && m.fmt === "md" ? "md" : "text", !isUser && !!m.op);
     });
     this._showChat();
     this._scroll();
@@ -1988,11 +2054,9 @@
           var isUser = roleUp === "USER";
           var isOperator = roleUp === "OPERATOR";
           if (isOperator) {
-            var opBubble = self._row("agent");
-            opBubble.innerHTML = "<strong style=\"font-size:11px;color:#6b7280;display:block;margin-bottom:3px;\">" + esc(self._t("support")) + "</strong>" + mdParse(m.content || "", false, self._t("copy"));
+            self._fillBubble(self._row("agent"), m.content, "md", true);
           } else {
-            var bubble = self._row(isUser ? "user" : "agent");
-            bubble.innerHTML = isUser ? esc(m.content || "") : mdParse(m.content || "", false, self._t("copy"));
+            self._fillBubble(self._row(isUser ? "user" : "agent"), m.content, isUser ? "text" : "md", false);
           }
         });
 
@@ -2082,14 +2146,15 @@
 
   Widget.prototype._updatePrivacyBar = function () {
     var cfg = this._cfg;
-    if (!cfg.privacyPolicyUrl) return; // Not configured — don't show
+    var privacyUrl = safeHttpUrl(cfg.privacyPolicyUrl);
+    if (!privacyUrl) return; // Not configured (or not an http(s) URL) — don't show
     var dismissed = false;
     try { dismissed = !!localStorage.getItem(this._privacyDismissKey()); } catch (_) {}
     if (dismissed) return;
 
     var text = cfg.privacyPolicyText || this._t("privacy_text_default");
     this._privacyText.innerHTML =
-      I.shield + " " + esc(text) + ' <a href="' + esc(cfg.privacyPolicyUrl) +
+      I.shield + " " + esc(text) + ' <a href="' + esc(privacyUrl) +
       '" target="_blank" rel="noopener noreferrer">' + esc(this._t("privacy_policy")) + '</a>';
     this._privacyBar.classList.add("show");
   };
@@ -2497,6 +2562,7 @@
     wrapper.appendChild(audio);
     wrapper.appendChild(lbl);
     bubble.appendChild(wrapper);
+    bubble._snkrRaw = { text: label, fmt: "text" };
     this._scroll();
     // Also send transcription prompt to agent
     self._sendVoiceNoteToAgent(label);
@@ -2724,6 +2790,7 @@
 
   // "Powered by Acme" -> "Powered by <a>Acme</a>" in the widget's language (or English).
   Widget.prototype._brandLink = function (text, url) {
+    url = safeHttpUrl(url);
     if (!url) return esc(text);
     var prefixes = [this._t("powered_by_prefix"), "Powered by "];
     for (var i = 0; i < prefixes.length; i++) {
@@ -2992,6 +3059,7 @@
   Widget.prototype._addUser = function (text) {
     var b = this._row("user");
     b.textContent = text;
+    b._snkrRaw = { text: String(text || ""), fmt: "text" };
   };
 
   Widget.prototype._addError = function (text) {
@@ -3149,6 +3217,7 @@
         this._agentBubble = this._addAgent();
         this._agentBubble.classList.add("streaming");
       }
+      this._agentBubble._snkrRaw = { text: this._agentText, fmt: "md" };
       if (!this._agentRenderTimer) {
         this._agentRenderTimer = setTimeout(() => {
           this._agentRenderTimer = null;
@@ -3180,6 +3249,7 @@
       if (this._agentBubble) {
         this._agentBubble.closest(".snkr-row").className = "snkr-row error";
         this._agentBubble.textContent = msg;
+        this._agentBubble._snkrRaw = null;
         this._agentBubble.classList.remove("streaming");
       } else {
         this._addError(msg);
@@ -3372,8 +3442,7 @@
             var msgId = m.id || m.message_id || "";
             if (!msgId || self._seenHandoffMsgIds[msgId]) return;
             self._seenHandoffMsgIds[msgId] = true;
-            var opBubble = self._row("agent");
-            opBubble.innerHTML = "<strong style=\"font-size:11px;color:#6b7280;display:block;margin-bottom:3px;\">" + esc(self._t("support")) + "</strong>" + esc(m.content || "");
+            self._fillBubble(self._row("agent"), m.content, "text", true);
           });
         })
         .catch(function () {});

@@ -28,9 +28,10 @@ from src.models.knowledge_base import (
 from src.models.tenant import Tenant, TenantPlan, TenantStatus
 from src.services.knowledge_base import RAGService
 from src.services.knowledge_base.embedding_service import EmbeddingService
+from src.services.knowledge_base.vector_db_config_guard import VectorDBConfigError, validate_vector_db_config
 from src.services.security.document_limits import DocumentLimitError, docx_text, pdf_text_pymupdf
 from src.services.security.file_security import FileSecurityService, ScannerUnavailableError
-from src.services.storage.s3_storage import S3StorageService
+from src.services.storage.s3_storage import S3StorageService, kb_storage_key
 from src.tasks.kb_tasks import crawl_and_process_kb, process_kb_documents
 
 # SECURITY: Global file security service instance for KB document uploads
@@ -180,6 +181,11 @@ async def create_knowledge_base(
             ingestion_mode_enum = IngestionMode(request.ingestion_mode)
         except ValueError:
             raise HTTPException(status_code=400, detail=f"Invalid ingestion mode: {request.ingestion_mode}")
+
+        try:
+            await validate_vector_db_config(db, request.vector_db_config)
+        except VectorDBConfigError as e:
+            raise HTTPException(status_code=e.status_code, detail=str(e))
 
         kb = KnowledgeBase(
             name=request.name,
@@ -375,6 +381,10 @@ async def update_knowledge_base(
         if request.vector_db_provider is not None:
             kb.vector_db_provider = request.vector_db_provider
         if request.vector_db_config is not None:
+            try:
+                await validate_vector_db_config(db, request.vector_db_config, kb.id, kb.vector_db_config)
+            except VectorDBConfigError as e:
+                raise HTTPException(status_code=e.status_code, detail=str(e))
             kb.set_vector_db_config_encrypted(request.vector_db_config)
         if request.chunking_strategy is not None:
             kb.chunking_strategy = request.chunking_strategy
@@ -584,6 +594,34 @@ class DocumentUploadResponse(BaseModel):
     documents_embedded: int
     total_chunks: int
     failed_files: list[dict] = []
+
+
+# Metadata keys the ingestion pipeline trusts (storage references, identity, images) —
+# never accepted from user-supplied metadata.
+RESERVED_DOCUMENT_METADATA_KEYS = frozenset(
+    {
+        "url",
+        "s3_url",
+        "s3_key",
+        "s3_bucket",
+        "images",
+        "has_images",
+        "image_count",
+        "text",
+        "document_id",
+        "segment_id",
+        "knowledge_base_id",
+        "data_source_id",
+        "tenant_id",
+        "external_id",
+        "mime_type",
+        "file_type",
+        "file_size",
+        "original_filename",
+        "source_type",
+        "upload_source",
+    }
+)
 
 
 class AddTextContentRequest(BaseModel):
@@ -918,10 +956,11 @@ async def add_text_content(
                 "id": request.title,
                 "text": request.content,
                 "metadata": {
+                    # SECURITY: user metadata first and without reserved keys, system keys last
+                    **{k: v for k, v in request.metadata.items() if k not in RESERVED_DOCUMENT_METADATA_KEYS},
                     "title": request.title,
                     "source_type": "text",
                     "upload_source": "paste",
-                    **request.metadata,
                 },
             }
         ]
@@ -1257,11 +1296,15 @@ async def get_document_details(
         if s3_uri and s3_uri.startswith("s3://"):
             try:
                 s3_storage = S3StorageService()
-                presigned_url = s3_storage.generate_presigned_url(
-                    s3_uri,
-                    expiration=3600,  # 1 hour
-                )
-                logger.info(f"Generated presigned URL for document {doc.id}: {presigned_url[:50]}...")
+                # SECURITY: only sign objects of this knowledge base or its tenant
+                s3_key = kb_storage_key(s3_uri, kb.id, kb.tenant_id, s3_storage.bucket_name)
+                if s3_key:
+                    presigned_url = s3_storage.generate_presigned_url(
+                        s3_key,
+                        expiration=3600,  # 1 hour
+                    )
+                else:
+                    logger.warning(f"Refusing to presign storage reference outside KB {kb.id} for document {doc.id}")
             except Exception as e:
                 logger.error(f"Failed to generate presigned URL for document {doc.id}: {e}")
                 raise HTTPException(status_code=500, detail="Failed to generate presigned URL")
@@ -1504,8 +1547,14 @@ async def download_document(
             # Download from S3
             s3_storage = S3StorageService()
 
+            # SECURITY: only download objects of this knowledge base or its tenant
+            s3_key = kb_storage_key(doc.s3_url, kb.id, kb.tenant_id, s3_storage.bucket_name)
+            if not s3_key:
+                logger.warning(f"Refusing to download storage reference outside KB {kb.id} for document {doc.id}")
+                raise HTTPException(status_code=404, detail="Document file not available")
+
             try:
-                file_content = await s3_storage.download_file_content(doc.s3_url)
+                file_content = await s3_storage.download_file_content(s3_key)
 
                 # Determine content type
                 content_type = "application/octet-stream"

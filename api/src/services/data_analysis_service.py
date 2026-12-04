@@ -49,11 +49,6 @@ logger = logging.getLogger(__name__)
 # SECURITY: Maximum allowed LIMIT value to prevent DoS
 MAX_LIMIT = 10000
 
-# SECURITY: Block write/mutating SQL statements
-_WRITE_PATTERN = re.compile(
-    r"^\s*(INSERT|UPDATE|DELETE|DROP|TRUNCATE|ALTER|CREATE|REPLACE|GRANT|REVOKE|EXEC|EXECUTE|MERGE)\b",
-    re.IGNORECASE,
-)
 DEFAULT_LIMIT = 1000
 
 # Formula injection prefixes that are dangerous in spreadsheet apps
@@ -554,9 +549,24 @@ class DataAnalysisService:
             if not connection:
                 return {"success": False, "message": "Database connection not found"}
 
-            # SECURITY: Block write/mutating SQL statements
-            if _WRITE_PATTERN.match(query.strip()):
-                return {"success": False, "message": "Only SELECT queries are allowed"}
+            # database_type is stored as a plain string in the DB (Mapped[str]).
+            # Normalise once so all comparisons below are safe regardless of whether
+            # the column returned a string or an enum object.
+            from src.services.agents.internal_tools.database_tools import _write_guard_error
+            from src.services.database.sql_guard import normalise_db_type
+            from src.services.security.url_validator import check_database_target
+
+            db_type = normalise_db_type(connection.database_type)
+
+            # SECURITY: Block write/mutating statements with the same read-only guard the agent DB tools use
+            guard_error = _write_guard_error(db_type, query)
+            if guard_error:
+                return {"success": False, "message": guard_error}
+
+            # SECURITY: re-check the target right before dialling it (DNS rebinding, pre-validation rows)
+            target_error = await asyncio.to_thread(check_database_target, db_type, connection.host, connection.port)
+            if target_error:
+                return {"success": False, "message": f"Connection target is not allowed: {target_error}"}
 
             # SECURITY: Validate and sanitize LIMIT value to prevent SQL injection
             if limit is not None and "LIMIT" not in query.upper():
@@ -566,14 +576,9 @@ class DataAnalysisService:
                 else:
                     query = f"{query} LIMIT {DEFAULT_LIMIT}"
 
-            # database_type is stored as a plain string in the DB (Mapped[str]).
-            # Normalise once so all comparisons below are safe regardless of whether
-            # the column returned a string or an enum object.
-            db_type = str(connection.database_type).upper().rsplit(".", 1)[-1]
-
             # Execute query based on database type
             if db_type == "POSTGRESQL":
-                connector = PostgreSQLConnector(database_connection=connection)
+                connector = PostgreSQLConnector(database_connection=connection, read_only=True)
                 await connector.connect()
                 result = await connector.execute_query(query)
                 await connector.disconnect()
@@ -589,7 +594,7 @@ class DataAnalysisService:
                 result = await connector.search(query)
 
             elif db_type == "MYSQL":
-                connector = MySQLConnector(database_connection=connection)
+                connector = MySQLConnector(database_connection=connection, read_only=True)
                 await connector.connect()
                 result = await connector.execute_query(query)
                 await connector.disconnect()
@@ -619,13 +624,13 @@ class DataAnalysisService:
                 await connector.disconnect()
 
             elif db_type == "SQLSERVER":
-                connector = SQLServerConnector(database_connection=connection)
+                connector = SQLServerConnector(database_connection=connection, read_only=True)
                 await connector.connect()
                 result = await connector.execute_query(query)
                 await connector.disconnect()
 
             elif db_type == "CLICKHOUSE":
-                connector = ClickHouseConnector(database_connection=connection)
+                connector = ClickHouseConnector(database_connection=connection, read_only=True)
                 await connector.connect()
                 result = await connector.execute_query(query)
                 await connector.disconnect()

@@ -50,24 +50,44 @@ def register_email_tools(registry):
         logger.warning(f"📧 Could not resolve [EMAIL_REDACTED] - {field_name} not in task_config")
         return value
 
-    async def _resolve_body(body: str | None) -> tuple[str | None, bool, list | None]:
+    async def _resolve_body(body: str | None, runtime_context: Any = None) -> tuple[str | None, bool, list | None]:
         """
-        If body is a Redis key that resolves to stored content (e.g. a newsletter
-        render key), return (html_content, is_html=True, attachments).
+        If body is a stored-email-body key written by internal_render_newsletter for this
+        tenant (``email_body:{tenant_id}:{id}``), return (html_content, is_html=True, attachments).
         Otherwise return (body, False, None) unchanged.
+
+        SECURITY: ``body`` is model-supplied, so it is never used as an arbitrary Redis key.
+        Only the namespaced, tenant-bound key shape is looked up, and only for the tenant
+        the agent is running in; anything else is sent as literal text.
         """
         if not body:
             return body, False, None
         try:
             import json as _json
+            import re as _re
+            import uuid as _uuid
 
             from src.config.redis import get_redis_async
+
+            # "newsletter:rendered:" is the previous prefix of the same writer (keys live 1 hour)
+            match = _re.fullmatch(r"(?:email_body|newsletter:rendered):([0-9a-fA-F-]{32,36}):([0-9a-f]{8,32})", body)
+            if not match:
+                return body, False, None
+            if isinstance(runtime_context, dict):
+                tenant_id = runtime_context.get("tenant_id")
+            else:
+                tenant_id = getattr(runtime_context, "tenant_id", None)
+            if not tenant_id or _uuid.UUID(match.group(1)) != _uuid.UUID(str(tenant_id)):
+                logger.warning("📧 Ignoring stored email body key that is not bound to this tenant")
+                return body, False, None
 
             redis = get_redis_async()
             raw = await redis.get(body)
             if not raw:
                 return body, False, None
             payload = _json.loads(raw)
+            if not isinstance(payload, dict):
+                return body, False, None
             html_content = payload.get("html")
             if not html_content:
                 return body, False, None
@@ -81,6 +101,9 @@ def register_email_tools(registry):
                 (payload.get("image_s3_key"), "newsletter-preview.jpg", "image/jpeg"),
             ]:
                 if not s3_key:
+                    continue
+                if not str(s3_key).startswith(f"newsletters/{match.group(1)}/"):
+                    logger.warning("📧 Skipping attachment outside this tenant's newsletter files")
                     continue
                 try:
                     from src.services.storage.s3_storage import get_s3_storage
@@ -108,7 +131,7 @@ def register_email_tools(registry):
         to_email = _resolve_redacted_email(to_email, runtime_context)
 
         # Resolve body: if it's a Redis key, fetch stored HTML + attachments
-        resolved_body, is_stored_html, attachments = await _resolve_body(body)
+        resolved_body, is_stored_html, attachments = await _resolve_body(body, runtime_context)
         if is_stored_html:
             body, html = resolved_body, True
             # Newsletter HTML is already fully designed — skip the branding wrapper

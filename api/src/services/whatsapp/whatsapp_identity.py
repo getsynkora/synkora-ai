@@ -65,7 +65,13 @@ def identity_configured(bot: WhatsAppBot) -> bool:
 
 def identity_usable(bot: WhatsAppBot) -> bool:
     """Sender identity is set up and the sender number can be trusted (webhook calls are signature-checked)."""
-    return identity_configured(bot) and bool(getattr(bot, "app_secret", None))
+    if not identity_configured(bot):
+        return False
+    if getattr(bot, "app_secret", None):
+        return True
+    from .whatsapp_webhook_service import platform_app_secret
+
+    return bool(platform_app_secret())
 
 
 async def _load_widget(bot: WhatsAppBot, db: AsyncSession) -> AgentWidget | None:
@@ -148,14 +154,16 @@ def _verified(widget: AgentWidget, data: dict) -> tuple[str, str | None, int] | 
     return user_id, claims.get("organization_id"), int(claims["exp"]) - int(time.time())
 
 
-async def resolve_sender(bot: WhatsAppBot, phone: str, db: AsyncSession, redis=None) -> SenderIdentity:
+async def resolve_sender(
+    bot: WhatsAppBot, phone: str, db: AsyncSession, redis=None, signature_verified: bool = True
+) -> SenderIdentity:
     """Who the sender of a WhatsApp message is, with an MCP token for them when they have an account.
 
     phone must be the sender number from Meta's (signed) webhook, never text from the conversation.
     """
     if not identity_configured(bot):
         return NOT_CONFIGURED
-    if not identity_usable(bot):
+    if not signature_verified or not identity_usable(bot):
         # Without Meta's signature the sender number could be made up: never look it up.
         logger.error("WhatsApp bot %s: sender identity needs the Meta app secret; treating sender as a guest", bot.id)
         return SenderIdentity(configured=True)

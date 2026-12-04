@@ -13,6 +13,16 @@ from ....services.scheduler.scheduler_service import SchedulerService
 logger = logging.getLogger(__name__)
 
 
+def _resolve_tenant_id(tenant_id: str | None) -> UUID | None:
+    """Tenant for scoped task operations: explicit argument, else the active runtime context."""
+    if tenant_id:
+        return UUID(str(tenant_id))
+    from src.services.agents.runtime_context import get_runtime_context
+
+    ctx = get_runtime_context()
+    return UUID(str(ctx.tenant_id)) if ctx and ctx.tenant_id else None
+
+
 async def internal_create_scheduled_task(
     db: AsyncSession,
     tenant_id: str,
@@ -230,22 +240,29 @@ async def internal_list_scheduled_tasks(db: AsyncSession, tenant_id: str, **cont
         return {"success": False, "error": str(e)}
 
 
-async def internal_delete_scheduled_task(db: AsyncSession, task_id: str, **context) -> dict[str, Any]:
+async def internal_delete_scheduled_task(
+    db: AsyncSession, task_id: str, tenant_id: str | None = None, **context
+) -> dict[str, Any]:
     """
     Delete a scheduled task.
 
     Args:
         db: Database session
         task_id: Task ID to delete
+        tenant_id: Tenant that must own the task (defaults to the active runtime context)
         **context: Additional context from runtime
 
     Returns:
         Dictionary with deletion result
     """
     try:
+        tenant_uuid = _resolve_tenant_id(tenant_id)
+        if tenant_uuid is None:
+            return {"success": False, "error": "Tenant context is required to delete a scheduled task"}
+
         scheduler_service = SchedulerService(db)
 
-        await scheduler_service.delete_task(UUID(task_id))
+        await scheduler_service.delete_task(UUID(task_id), tenant_uuid)
 
         logger.info(f"Deleted scheduled task {task_id}")
 
@@ -256,22 +273,29 @@ async def internal_delete_scheduled_task(db: AsyncSession, task_id: str, **conte
         return {"success": False, "error": str(e)}
 
 
-async def internal_toggle_scheduled_task(db: AsyncSession, task_id: str, **context) -> dict[str, Any]:
+async def internal_toggle_scheduled_task(
+    db: AsyncSession, task_id: str, tenant_id: str | None = None, **context
+) -> dict[str, Any]:
     """
     Toggle a scheduled task's active status.
 
     Args:
         db: Database session
         task_id: Task ID to toggle
+        tenant_id: Tenant that must own the task (defaults to the active runtime context)
         **context: Additional context from runtime
 
     Returns:
         Dictionary with toggle result
     """
     try:
+        tenant_uuid = _resolve_tenant_id(tenant_id)
+        if tenant_uuid is None:
+            return {"success": False, "error": "Tenant context is required to toggle a scheduled task"}
+
         scheduler_service = SchedulerService(db)
 
-        task = await scheduler_service.toggle_task(UUID(task_id))
+        task = await scheduler_service.toggle_task(UUID(task_id), tenant_uuid)
 
         status = "activated" if task.is_active else "deactivated"
         logger.info(f"Toggled scheduled task {task_id} to {status}")

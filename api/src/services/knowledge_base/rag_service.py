@@ -12,7 +12,9 @@ from src.models.agent import Agent
 from src.models.agent_knowledge_base import AgentKnowledgeBase
 from src.models.document import Document
 from src.models.knowledge_base import KnowledgeBase
+from src.services.knowledge_base.collection_names import kb_collection_name
 from src.services.observability.langfuse_service import LangfuseService
+from src.services.security.output_sanitizer import RETRIEVED_CONTENT_NOTICE, wrap_retrieved_document
 from src.services.storage.s3_storage import S3StorageService
 
 from .embedding_service import EmbeddingService
@@ -20,6 +22,28 @@ from .providers.vector_db_factory import VectorDBProviderFactory
 from .text_processor import TextProcessor
 
 logger = logging.getLogger(__name__)
+
+
+def kb_owned_s3_key(value: Any, kb_ids) -> str | None:
+    """Return the object key for ``value`` (key or s3:// URI) only if it lives under one of ``kb_ids``.
+
+    KB uploads are stored under ``knowledge-bases/kb-{kb_id}/``. Anything else (another KB, another
+    tenant's prefix, traversal segments) is refused so a vector payload can't presign arbitrary objects.
+    """
+    if not isinstance(value, str) or not value:
+        return None
+    key = value
+    if key.startswith("s3://"):
+        parts = key[len("s3://") :].split("/", 1)
+        if len(parts) != 2:
+            return None
+        key = parts[1]
+    if any(ord(c) < 32 for c in key) or "\\" in key or any(p in {"", ".", ".."} for p in key.split("/")):
+        return None
+    for kb_id in kb_ids or ():
+        if key.startswith(f"knowledge-bases/kb-{kb_id}/"):
+            return key
+    return None
 
 
 class RAGService:
@@ -114,14 +138,17 @@ class RAGService:
             logger.error(f"Error generating embedding: {e}")
             raise
 
-    async def _enrich_with_document_metadata(self, results: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    async def _enrich_with_document_metadata(
+        self, results: list[dict[str, Any]], tenant_id: Any = None
+    ) -> list[dict[str, Any]]:
         """
         Enrich vector search results with Document model metadata.
 
         Uses batch fetching to avoid N+1 query problem.
 
         Args:
-            results: List of vector search results
+            results: List of vector search results (each tagged with the agent KB it came from)
+            tenant_id: Agent tenant; documents are only resolved inside this tenant and the result's KB
 
         Returns:
             Enriched results with full document metadata
@@ -129,19 +156,29 @@ class RAGService:
         if not results:
             return []
 
-        # Batch fetch: Collect all doc_ids first to avoid N+1 queries
+        # Batch fetch: Collect all doc_ids first to avoid N+1 queries.
+        # doc_id comes from the vector payload, so it is only trusted together with the KB the
+        # result was retrieved from (set by retrieve_context from the agent's attached KBs).
         doc_ids = []
+        kb_ids = set()
         for result in results:
             payload = result.get("payload", {})
             doc_id = payload.get("doc_id")
-            if doc_id:
+            if doc_id and result.get("knowledge_base_id") is not None:
                 doc_ids.append(doc_id)
+                kb_ids.add(result["knowledge_base_id"])
 
         # Single query to fetch all documents at once
         documents_map: dict[Any, Document] = {}
-        if doc_ids:
+        if doc_ids and tenant_id is not None:
             try:
-                result = await self.db.execute(select(Document).filter(Document.id.in_(doc_ids)))
+                result = await self.db.execute(
+                    select(Document).filter(
+                        Document.id.in_(doc_ids),
+                        Document.tenant_id == tenant_id,
+                        Document.knowledge_base_id.in_(kb_ids),
+                    )
+                )
                 documents = list(result.scalars().all())
                 documents_map = {doc.id: doc for doc in documents}
             except Exception as e:
@@ -160,8 +197,8 @@ class RAGService:
             payload = result.get("payload", {})
             doc_id = payload.get("doc_id")
 
-            if doc_id and doc_id in documents_map:
-                document = documents_map[doc_id]
+            document = documents_map.get(doc_id) if doc_id else None
+            if document is not None and document.knowledge_base_id == result.get("knowledge_base_id"):
                 # Add full document metadata
                 result["document"] = {
                     "id": str(document.id),
@@ -177,11 +214,12 @@ class RAGService:
                     "created_at": document.created_at.isoformat() if document.created_at else None,
                 }
 
-                # Generate presigned URL if S3 file exists
-                if document.s3_key and s3:
+                # Generate presigned URL only for objects stored under this document's KB
+                owned_key = kb_owned_s3_key(document.s3_key, [document.knowledge_base_id])
+                if owned_key and s3:
                     try:
                         presigned_url = s3.generate_presigned_url(
-                            key=document.s3_key,
+                            key=owned_key,
                             expiration=3600,  # 1 hour
                         )
                         result["document"]["presigned_url"] = presigned_url
@@ -273,9 +311,7 @@ class RAGService:
             search_threshold = score_threshold or config.get("min_score", 0.7)
 
             # Get collection/index name from vector_db_config
-            collection_name = (
-                kb.vector_db_config.get("index_name") or kb.vector_db_config.get("collection_name") or f"kb-{kb.id}"
-            )
+            collection_name = kb_collection_name(kb)
 
             # Use KB ID as namespace for Pinecone multi-tenancy
             namespace = str(kb.id)
@@ -312,7 +348,7 @@ class RAGService:
 
         # Enrich with Document metadata if requested
         if include_document_metadata:
-            all_results = await self._enrich_with_document_metadata(all_results)
+            all_results = await self._enrich_with_document_metadata(all_results, tenant_id=agent.tenant_id)
 
         # Update span with output
         if span_id:
@@ -349,7 +385,7 @@ class RAGService:
         if not retrieved_docs:
             return ""
 
-        context_parts = ["# Retrieved Context\n"]
+        context_parts = [f"# Retrieved Context\n{RETRIEVED_CONTENT_NOTICE}\n"]
         current_tokens = 0
 
         for i, doc in enumerate(retrieved_docs, 1):
@@ -366,7 +402,7 @@ class RAGService:
                 break
 
             context_parts.append(
-                f"\n## Source {i} (Relevance: {score:.2f}, KB: {kb_name})\n**Source:** {source}\n{text}\n"
+                f"\n## Source {i} (Relevance: {score:.2f}, KB: {kb_name})\n{wrap_retrieved_document(text, source)}\n"
             )
             current_tokens += doc_tokens
 
@@ -473,7 +509,7 @@ class RAGService:
 # User Query
 {query}
 
-Please answer the user's query using the retrieved context above. If the context doesn't contain relevant information, you may use your general knowledge but indicate that."""
+Please answer the user's query using the retrieved context above. If the context doesn't contain relevant information, you may use your general knowledge but indicate that. {RETRIEVED_CONTENT_NOTICE}"""
         else:
             augmented_prompt = query
 
@@ -503,7 +539,7 @@ Please answer the user's query using the retrieved context above. If the context
             Dictionary with processing statistics
         """
         vector_db = self.get_vector_db(knowledge_base)
-        collection_name = knowledge_base.vector_db_config.get("collection_name", f"kb_{knowledge_base.id}")
+        collection_name = kb_collection_name(knowledge_base, default_separator="_")
 
         # Ensure collection exists
         if not vector_db.collection_exists(collection_name):

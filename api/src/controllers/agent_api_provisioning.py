@@ -53,8 +53,11 @@ async def get_provisioning_service(
     """Authenticate the caller and return a service limited to the tenants it manages."""
     api_key = await AgentApiAuthMiddleware.authenticate_request(request, "tenants:manage")
     manager = await db.get(Tenant, api_key.tenant_id)
-    # A platform key (created by the tenant's owner or admin on the Platform keys page) is enough on its own. An agent
+    # A platform key (created by the tenant's owner or admin on the Platform keys page) is enough to get in. An agent
     # key with tenants:manage only works while an operator has enabled the tenant (enable_tenant_provisioning.py).
+    # SECURITY: getting in is not approval to hand out paid plans. Any tenant can make itself a platform key, so the
+    # service only lets a manager with ``external_billing`` or ``can_manage_tenants`` (both set by a platform
+    # operator) create customers on a paid plan, change a plan, or report a renewal; see may_assign_paid_plans.
     if manager is None or not (is_platform_key(api_key) or manager.can_manage_tenants):
         raise HTTPException(status_code=403, detail="This tenant is not enabled to manage other tenants")
     service = TenantProvisioningService(db, manager)

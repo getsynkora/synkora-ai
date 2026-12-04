@@ -176,11 +176,12 @@ export function useProfile() {
     }
   }, []);
 
-  const disable2FA = useCallback(async (): Promise<boolean> => {
+  // Turning 2FA off needs re-authentication: the current password, or a TOTP / backup code.
+  const disable2FA = useCallback(async (credentials: { password?: string; code?: string }): Promise<boolean> => {
     setLoading(true);
     setError(null);
     try {
-      await apiClient.request('POST', '/api/v1/profile/me/2fa/disable');
+      await apiClient.request('POST', '/api/v1/profile/me/2fa/disable', credentials);
       return true;
     } catch (err: any) {
       setError(err.message || 'Failed to disable 2FA');

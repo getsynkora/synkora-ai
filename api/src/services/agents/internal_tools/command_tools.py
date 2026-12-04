@@ -14,6 +14,8 @@ import shlex
 from typing import Any
 from urllib.parse import urlparse
 
+from .git_helpers import harden_git_command
+
 logger = logging.getLogger(__name__)
 
 # Maximum characters returned from a single command's stdout.
@@ -624,6 +626,11 @@ def _validate_git_commands(command_name: str, subcommand: str | None, command: l
         True if git command is safe, False otherwise
     """
     if command_name == "git":
+        # Per-command config can point git at a program to run (core.fsmonitor, core.sshCommand, hooks)
+        for arg in command[1:]:
+            if arg == "-c" or arg.startswith(("-c=", "--config-env", "--exec-path", "--upload-pack", "--receive-pack")):
+                logger.warning("Safety check failed: git option %r is not allowed.", arg.split("=")[0])
+                return False
         if subcommand in ["push", "pull"] and ("--force" in command or "-f" in command):
             logger.warning("Safety check failed: '--force' is not allowed for 'git push' or 'git pull'.")
             return False
@@ -854,7 +861,7 @@ async def internal_run_command(
                 }
         logger.info(f"Routing command to remote compute: '{_sanitize_command_for_logging(command)}'")
         return await _compute_session.exec_command(
-            command=command,
+            command=harden_git_command(command),
             cwd=working_directory,
             timeout=timeout,
             input_text=input_text,

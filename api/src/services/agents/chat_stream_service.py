@@ -13,6 +13,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from src.config.settings import settings
 from src.core.database import get_async_session_factory
 from src.helpers.chat_helpers import (
     calculate_time_metrics,
@@ -46,6 +47,7 @@ from src.services.billing.quota_service import QuotaService, ReserveResult
 from src.services.cache.conversation_cache_service import get_conversation_cache
 from src.services.security.output_sanitizer import output_sanitizer as default_output_sanitizer
 from src.services.security.secret_scanner import scan as _scan_secrets
+from src.tasks.billing_tasks import deduct_credits_async
 
 logger = logging.getLogger(__name__)
 
@@ -159,9 +161,73 @@ class _QuotaRun:
     reserved_key: str | None = None
     tenant_id: Any = None
     settled: bool = False
+    # Credit billing for the run. ``credit_metered`` is only true once the plan is known to have no message pool for
+    # this agent, so a run is never charged both a pool unit and credits.
+    credit_metered: bool = False
+    deduction_queued: bool = False
+    run_ref: str | None = None
+    agent_id: Any = None
+    agent_name: str | None = None
+    model_name: str = ""
+    trigger_source: str | None = None
 
 
 CHAT_PAUSED_MESSAGE = "The AI assistant is turned off right now."
+
+# Claude Agent SDK tools that act on the API host; gated behind CLAUDE_CODE_LOCAL_EXECUTION_ENABLED.
+_CLAUDE_CODE_HOST_TOOLS = frozenset({"Bash", "Write", "Edit", "NotebookEdit", "WebFetch"})
+
+# trigger_source values of external messaging channels that reach the agent without a controller-side prompt scan.
+_CHANNEL_TRIGGER_SOURCES = frozenset({"slack", "telegram", "whatsapp", "teams", "email", "phone"})
+
+
+async def _billing_refusal(tenant_id, model_name: str, quota_pool: str | None):
+    """
+    The billing pre-check for channels whose caller did not run one (widget, Slack, Telegram, WhatsApp, Teams, A2A,
+    MCP host, voice, scheduler, webhooks, sub-agents). It is the same ``ChatBillingService.validate_chat_request`` the
+    dashboard chat and the public agent API call, so every channel applies identical rules. Returns the error to show,
+    or None when the chat may proceed. Like those callers, a failure of the check itself never blocks the chat.
+    """
+    if not tenant_id or not settings.chat_billing_precheck_all_channels:
+        return None
+    try:
+        from src.services.billing.chat_billing_service import ChatBillingService
+
+        async with get_async_session_factory()() as session:
+            # No conversation id: the caller's user message is already saved, which would skew the message-limit count
+            result = await ChatBillingService(session).validate_chat_request(
+                tenant_id=tenant_id, model_name=model_name, conversation_id=None, quota_pool=quota_pool
+            )
+        return None if result.is_valid else result.error
+    except Exception as e:  # noqa: BLE001
+        logger.warning("Billing pre-check failed for tenant %s, allowing chat: %s", tenant_id, type(e).__name__)
+        return None
+
+
+def _queue_run_credit_deduction(run: "_QuotaRun") -> None:
+    """
+    Charge credits for a run whose reply was delivered but which queued no per-message deduction: runs with no
+    conversation (scheduler, webhooks, sub-agents), workflow and Claude-Code agents, and replies cut short after
+    content went out. The run reference makes the charge idempotent, so a retried task cannot charge twice.
+    """
+    try:
+        from src.services.billing.credit_utils import get_chat_action_type
+
+        deduct_credits_async.delay(
+            tenant_id=str(run.tenant_id),
+            user_id=None,
+            agent_id=str(run.agent_id),
+            action_type=get_chat_action_type(run.model_name).name,
+            metadata={
+                "run_id": run.run_ref,
+                "agent_name": run.agent_name,
+                "model": run.model_name,
+                "trigger_source": run.trigger_source,
+            },
+        )
+        logger.info("Queued credit deduction for run %s", run.run_ref)
+    except Exception as e:  # noqa: BLE001
+        logger.error("Failed to queue credit deduction for run %s: %s", run.run_ref, e)
 
 
 async def _chat_paused(tenant_id) -> bool:
@@ -218,6 +284,16 @@ class ChatStreamService:
                         run.settled = True
                     yield event
         finally:
+            if (
+                run.settled
+                and run.credit_metered
+                and not run.deduction_queued
+                and run.agent_id
+                and run.run_ref
+                and settings.bill_runs_without_conversation
+            ):
+                run.deduction_queued = True
+                _queue_run_credit_deduction(run)
             if mcp_connections is not None:
                 await mcp_connections.close()
 
@@ -242,6 +318,7 @@ class ChatStreamService:
         page_context: dict[str, Any] | None = None,
         voice_mode: bool = False,
         language: str | None = None,
+        billing_prechecked: bool = False,
         _quota_run: "_QuotaRun | None" = None,
     ) -> AsyncGenerator[str, None]:
         """
@@ -262,6 +339,9 @@ class ChatStreamService:
                 currently looking at (widget page-context-awareness feature). Persisted to the
                 user message's metadata (deduped against the prior user turn) and injected into
                 the LLM prompt as labeled, untrusted reference data.
+            billing_prechecked: The caller already ran ``ChatBillingService.validate_chat_request`` for this
+                message (dashboard chat, public agent API). Every other caller leaves it False and the same
+                check runs here, so no channel can chat without a valid subscription and enough credits.
         """
         # A service can serve concurrent streams. Never mutate its shared registry.
         from copy import copy
@@ -400,6 +480,24 @@ class ChatStreamService:
             if _secret_scan.has_findings and _secret_scan.content != message:
                 message = _secret_scan.content
 
+            # SECURITY: messaging channels call this service directly, so apply the same prompt-injection
+            # scan the dashboard/widget/public-API controllers run before they get here.
+            if trigger_source in _CHANNEL_TRIGGER_SOURCES:
+                from src.services.security.advanced_prompt_scanner import advanced_prompt_scanner
+
+                _channel_scan = await advanced_prompt_scanner.scan_comprehensive_async(
+                    text=message, context=f"{trigger_source}_channel"
+                )
+                if not _channel_scan["is_safe"]:
+                    logger.warning(
+                        f"SECURITY: Prompt injection blocked on {trigger_source} channel. Agent: {agent_name}, "
+                        f"Risk: {_channel_scan['risk_score']}, Threat: {_channel_scan['threat_level']}"
+                    )
+                    yield await generate_error_event(
+                        "Your message was flagged by the security filter. Please rephrase and try again."
+                    )
+                    return
+
             if conversation_uuid:
                 _persisted_page_context = _resolve_page_context_for_persistence(page_context, conversation_history)
                 _saved_metadata = user_message_metadata
@@ -438,6 +536,29 @@ class ChatStreamService:
                 yield await generate_error_event(CHAT_PAUSED_MESSAGE, error_code="CHAT_PAUSED")
                 return
 
+            # BILLING: channels whose caller ran no pre-check get the dashboard's one here, before any work. It runs
+            # before the reservation below so the unit this run takes is not counted against itself.
+            _model_name = getattr(getattr(getattr(agent, "llm_client", None), "config", None), "model_name", None)
+            _model_name = _model_name if isinstance(_model_name, str) else ""
+            if not billing_prechecked:
+                _refusal = await _billing_refusal(tenant_id or db_agent.tenant_id, _model_name, db_agent.quota_pool)
+                if _refusal is not None:
+                    logger.warning(
+                        "chat refused: reason=billing code=%s tenant_id=%s agent=%s source=%s",
+                        _refusal.error_code.value,
+                        tenant_id or db_agent.tenant_id,
+                        agent_name,
+                        trigger_source,
+                    )
+                    if user_message_saved:
+                        await self.chat_service.mark_message_failed(
+                            message=user_message_saved, error=_refusal.error_code.value.lower(), db=db
+                        )
+                    yield await generate_error_event(
+                        _refusal.message, error_code=_refusal.error_code.value, details=_refusal.details or {}
+                    )
+                    return
+
             # QUOTA: take one unit from the agent's plan pool before doing any work, so the
             # limit holds even when many messages arrive at once. Plans without pools skip this.
             try:
@@ -457,6 +578,13 @@ class ChatStreamService:
                     if _reserve != ReserveResult.RESERVED:
                         # Nothing was taken under this key (or it belongs to another run): never give it back
                         run.reserved_key = None
+                    # No pool meters this agent, so the run is paid for in credits (see ``stream_agent_response``)
+                    run.credit_metered = _reserve == ReserveResult.NOT_METERED
+                    run.run_ref = str((shared_state or {}).get("billing_run_id") or _quota_key)
+                    run.agent_id = db_agent.id
+                    run.agent_name = agent_name
+                    run.model_name = _model_name
+                    run.trigger_source = trigger_source
                     if _reserve in (ReserveResult.EXHAUSTED, ReserveResult.UNASSIGNED, ReserveResult.INACTIVE):
                         from src.services.billing.chat_billing_service import (
                             BillingErrorCode,
@@ -975,6 +1103,7 @@ class ChatStreamService:
                 # The reply is saved, so the message counts from here on. This must happen before the stream
                 # ends: a client that disconnects once it has the text must not get the message for free.
                 run.settled = True
+                run.deduction_queued = True
                 self.chat_service.queue_credit_deduction(
                     tenant_id=tenant_id or db_agent.tenant_id,
                     agent_id=db_agent.id,
@@ -1526,10 +1655,9 @@ class ChatStreamService:
                     "This may happen on first load."
                 )
 
-            # Get workspace path from agent metadata if available
+            # Never take the working directory from tenant-editable agent metadata; ClaudeCodeAgent
+            # picks its own isolated workspace.
             workspace_path = None
-            if db_agent.agent_metadata:
-                workspace_path = db_agent.agent_metadata.get("workspace_path")
 
             # Use Claude Agent SDK's built-in tools for code-focused tasks
             # These are the native Claude Code tools available in the SDK
@@ -1554,6 +1682,12 @@ class ChatStreamService:
                 # User interaction
                 "AskUserQuestion",
             ]
+            # Host-level tools (shell, file writes, arbitrary fetches) run on the API host, so they are only
+            # pre-approved when local execution has been explicitly enabled for this deployment.
+            from src.config.settings import settings
+
+            if not getattr(settings, "claude_code_local_execution_enabled", False):
+                sdk_builtin_tools = [t for t in sdk_builtin_tools if t not in _CLAUDE_CODE_HOST_TOOLS]
 
             # Get model from agent's LLM config if available
             agent_model = None
@@ -2115,17 +2249,16 @@ class ChatStreamService:
                     "segment_id": result.metadata.get("segment_id"),
                 }
 
-                # Generate presigned URL if S3 URL exists
+                # Generate presigned URL if S3 URL exists. The URL comes from the vector payload, so only
+                # presign objects stored under the KB this result was retrieved from (an agent KB).
                 s3_url = result.metadata.get("url", "")
                 if s3_url and s3_url.startswith("s3://"):
                     try:
+                        from src.services.knowledge_base.rag_service import kb_owned_s3_key
                         from src.services.storage.s3_storage import S3StorageService
 
-                        # Parse S3 URL to get key
-                        # Format: s3://bucket-name/path/to/file
-                        s3_parts = s3_url.replace("s3://", "").split("/", 1)
-                        if len(s3_parts) == 2:
-                            s3_key = s3_parts[1]
+                        s3_key = kb_owned_s3_key(s3_url, [result.kb_id])
+                        if s3_key:
                             s3_service = S3StorageService()
                             presigned_url = s3_service.generate_presigned_url(
                                 key=s3_key,
@@ -2153,11 +2286,14 @@ class ChatStreamService:
             context_text = ""
 
         if retrieved_sources and not context_text:
-            context_parts = ["# Retrieved Context from Knowledge Bases\n"]
+            from src.services.security.output_sanitizer import RETRIEVED_CONTENT_NOTICE, wrap_retrieved_document
+
+            context_parts = [f"# Retrieved Context from Knowledge Bases\n{RETRIEVED_CONTENT_NOTICE}\n"]
             for i, source in enumerate(retrieved_sources[:5], 1):
                 context_parts.append(
                     f"\n## Source {i} (Relevance: {source['score']:.2f}, "
-                    f"KB: {source['kb_name']})\n{source['full_text']}\n"
+                    f"KB: {source['kb_name']})\n"
+                    f"{wrap_retrieved_document(source['full_text'], source.get('source') or source['kb_name'])}\n"
                 )
             context_text = "\n".join(context_parts)
             logger.info(f"Added context from {len(retrieved_sources)} sources")

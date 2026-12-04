@@ -5,12 +5,25 @@ const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5001'
 const APP_DOMAIN = process.env.NEXT_PUBLIC_APP_DOMAIN || ''
 const isDevelopment = process.env.NODE_ENV === 'development'
 
+// DNS hostname (labels of letters, digits and hyphens) with an optional port
+const HOSTNAME_RE =
+  /^(?=.{1,259}$)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*(:\d{1,5})?$/
+
+/**
+ * These headers are client-controlled unless a proxy overwrites them, so the value is only
+ * used if it is a plain hostname: first entry of a comma list, lower-cased, no other characters.
+ */
+function cleanHost(value: string | null): string {
+  const host = (value || '').split(',')[0].trim().toLowerCase()
+  return HOSTNAME_RE.test(host) ? host : ''
+}
+
 export async function proxy(request: NextRequest) {
   // In Kubernetes/proxy environments, check X-Forwarded-Host first
   // This preserves the original domain name from the client
-  const forwardedHost = request.headers.get('x-forwarded-host')
-  const originalHost = request.headers.get('x-original-host')
-  const hostHeader = request.headers.get('host') || ''
+  const forwardedHost = cleanHost(request.headers.get('x-forwarded-host'))
+  const originalHost = cleanHost(request.headers.get('x-original-host'))
+  const hostHeader = cleanHost(request.headers.get('host'))
   
   // Prefer forwarded headers over direct host header (for proxy/ingress scenarios)
   const hostname = forwardedHost || originalHost || hostHeader
@@ -42,7 +55,7 @@ export async function proxy(request: NextRequest) {
       const timeoutId = setTimeout(() => controller.abort(), 2000) // 2 second timeout
       
       // Resolve the domain via API
-      const response = await fetch(`${API_URL}/api/domains/resolve?hostname=${hostname}`, {
+      const response = await fetch(`${API_URL}/api/domains/resolve?hostname=${encodeURIComponent(hostname)}`, {
         signal: controller.signal,
       })
       

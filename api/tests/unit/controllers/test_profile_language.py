@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 from src.controllers.console.auth import RegisterRequest
 from src.controllers.profiles import ProfileUpdate, router
 from src.core.database import get_async_db
-from src.middleware.auth_middleware import get_current_account
+from src.middleware.auth_middleware import _decode_token, get_current_account
 
 
 def _profile(account_id, language):
@@ -46,6 +46,8 @@ def client():
         account.id = uuid.uuid4()
         app.dependency_overrides[get_async_db] = mock_db
         app.dependency_overrides[get_current_account] = lambda: account
+        # No Authorization header in these tests: stand in for the decoded access token
+        app.dependency_overrides[_decode_token] = lambda: {}
         yield TestClient(app), account, service
 
 

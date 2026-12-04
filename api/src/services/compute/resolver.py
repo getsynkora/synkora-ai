@@ -47,6 +47,25 @@ async def get_compute_session_from_config(
     return None
 
 
+async def persist_ssh_host_key(compute_id: Any, host_key: str) -> None:
+    """Trust-on-first-use: store the host key next to the encrypted SSH credentials (own DB session)."""
+    from src.core.database import get_async_session_factory
+    from src.models.agent_compute import AgentCompute
+    from src.services.compute.remote_backend import pack_ssh_credentials, unpack_ssh_credentials
+
+    async with get_async_session_factory()() as db:
+        compute = await db.get(AgentCompute, compute_id)
+        if compute is None:
+            raise RuntimeError("Compute record no longer exists")
+        credential, existing = unpack_ssh_credentials(compute.get_credentials())
+        if existing:
+            if existing != host_key:
+                raise RuntimeError("A different SSH host key is already pinned")
+            return
+        compute.set_credentials(pack_ssh_credentials(credential, host_key))
+        await db.commit()
+
+
 async def build_compute_session_for_agent(
     agent_id: str | uuid.UUID,
     db_session: Any,
@@ -109,7 +128,13 @@ async def build_compute_session_for_agent(
                 logger.warning(f"Agent {agent_id} has REMOTE_SERVER compute but remote_host is not set")
                 return None
 
-            credentials = compute.get_credentials()
+            from src.services.compute.remote_backend import unpack_ssh_credentials
+
+            credentials, pinned_host_key = unpack_ssh_credentials(compute.get_credentials())
+            compute_id = compute.id
+
+            async def _pin_host_key(host_key: str) -> None:
+                await persist_ssh_host_key(compute_id, host_key)
 
             # Read platform-level SSH defaults from DB
             known_hosts_content: str | None = None
@@ -136,6 +161,8 @@ async def build_compute_session_for_agent(
                 timeout=compute.timeout_seconds,
                 max_output_chars=compute.max_output_chars,
                 known_hosts_content=known_hosts_content,
+                pinned_host_key=pinned_host_key,
+                on_host_key_trusted=_pin_host_key,
             )
             logger.info(
                 f"Built RemoteSSHComputeSession for agent {agent_id} "

@@ -10,7 +10,17 @@ from fastapi.testclient import TestClient
 
 from src.controllers.teams_bots import teams_router as router
 from src.core.database import get_async_db
-from src.middleware.auth_middleware import get_current_tenant_id
+from src.middleware.auth_middleware import get_current_account, get_current_tenant_id
+from src.services.auth_service import AuthService
+from src.services.teams.teams_webhook_service import TeamsWebhookService
+
+
+@pytest.fixture(autouse=True)
+def admin_role(monkeypatch):
+    """Management routes are ADMIN-gated; callers here are tenant admins unless a test says otherwise."""
+    check = AsyncMock(return_value=True)
+    monkeypatch.setattr(AuthService, "check_permission", check)
+    return check
 
 
 @pytest.fixture
@@ -30,6 +40,7 @@ def client(mock_db_session):
 
     app.dependency_overrides[get_async_db] = mock_db
     app.dependency_overrides[get_current_tenant_id] = lambda: tenant_id
+    app.dependency_overrides[get_current_account] = lambda: MagicMock(id=uuid.uuid4())
 
     yield TestClient(app), tenant_id, mock_db_session
 
@@ -332,6 +343,7 @@ class TestTeamsWebhook:
 
         with patch("src.controllers.teams_bots.TeamsWebhookService") as MockService:
             mock_service = MockService.return_value
+            mock_service.authenticate_activity = AsyncMock(return_value=True)
             mock_service.handle_activity = AsyncMock()
 
             response = test_client.post(f"/teams-bots/{bot_id}/webhook", json={"type": "message", "text": "Hello!"})
@@ -356,6 +368,7 @@ class TestTeamsWebhook:
 
         with patch("src.controllers.teams_bots.TeamsWebhookService") as MockService:
             mock_service = MockService.return_value
+            mock_service.authenticate_activity = AsyncMock(return_value=True)
             mock_service.handle_activity = AsyncMock(side_effect=Exception("Error"))
 
             response = test_client.post(f"/teams-bots/{bot_id}/webhook", json={"type": "message"})
@@ -364,3 +377,41 @@ class TestTeamsWebhook:
         assert response.status_code == status.HTTP_200_OK
         data = response.json()
         assert data["status"] == "error"
+
+    @pytest.mark.parametrize("authorization", [None, "Basic abc", "Bearer "])
+    def test_handle_webhook_rejects_missing_or_invalid_authorization(self, client, authorization):
+        """An active bot's webhook refuses activities without a valid Bot Framework bearer token."""
+        test_client, tenant_id, mock_db = client
+
+        bot = MagicMock()
+        bot.is_active = True
+        bot.deleted_at = None
+        bot.app_id = "app-id"
+        mock_db.get = AsyncMock(return_value=bot)
+
+        headers = {"Authorization": authorization} if authorization is not None else {}
+        with patch.object(TeamsWebhookService, "handle_activity", new=AsyncMock()) as handle_activity:
+            response = test_client.post(
+                f"/teams-bots/{uuid.uuid4()}/webhook",
+                json={"type": "message", "text": "Hello!", "serviceUrl": "https://smba.trafficmanager.net/"},
+                headers=headers,
+            )
+
+        assert response.status_code == status.HTTP_401_UNAUTHORIZED
+        handle_activity.assert_not_called()
+
+
+def test_non_admin_member_gets_403_on_gated_route(admin_role):
+    admin_role.return_value = False
+    app = FastAPI()
+    app.include_router(router)
+    db = AsyncMock()
+    app.dependency_overrides[get_async_db] = lambda: db
+    app.dependency_overrides[get_current_tenant_id] = lambda: uuid.uuid4()
+    app.dependency_overrides[get_current_account] = lambda: MagicMock(id=uuid.uuid4())
+
+    response = TestClient(app).delete(f"/teams-bots/{uuid.uuid4()}")
+
+    assert response.status_code == status.HTTP_403_FORBIDDEN
+    admin_role.assert_awaited_once()
+    db.commit.assert_not_awaited()

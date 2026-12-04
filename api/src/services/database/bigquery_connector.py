@@ -16,6 +16,25 @@ _SCHEMA_TABLE_LIMIT = 20
 _POLL_INTERVAL = 2  # seconds between job-completion checks
 _MAX_POLL_TIME = 300  # 5-minute query timeout
 
+_GOOGLE_TOKEN_URI = "https://oauth2.googleapis.com/token"
+_SERVICE_ACCOUNT_KEYS = ("type", "project_id", "private_key_id", "private_key", "client_email", "client_id")
+
+
+def _safe_service_account(service_account_json: Any) -> dict[str, Any]:
+    """Return a copy of a tenant-supplied service account key that can only talk to Google.
+
+    The auth library POSTs a signed JWT to ``token_uri`` (and follows other URLs for the
+    external-account / impersonation credential types), so only plain service-account keys are
+    accepted, only their identity fields are kept, and the token endpoint is pinned.
+    """
+    if isinstance(service_account_json, str):
+        service_account_json = json.loads(service_account_json)
+    if not isinstance(service_account_json, dict) or service_account_json.get("type") != "service_account":
+        raise ValueError("BigQuery requires a service account key (type 'service_account')")
+    safe = {key: service_account_json[key] for key in _SERVICE_ACCOUNT_KEYS if key in service_account_json}
+    safe["token_uri"] = _GOOGLE_TOKEN_URI
+    return safe
+
 
 def _parse_bq_response(response: dict) -> dict[str, Any]:
     """Convert BigQuery REST getQueryResults response to our standard format."""
@@ -84,7 +103,7 @@ class BigQueryConnector:
                 return False
 
             self._session = aiohttp.ClientSession()
-            self._service_account_json = service_account_json
+            self._service_account_json = _safe_service_account(service_account_json)
             self._connected = True
 
             logger.info(

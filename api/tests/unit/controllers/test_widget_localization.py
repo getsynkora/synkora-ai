@@ -28,7 +28,9 @@ THEME = {
 
 
 async def _config(lang=None, accept_language=None, theme=THEME):
-    widget = SimpleNamespace(id="w1", widget_name="Site", agent_id="a1", tenant_id="t1", theme_config=theme)
+    widget = SimpleNamespace(
+        id="w1", widget_name="Site", agent_id="a1", tenant_id="t1", theme_config=theme, allowed_domains=None
+    )
     agent = SimpleNamespace(
         agent_name="Muse",
         description="Your assistant",

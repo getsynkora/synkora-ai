@@ -8,6 +8,7 @@ which performs magic byte validation and malicious content scanning.
 """
 
 import logging
+import mimetypes
 import os
 import re
 import uuid
@@ -29,6 +30,60 @@ from src.services.storage.s3_storage import S3StorageService
 file_security = FileSecurityService()
 
 logger = logging.getLogger(__name__)
+
+# Types a browser would execute or render as an active document when opened from the storage
+# origin (presigned URL). They are stored as opaque downloads instead.
+_ACTIVE_CONTENT_TYPES = frozenset(
+    {
+        "text/html",
+        "application/xhtml+xml",
+        "image/svg+xml",
+        "text/xml",
+        "application/xml",
+        "text/xsl",
+        "text/javascript",
+        "application/javascript",
+        "application/x-javascript",
+        "application/ecmascript",
+        "text/ecmascript",
+        "text/css",
+        "application/x-shockwave-flash",
+        "application/hta",
+        "text/cache-manifest",
+    }
+)
+_ACTIVE_EXTENSIONS = frozenset(
+    {"html", "htm", "xhtml", "xht", "shtml", "svg", "svgz", "xml", "xsl", "xslt", "js", "mjs", "cjs", "css", "hta"}
+)
+
+
+def stored_content_type(filename: str, detected_mime: str | None) -> tuple[str, str | None]:
+    """(Content-Type, Content-Disposition) to store an upload with.
+
+    SECURITY: never the client-supplied Content-Type. The type comes from the content's magic
+    bytes, falling back to the (already validated) extension; anything script-capable by either
+    signal is forced to an opaque attachment.
+    """
+    extension = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
+    by_extension = (mimetypes.guess_type(filename)[0] or "").lower()
+    detected = (detected_mime or "").split(";")[0].strip().lower()
+    # SVG keeps its image type so <img> still shows it (scripts never run inside <img>); the
+    # attachment disposition stops it being opened as a document on the storage origin.
+    if (
+        extension == "svg"
+        and by_extension == "image/svg+xml"
+        and detected in {"", "image/svg+xml", "text/plain", "text/xml", "application/xml"}
+    ):
+        return "image/svg+xml", "attachment"
+    for candidate in (detected, by_extension):
+        if candidate in _ACTIVE_CONTENT_TYPES or candidate.endswith("+xml"):
+            return "application/octet-stream", "attachment"
+    if extension in _ACTIVE_EXTENSIONS:
+        return "application/octet-stream", "attachment"
+    # Generic text sniffed from an otherwise typed file (e.g. .csv, .md): trust the extension's type.
+    if by_extension and (not detected or detected in {"text/plain", "application/octet-stream"}):
+        return by_extension, None
+    return detected or by_extension or "application/octet-stream", None
 
 
 def sanitize_filename(filename: str, max_length: int = 255) -> str:
@@ -193,7 +248,12 @@ async def upload_file(
         key = storage_service.generate_key(tenant_id=tenant_id, source_type=source_type, filename=filename)
 
         # Upload file
-        result = storage_service.upload_file(file_content=content, key=key, content_type=file.content_type)
+        # SECURITY: content type is derived server-side; HTML/SVG/XML/JS are stored as downloads so
+        # they can never run as active content on the storage origin.
+        content_type, content_disposition = stored_content_type(filename, validation_result.get("mime_type"))
+        result = storage_service.upload_file(
+            file_content=content, key=key, content_type=content_type, content_disposition=content_disposition
+        )
 
         # Generate a presigned URL for browser access (24 hours expiration)
         presigned_url = storage_service.generate_presigned_url(
@@ -225,7 +285,7 @@ async def upload_file(
                         "url": result["url"],
                         "key": result["key"],
                         "filename": file.filename,
-                        "content_type": file.content_type,
+                        "content_type": content_type,
                         "warning": f"Agent '{agent_slug}' not found - avatar not updated",
                     },
                 )
@@ -252,7 +312,7 @@ async def upload_file(
             "s3_uri": result["url"],  # S3 URI to store in database - THIS is what should be saved!
             "key": result["key"],
             "filename": file.filename,
-            "content_type": file.content_type,
+            "content_type": content_type,
         }
 
         if updated_entity:
