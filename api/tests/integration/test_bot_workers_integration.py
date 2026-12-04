@@ -52,13 +52,46 @@ async def auth_headers(async_client: AsyncClient, async_db_session: AsyncSession
     return {"Authorization": f"Bearer {token}"}, tenant_id, account
 
 
+@pytest_asyncio.fixture
+async def platform_admin_headers(auth_headers, async_db_session: AsyncSession):
+    """The same user, made a platform administrator: the worker pool is platform-wide, so only they may see it."""
+    from src.models import Account
+
+    headers, tenant_id, account = auth_headers
+    result = await async_db_session.execute(select(Account).filter_by(id=account.id))
+    admin = result.scalar_one()
+    admin.is_platform_admin = "true"
+    await async_db_session.commit()
+    return headers, tenant_id, admin
+
+
+class TestBotWorkersPlatformAdminOnly:
+    """The worker pool spans every tenant, so a regular workspace account may not see or manage it."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "method,path",
+        [
+            ("get", "/api/v1/bot-workers"),
+            ("get", "/api/v1/bot-workers/capacity"),
+            ("get", "/api/v1/bot-workers/some-worker"),
+            ("get", "/api/v1/bot-workers/some-worker/bots"),
+            ("post", "/api/v1/bot-workers/cleanup"),
+        ],
+    )
+    async def test_regular_accounts_are_refused(self, async_client: AsyncClient, auth_headers, method, path):
+        headers, tenant_id, account = auth_headers
+        response = await getattr(async_client, method)(path, headers=headers)
+        assert response.status_code == status.HTTP_403_FORBIDDEN
+
+
 class TestBotWorkersListIntegration:
     """Test listing bot workers."""
 
     @pytest.mark.asyncio
-    async def test_list_workers(self, async_client: AsyncClient, auth_headers):
+    async def test_list_workers(self, async_client: AsyncClient, platform_admin_headers):
         """Test listing all bot workers."""
-        headers, tenant_id, account = auth_headers
+        headers, tenant_id, account = platform_admin_headers
 
         response = await async_client.get(
             "/api/v1/bot-workers",
@@ -80,9 +113,9 @@ class TestBotWorkersCapacityIntegration:
     """Test bot worker capacity endpoint."""
 
     @pytest.mark.asyncio
-    async def test_get_capacity(self, async_client: AsyncClient, auth_headers):
+    async def test_get_capacity(self, async_client: AsyncClient, platform_admin_headers):
         """Test getting worker pool capacity."""
-        headers, tenant_id, account = auth_headers
+        headers, tenant_id, account = platform_admin_headers
 
         response = await async_client.get(
             "/api/v1/bot-workers/capacity",
@@ -105,9 +138,9 @@ class TestBotWorkersGetWorkerIntegration:
     """Test getting specific worker."""
 
     @pytest.mark.asyncio
-    async def test_get_worker_not_found(self, async_client: AsyncClient, auth_headers):
+    async def test_get_worker_not_found(self, async_client: AsyncClient, platform_admin_headers):
         """Test getting a nonexistent worker returns 404."""
-        headers, tenant_id, account = auth_headers
+        headers, tenant_id, account = platform_admin_headers
 
         fake_worker_id = f"worker-{uuid.uuid4().hex[:8]}"
         response = await async_client.get(
@@ -119,9 +152,9 @@ class TestBotWorkersGetWorkerIntegration:
         assert response.status_code in [status.HTTP_404_NOT_FOUND, status.HTTP_500_INTERNAL_SERVER_ERROR]
 
     @pytest.mark.asyncio
-    async def test_get_worker_bots_not_found(self, async_client: AsyncClient, auth_headers):
+    async def test_get_worker_bots_not_found(self, async_client: AsyncClient, platform_admin_headers):
         """Test getting bots for a nonexistent worker."""
-        headers, tenant_id, account = auth_headers
+        headers, tenant_id, account = platform_admin_headers
 
         fake_worker_id = f"worker-{uuid.uuid4().hex[:8]}"
         response = await async_client.get(
@@ -141,9 +174,9 @@ class TestBotWorkersCleanupIntegration:
     """Test worker cleanup endpoint."""
 
     @pytest.mark.asyncio
-    async def test_cleanup_dead_workers(self, async_client: AsyncClient, auth_headers):
+    async def test_cleanup_dead_workers(self, async_client: AsyncClient, platform_admin_headers):
         """Test cleaning up dead workers."""
-        headers, tenant_id, account = auth_headers
+        headers, tenant_id, account = platform_admin_headers
 
         response = await async_client.post(
             "/api/v1/bot-workers/cleanup",
@@ -164,8 +197,8 @@ class TestBotDeploymentStatusIntegration:
     """Test bot deployment status endpoint."""
 
     @pytest.mark.asyncio
-    async def test_get_bot_status(self, async_client: AsyncClient, auth_headers):
-        """Test getting bot deployment status."""
+    async def test_status_of_a_bot_outside_the_workspace_is_not_found(self, async_client: AsyncClient, auth_headers):
+        """Getting the deployment status of a bot that does not belong to the caller's workspace."""
         headers, tenant_id, account = auth_headers
 
         fake_bot_id = str(uuid.uuid4())
@@ -174,13 +207,8 @@ class TestBotDeploymentStatusIntegration:
             headers=headers,
         )
 
-        # Accept 200 (success) or 500 (Redis not available)
-        assert response.status_code in [status.HTTP_200_OK, status.HTTP_500_INTERNAL_SERVER_ERROR]
-
-        if response.status_code == status.HTTP_200_OK:
-            data = response.json()
-            assert "bot_id" in data
-            assert "is_deployed" in data
+        # A bot that is not this workspace's is not found (its status is never shown to another tenant).
+        assert response.status_code == status.HTTP_404_NOT_FOUND
 
 
 class TestBotWorkersSlackActivationIntegration:
