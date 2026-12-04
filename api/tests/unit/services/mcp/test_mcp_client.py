@@ -99,6 +99,34 @@ class TestMCPClient:
 
         assert client._client.call_tool.call_count == 1
 
+    @pytest.mark.asyncio
+    async def test_a_tools_own_error_reaches_the_agent_with_its_message(self, mock_server, mock_fastmcp_client):
+        from fastmcp.exceptions import ToolError
+
+        client = MCPClient([mock_server], max_retries=2)
+        await client.connect()
+        client._client.call_tool.side_effect = ToolError("That email is already used by another account.")
+
+        with pytest.raises(MCPToolExecutionError) as caught:
+            await client.execute_tool("register", {})
+
+        assert str(caught.value) == "register returned an error: That email is already used by another account."
+        assert "completion may be unknown" not in str(caught.value)
+        assert client._client.call_tool.call_count == 1
+
+    @pytest.mark.asyncio
+    async def test_a_long_tool_error_is_cut_short(self, mock_server, mock_fastmcp_client):
+        from fastmcp.exceptions import ToolError
+
+        client = MCPClient([mock_server])
+        await client.connect()
+        client._client.call_tool.side_effect = ToolError("x" * 5000)
+
+        with pytest.raises(MCPToolExecutionError) as caught:
+            await client.execute_tool("tool1", {})
+
+        assert len(str(caught.value)) < 1100
+
 
 class TestMCPClientManager:
     @pytest.fixture

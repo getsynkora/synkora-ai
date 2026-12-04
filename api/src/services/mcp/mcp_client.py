@@ -17,6 +17,7 @@ from uuid import UUID
 import httpx
 from fastmcp import Client
 from fastmcp.client.transports import StreamableHttpTransport
+from fastmcp.exceptions import ToolError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -24,6 +25,9 @@ from src.models import AgentMCPServer, MCPServer
 from src.services.mcp.response_validator import validate_mcp_response
 
 logger = logging.getLogger(__name__)
+
+# How much of a tool's own error message is passed on to the agent.
+_TOOL_ERROR_MAX_CHARS = 1000
 
 
 def _describe_bearer_token(token: str) -> str:
@@ -388,6 +392,12 @@ class MCPClient:
             return validate_mcp_response(tool_name, result)
         except MCPToolExecutionError:
             raise
+        except ToolError as exc:
+            # The server answered and the tool itself refused (an error result, not a lost connection), so the
+            # outcome is known. Pass its message on: it says why, and the agent can tell the user or fix the call.
+            message = validate_mcp_response(tool_name, str(exc).strip()[:_TOOL_ERROR_MAX_CHARS])
+            logger.warning("MCP tool %s returned an error result (%d chars)", tool_name, len(message))
+            raise MCPToolExecutionError(f"{tool_name} returned an error: {message or 'no reason given'}") from exc
         except Exception as exc:
             logger.warning("MCP tool %s failed (%s)", tool_name, type(exc).__name__)
             raise MCPToolExecutionError(f"MCP tool {tool_name} failed; completion may be unknown") from exc
