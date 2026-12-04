@@ -9,13 +9,16 @@ SECURITY:
 - Checks 2FA requirement after social login
 """
 
+import base64
+import hashlib
 import json
 import logging
+import re
 import secrets
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, RedirectResponse
 from pydantic import BaseModel
 from sqlalchemy import select
@@ -25,11 +28,11 @@ from src.config import settings
 from src.utils.config_helper import get_app_base_url
 
 from ..core.database import get_async_db
-from ..middleware.auth_middleware import get_current_account
+from ..middleware.auth_middleware import get_current_account, require_unpinned_session
 from ..models.social_auth_provider import SocialAuthProvider as SocialAuthProviderModel
 from ..models.tenant import Account, Tenant, TenantAccountJoin, TenantType
 from ..services.agents.security import decrypt_value
-from ..services.auth_service import AuthService
+from ..services.auth_service import AuthService, select_login_tenant
 from ..services.oauth.apple_oauth import AppleOAuth
 from ..services.oauth.google_oauth import GoogleOAuth
 from ..services.oauth.microsoft_oauth import MicrosoftOAuth
@@ -106,14 +109,15 @@ async def _get_oauth_state(state: str) -> dict[str, Any] | None:
 EXCHANGE_CODE_TTL_SECONDS = 60
 
 
-async def _store_exchange_tokens(code: str, access_token: str, refresh_token: str) -> None:
-    """Store tokens in Redis under a one-time exchange code."""
+async def _store_exchange_tokens(
+    code: str, access_token: str, refresh_token: str, code_challenge: str | None = None
+) -> None:
+    """Store tokens in Redis under a one-time exchange code (with the PKCE challenge, if one was given)."""
     redis = _get_redis_client()
-    await redis.setex(
-        f"oauth_exchange:{code}",
-        EXCHANGE_CODE_TTL_SECONDS,
-        json.dumps({"access_token": access_token, "refresh_token": refresh_token}),
-    )
+    data = {"access_token": access_token, "refresh_token": refresh_token}
+    if code_challenge:
+        data["code_challenge"] = code_challenge
+    await redis.setex(f"oauth_exchange:{code}", EXCHANGE_CODE_TTL_SECONDS, json.dumps(data))
 
 
 async def _consume_exchange_tokens(code: str) -> dict[str, str] | None:
@@ -128,11 +132,122 @@ async def _consume_exchange_tokens(code: str) -> dict[str, str] | None:
         return None
 
 
+_MOBILE_CALLBACK_HOST = "auth-callback"
+
+# PKCE (RFC 7636) code_challenge / code_verifier: 43-128 unreserved characters
+_PKCE_VALUE_RE = re.compile(r"^[A-Za-z0-9\-._~]{43,128}$")
+
+# SECURITY (login CSRF): the OAuth `state` is bound to the browser that started the flow
+# through this HttpOnly cookie; the callback only accepts a state whose nonce it can present.
+_LOGIN_NONCE_COOKIE = "social_login_nonce"
+_LOGIN_NONCE_PATH = "/api/v1/auth"
+
+
+def _with_query(url: str, **params: str) -> str:
+    """Return ``url`` with ``params`` merged into its query string (existing parameters are kept)."""
+    parsed = urlparse(url)
+    query = [(k, v) for k, v in parse_qsl(parsed.query, keep_blank_values=True) if k not in params]
+    query.extend((k, str(v)) for k, v in params.items() if v is not None)
+    return urlunparse(parsed._replace(query=urlencode(query)))
+
+
+def _is_mobile_redirect(redirect_url: str) -> bool:
+    """True when the validated redirect targets the native app's custom URL scheme."""
+    mobile_scheme = (settings.mobile_oauth_redirect_scheme or "").lower()
+    return bool(mobile_scheme) and urlparse(redirect_url).scheme.lower() == mobile_scheme
+
+
+def _validated_code_challenge(code_challenge: str | None, method: str | None) -> str | None:
+    """Validate an optional PKCE challenge supplied at /login. Only S256 is accepted."""
+    if not code_challenge:
+        return None
+    if (method or "S256") != "S256":
+        raise HTTPException(status_code=400, detail="Only S256 code_challenge_method is supported")
+    if not _PKCE_VALUE_RE.match(code_challenge):
+        raise HTTPException(status_code=400, detail="Invalid code_challenge")
+    return code_challenge
+
+
+def _pkce_matches(code_verifier: str | None, code_challenge: str) -> bool:
+    if not code_verifier or not _PKCE_VALUE_RE.match(code_verifier):
+        return False
+    digest = hashlib.sha256(code_verifier.encode()).digest()
+    computed = base64.urlsafe_b64encode(digest).rstrip(b"=").decode()
+    return secrets.compare_digest(computed, code_challenge)
+
+
+async def _start_social_login(
+    provider: str, validated_redirect: str, code_challenge: str | None = None
+) -> tuple[str, str | None]:
+    """Store a new OAuth state. Returns (state, browser nonce) — no nonce for the mobile flow."""
+    state = secrets.token_urlsafe(32)
+    data: dict[str, Any] = {
+        "provider": provider,
+        "redirect_url": validated_redirect,
+        "flow_type": "social_login",
+    }
+    nonce = None
+    if not _is_mobile_redirect(validated_redirect):
+        # The native app opens the provider in a system browser whose cookies are not the
+        # app's, so only web flows are cookie-bound; the app flow is protected by PKCE.
+        nonce = secrets.token_urlsafe(32)
+        data["nonce_hash"] = hashlib.sha256(nonce.encode()).hexdigest()
+    if code_challenge:
+        data["code_challenge"] = code_challenge
+    # SECURITY: Store state in Redis (required, no fallback)
+    await _store_oauth_state(state, data)
+    return state, nonce
+
+
+def _authorization_redirect(auth_url: str, provider: str, nonce: str | None) -> RedirectResponse:
+    """Redirect to the provider, setting the browser-binding cookie for web flows."""
+    response = RedirectResponse(url=auth_url)
+    if nonce:
+        # Apple returns with a cross-site form POST, on which browsers only send SameSite=None cookies
+        cross_site_post = provider == "apple"
+        response.set_cookie(
+            key=f"{_LOGIN_NONCE_COOKIE}_{provider}",
+            value=nonce,
+            httponly=True,
+            secure=True if cross_site_post else COOKIE_SECURE,
+            samesite="none" if cross_site_post else "lax",
+            max_age=STATE_TTL_SECONDS,
+            path=_LOGIN_NONCE_PATH,
+            domain=COOKIE_DOMAIN,
+        )
+    return response
+
+
+def _browser_binding_error(request: Request, state_data: dict[str, Any], provider: str) -> RedirectResponse | None:
+    """Refuse a callback arriving in a browser that did not start this sign-in (login CSRF)."""
+    expected = state_data.get("nonce_hash")
+    if not expected:
+        return None  # mobile flow
+    nonce = request.cookies.get(f"{_LOGIN_NONCE_COOKIE}_{provider}") or ""
+    if nonce and secrets.compare_digest(hashlib.sha256(nonce.encode()).hexdigest(), expected):
+        return None
+    logger.warning("%s social login refused: OAuth state is not bound to this browser", provider)
+    return RedirectResponse(
+        url=_with_query(
+            state_data["redirect_url"],
+            login="error",
+            code="state_mismatch",
+            message="This sign-in was not started in this browser. Please try again.",
+        ),
+        status_code=302,
+    )
+
+
 def _validate_redirect_url(redirect_url: str, allowed_base_url: str) -> str:
     """
     Validate redirect URL to prevent open redirect attacks.
 
-    SECURITY: Only allows redirects to the same domain as the base URL.
+    SECURITY: Only these are allowed, everything else falls back to ``allowed_base_url``:
+    - a relative path starting with a single ``/`` (made absolute on the base origin),
+    - an absolute http(s) URL whose scheme and host exactly match the base URL,
+    - the native mobile app callback ``<mobile scheme>://auth-callback``.
+    Backslashes, control characters, ``//host`` and scheme-relative tricks
+    (``/\\evil.com``, ``http:evil.com``) are rejected.
 
     Args:
         redirect_url: The URL to validate
@@ -140,39 +255,130 @@ def _validate_redirect_url(redirect_url: str, allowed_base_url: str) -> str:
 
     Returns:
         The validated redirect URL or the default base URL
-
-    Raises:
-        None - returns safe default on validation failure
     """
     if not redirect_url:
         return allowed_base_url
 
     try:
-        parsed_redirect = urlparse(redirect_url)
+        if "\\" in redirect_url or any(ord(ch) < 0x21 or ord(ch) == 0x7F for ch in redirect_url):
+            raise ValueError("unsafe characters")
+
         parsed_base = urlparse(allowed_base_url)
+        base_scheme = parsed_base.scheme.lower()
+        base_netloc = parsed_base.netloc.lower()
+
+        # Relative path on our own origin — never "//host" (protocol-relative)
+        if redirect_url.startswith("/") and not redirect_url.startswith("//"):
+            return f"{base_scheme}://{parsed_base.netloc}{redirect_url}"
+
+        parsed = urlparse(redirect_url)
+        scheme = parsed.scheme.lower()
 
         # The native mobile app registers this custom URL scheme to receive the OAuth
-        # callback directly (no browser/cookie involved), so it can't be validated
-        # against allowed_base_url's host like a web redirect — allow it explicitly.
-        if parsed_redirect.scheme == settings.mobile_oauth_redirect_scheme:
+        # callback directly — allow only its exact callback target.
+        mobile_scheme = (settings.mobile_oauth_redirect_scheme or "").lower()
+        if (
+            mobile_scheme
+            and scheme == mobile_scheme
+            and parsed.netloc.lower() == _MOBILE_CALLBACK_HOST
+            and parsed.path in ("", "/")
+            and not (parsed.params or parsed.query or parsed.fragment)
+        ):
             return redirect_url
 
-        # SECURITY: Only allow redirects to same host
-        if parsed_redirect.netloc and parsed_redirect.netloc != parsed_base.netloc:
-            logger.warning(f"Open redirect attempt blocked: {redirect_url} -> {parsed_redirect.netloc}")
-            return allowed_base_url
+        if (
+            scheme in ("http", "https")
+            and scheme == base_scheme
+            and parsed.netloc.lower() == base_netloc
+            and parsed.username is None
+            and parsed.password is None
+        ):
+            return redirect_url
 
-        # SECURITY: Don't allow javascript: or data: URLs
-        if parsed_redirect.scheme and parsed_redirect.scheme.lower() in ["javascript", "data", "vbscript"]:
-            logger.warning(f"Dangerous redirect scheme blocked: {redirect_url}")
-            return allowed_base_url
-
-        # If it's a relative URL or same host, allow it
-        return redirect_url
+        logger.warning("Open redirect attempt blocked: %r", redirect_url[:200])
+        return allowed_base_url
 
     except Exception as e:
-        logger.warning(f"Failed to validate redirect URL {redirect_url}: {e}")
+        logger.warning("Rejected redirect URL %r: %s", redirect_url[:200], e)
         return allowed_base_url
+
+
+async def _complete_social_login(
+    db: AsyncSession,
+    request: Request,
+    account: Account,
+    tenant: Tenant | None,
+    state_data: dict[str, Any],
+    provider: str,
+) -> RedirectResponse:
+    """Apply login policies and 2FA, create the session and redirect back with a one-time exchange code."""
+    from src.utils.ip_utils import get_client_ip
+
+    redirect_url = state_data["redirect_url"]
+    client_ip = get_client_ip(
+        request.client.host if request.client else "",
+        request.headers.get("x-forwarded-for"),
+        request.headers.get("x-real-ip"),
+    )
+
+    # SECURITY: tenant policies (force_saml, mfa_required, IP allowlist) are evaluated per workspace.
+    # The session opens in the first workspace that accepts this sign-in; if the only obstacle is a
+    # missing 2FA setup, a session restricted to setting 2FA up is issued instead.
+    try:
+        tenant_id, mfa_setup_required = await select_login_tenant(
+            db, account, client_ip, preferred_tenant_id=tenant.id if tenant else None
+        )
+    except HTTPException as exc:
+        detail = exc.detail
+        code = detail.get("code", "policy_denied") if isinstance(detail, dict) else "policy_denied"
+        message = detail.get("message", "") if isinstance(detail, dict) else str(detail)
+        logger.warning("%s social login refused by tenant policy for account %s: %s", provider, account.id, code)
+        return RedirectResponse(
+            url=_with_query(redirect_url, login="error", code=code, message=message), status_code=302
+        )
+
+    # SECURITY: Check if 2FA is required for this account
+    if _check_2fa_required(account):
+        logger.info(f"2FA required for account {account.id} after {provider} social login")
+        # Generate a temporary token for 2FA verification
+        temp_token = await AuthService.generate_2fa_temp_token(account.id, via=f"social:{provider}")
+        return RedirectResponse(
+            url=_with_query(redirect_url, login="2fa_required", provider=provider, temp_token=temp_token),
+            status_code=302,
+        )
+
+    if tenant_id is None and not mfa_setup_required:
+        logger.error(f"No tenant membership found for account {account.id}")
+        raise HTTPException(status_code=500, detail="User account has no tenant association")
+
+    # SECURITY: Use SessionService to create a proper session with
+    # refresh-token family tracking (rotation, theft detection, max lifetime).
+    session_data = await SessionService.create_session(
+        db,
+        account,
+        tenant_id,
+        ip_address=client_ip,
+        user_agent=request.headers.get("user-agent", ""),
+        mfa_setup_required=mfa_setup_required,
+    )
+
+    # SECURITY: Use a one-time exchange code instead of tokens in URL params.
+    # The code is stored in Redis (60s TTL) and redeemed via /auth/token-exchange;
+    # when the flow was started with a PKCE challenge, redeeming needs the verifier.
+    exchange_code = secrets.token_urlsafe(32)
+    await _store_exchange_tokens(
+        exchange_code,
+        session_data["access_token"],
+        session_data["refresh_token"],
+        code_challenge=state_data.get("code_challenge"),
+    )
+
+    params = {"login": "success", "provider": provider, "exchange_code": exchange_code}
+    if mfa_setup_required:
+        params["mfa_setup_required"] = "1"
+    # SECURITY: never log the one-time exchange code
+    logger.info("%s social login: redirecting account %s to frontend", provider, account.id)
+    return RedirectResponse(url=_with_query(redirect_url, **params), status_code=302)
 
 
 def _check_2fa_required(account: Account) -> bool:
@@ -215,24 +421,27 @@ class UnlinkProviderRequest(BaseModel):
 # Token Exchange Endpoint
 
 
-@router.get("/token-exchange")
-async def token_exchange(code: str = Query(..., description="One-time exchange code from OAuth callback")):
-    """
-    Exchange a one-time OAuth code for access and refresh tokens.
+class TokenExchangeRequest(BaseModel):
+    code: str
+    code_verifier: str | None = None
 
-    SECURITY: Codes are single-use and expire in 60 seconds.
-    The refresh token is returned as an HttpOnly cookie (matching the regular login
-    endpoint) so JS cannot read or exfiltrate it.  The access token is returned in
-    the response body only.
-    """
+
+async def _exchange_code_for_tokens(code: str, code_verifier: str | None) -> JSONResponse:
     tokens = await _consume_exchange_tokens(code)
     if not tokens:
         raise HTTPException(status_code=400, detail="Invalid or expired exchange code")
+
+    # SECURITY (PKCE): a sign-in started with a code_challenge can only be redeemed by the
+    # client holding the verifier. The code is already consumed, so a wrong guess burns it.
+    code_challenge = tokens.get("code_challenge")
+    if code_challenge and not _pkce_matches(code_verifier, code_challenge):
+        raise HTTPException(status_code=400, detail="PKCE verification failed")
 
     # SECURITY: refresh_token is also returned in the body (not just the HttpOnly cookie)
     # so native mobile clients — which have no cookie jar wired up — can store it themselves,
     # matching how /console/api/auth/signin already behaves for mobile clients.
     response = JSONResponse(content={"access_token": tokens["access_token"], "refresh_token": tokens["refresh_token"]})
+    response.headers["Cache-Control"] = "no-store"
     response.set_cookie(
         key="refresh_token",
         value=tokens["refresh_token"],
@@ -244,6 +453,28 @@ async def token_exchange(code: str = Query(..., description="One-time exchange c
         domain=COOKIE_DOMAIN,
     )
     return response
+
+
+@router.get("/token-exchange")
+async def token_exchange(
+    code: str = Query(..., description="One-time exchange code from OAuth callback"),
+    code_verifier: str | None = Query(None, description="PKCE verifier, when /login was given a code_challenge"),
+):
+    """
+    Exchange a one-time OAuth code for access and refresh tokens.
+
+    SECURITY: Codes are single-use and expire in 60 seconds.
+    The refresh token is returned as an HttpOnly cookie (matching the regular login
+    endpoint) so JS cannot read or exfiltrate it.  The access token is returned in
+    the response body only. Prefer the POST form, which keeps the code out of URLs.
+    """
+    return await _exchange_code_for_tokens(code, code_verifier)
+
+
+@router.post("/token-exchange")
+async def token_exchange_post(data: TokenExchangeRequest = Body(...)):
+    """Same as GET /token-exchange, with the code (and PKCE ``code_verifier``) in the request body."""
+    return await _exchange_code_for_tokens(data.code, data.code_verifier)
 
 
 # Google OAuth Endpoints
@@ -317,6 +548,8 @@ async def _get_provider_config(db: AsyncSession, provider_name: str):
 @router.get("/google/login")
 async def google_login(
     redirect_url: str = Query(None, description="Frontend redirect URL after login"),
+    code_challenge: str | None = Query(None, description="Optional PKCE challenge (S256) for the mobile app"),
+    code_challenge_method: str | None = Query(None, description="Must be S256 when code_challenge is given"),
     db: AsyncSession = Depends(get_async_db),
 ):
     """
@@ -333,21 +566,14 @@ async def google_login(
             client_id=config["client_id"], client_secret=config["client_secret"], redirect_uri=config["redirect_uri"]
         )
 
-        # Generate state for CSRF protection
-        state = secrets.token_urlsafe(32)
         base_url = await get_app_base_url(db)
 
         # SECURITY: Validate redirect URL to prevent open redirect attacks
         validated_redirect = _validate_redirect_url(redirect_url, f"{base_url}/signin")
 
-        # SECURITY: Store state in Redis (required, no fallback)
-        await _store_oauth_state(
-            state,
-            {
-                "provider": "google",
-                "redirect_url": validated_redirect,
-                "flow_type": "social_login",
-            },
+        # SECURITY: Store state in Redis, bound to this browser (web) and to the PKCE challenge (if any)
+        state, nonce = await _start_social_login(
+            "google", validated_redirect, _validated_code_challenge(code_challenge, code_challenge_method)
         )
 
         # Get authorization URL
@@ -355,7 +581,7 @@ async def google_login(
 
         logger.info("Initiating Google social login")
 
-        return RedirectResponse(url=auth_url)
+        return _authorization_redirect(auth_url, "google", nonce)
 
     except HTTPException:
         raise
@@ -366,6 +592,7 @@ async def google_login(
 
 @router.get("/google/callback")
 async def google_callback(
+    request: Request,
     code: str = Query(..., description="Authorization code from Google"),
     state: str = Query(..., description="State parameter for CSRF protection"),
     db: AsyncSession = Depends(get_async_db),
@@ -376,6 +603,8 @@ async def google_callback(
     This endpoint receives the authorization code from Google,
     exchanges it for an access token, gets user info, and creates/links account.
     """
+    state_data = None
+    redirect_url = None
     try:
         # SECURITY: Verify state from Redis
         state_data = await _get_oauth_state(state)
@@ -383,6 +612,10 @@ async def google_callback(
             raise HTTPException(status_code=400, detail="Invalid or expired state parameter")
 
         redirect_url = state_data["redirect_url"]
+
+        binding_error = _browser_binding_error(request, state_data, "google")
+        if binding_error is not None:
+            return binding_error
 
         # Get provider configuration from database
         config = await _get_provider_config(db, "google")
@@ -426,67 +659,24 @@ async def google_callback(
         except ValueError as e:
             # SECURITY: Account exists but cannot be auto-linked (e.g., password-based account)
             logger.warning(f"OAuth linking rejected for {provider_email}: {e}")
-            from urllib.parse import quote
-
-            return RedirectResponse(url=f"{redirect_url}?login=account_exists&message={quote(str(e))}", status_code=302)
+            return RedirectResponse(
+                url=_with_query(redirect_url, login="account_exists", message=str(e)), status_code=302
+            )
 
         logger.info(f"Google social login successful for user {provider_email} (new_account={is_new})")
 
-        # SECURITY: Check if 2FA is required for this account
-        if _check_2fa_required(account):
-            logger.info(f"2FA required for account {account.id} after Google social login")
-            # Generate a temporary token for 2FA verification
-            temp_token = AuthService.generate_2fa_temp_token(account_id=account.id)
-            return RedirectResponse(
-                url=f"{redirect_url}?login=2fa_required&provider=google&temp_token={temp_token}", status_code=302
-            )
-
-        # Get user's tenant membership to get the role
-        stmt = (
-            select(TenantAccountJoin)
-            .where(TenantAccountJoin.account_id == account.id, TenantAccountJoin.tenant_id == tenant.id)
-            .limit(1)
-        )
-        result = await db.execute(stmt)
-        membership = result.scalar_one_or_none()
-
-        if not membership:
-            logger.error(f"No tenant membership found for account {account.id}")
-            raise HTTPException(status_code=500, detail="User account has no tenant association")
-
-        logger.info(f"Found tenant membership: tenant_id={membership.tenant_id}, role={membership.role}")
-
-        # SECURITY: Use SessionService to create a proper session with
-        # refresh-token family tracking (rotation, theft detection, max lifetime).
-        session_data = await SessionService.create_session(db, account, membership.tenant_id)
-        access_token = session_data["access_token"]
-        refresh_token = session_data["refresh_token"]
-
-        logger.info(
-            f"Generated tokens - access_token length: {len(access_token)}, refresh_token length: {len(refresh_token)}"
-        )
-
-        # SECURITY: Use a one-time exchange code instead of tokens in URL params.
-        # The code is stored in Redis (60s TTL) and redeemed via /auth/token-exchange.
-        exchange_code = secrets.token_urlsafe(32)
-        await _store_exchange_tokens(exchange_code, access_token, refresh_token)
-
-        final_redirect_url = f"{redirect_url}?login=success&provider=google&exchange_code={exchange_code}"
-        logger.info(f"Redirecting to: {final_redirect_url}")
-
-        return RedirectResponse(url=final_redirect_url, status_code=302)
+        return await _complete_social_login(db, request, account, tenant, state_data, "google")
 
     except HTTPException:
         raise
     except Exception as e:
         logger.error(f"Google OAuth callback error: {e}", exc_info=True)
         # Redirect to frontend with error - use state_data if available
-        # SECURITY: URL-encode error message to prevent XSS
-        from urllib.parse import quote
-
+        # SECURITY: the message is URL-encoded by _with_query
         error_redirect = state_data.get("redirect_url") if state_data else redirect_url
-        safe_message = quote("Sign-in failed. Please try again.", safe="")
-        return RedirectResponse(url=f"{error_redirect}?login=error&message={safe_message}")
+        return RedirectResponse(
+            url=_with_query(error_redirect, login="error", message="Sign-in failed. Please try again.")
+        )
 
 
 # Microsoft OAuth Endpoints
@@ -495,6 +685,8 @@ async def google_callback(
 @router.get("/microsoft/login")
 async def microsoft_login(
     redirect_url: str = Query(None, description="Frontend redirect URL after login"),
+    code_challenge: str | None = Query(None, description="Optional PKCE challenge (S256) for the mobile app"),
+    code_challenge_method: str | None = Query(None, description="Must be S256 when code_challenge is given"),
     db: AsyncSession = Depends(get_async_db),
 ):
     """
@@ -511,21 +703,14 @@ async def microsoft_login(
             client_id=config["client_id"], client_secret=config["client_secret"], redirect_uri=config["redirect_uri"]
         )
 
-        # Generate state for CSRF protection
-        state = secrets.token_urlsafe(32)
         base_url = await get_app_base_url(db)
 
         # SECURITY: Validate redirect URL to prevent open redirect attacks
         validated_redirect = _validate_redirect_url(redirect_url, f"{base_url}/signin")
 
-        # SECURITY: Store state in Redis (required, no fallback)
-        await _store_oauth_state(
-            state,
-            {
-                "provider": "microsoft",
-                "redirect_url": validated_redirect,
-                "flow_type": "social_login",
-            },
+        # SECURITY: Store state in Redis, bound to this browser (web) and to the PKCE challenge (if any)
+        state, nonce = await _start_social_login(
+            "microsoft", validated_redirect, _validated_code_challenge(code_challenge, code_challenge_method)
         )
 
         # Get authorization URL
@@ -533,7 +718,7 @@ async def microsoft_login(
 
         logger.info("Initiating Microsoft social login")
 
-        return RedirectResponse(url=auth_url)
+        return _authorization_redirect(auth_url, "microsoft", nonce)
 
     except HTTPException:
         raise
@@ -544,6 +729,7 @@ async def microsoft_login(
 
 @router.get("/microsoft/callback")
 async def microsoft_callback(
+    request: Request,
     code: str = Query(..., description="Authorization code from Microsoft"),
     state: str = Query(..., description="State parameter for CSRF protection"),
     db: AsyncSession = Depends(get_async_db),
@@ -562,6 +748,10 @@ async def microsoft_callback(
             raise HTTPException(status_code=400, detail="Invalid or expired state parameter")
 
         redirect_url = state_data["redirect_url"]
+
+        binding_error = _browser_binding_error(request, state_data, "microsoft")
+        if binding_error is not None:
+            return binding_error
 
         # Get provider configuration from database
         config = await _get_provider_config(db, "microsoft")
@@ -599,61 +789,35 @@ async def microsoft_callback(
                 provider_data={
                     "job_title": user_info.get("jobTitle"),
                     "office_location": user_info.get("officeLocation"),
-                    # Microsoft Graph API indicates email is verified by returning mail field
-                    "email_verified": True if user_info.get("mail") else False,
+                    # SECURITY: Graph `mail`/`userPrincipalName` are tenant-admin controlled and
+                    # not proven to belong to the user (multi-tenant /common endpoint), so the
+                    # address is treated as unverified: no auto-linking to an existing account
+                    # and no domain-based workspace auto-join. Returning users sign in via
+                    # their stored Microsoft object id (provider_user_id).
+                    "email_verified": False,
                 },
             )
         except ValueError as e:
             # SECURITY: Account exists but cannot be auto-linked (e.g., password-based account)
             logger.warning(f"OAuth linking rejected for {provider_email}: {e}")
-            from urllib.parse import quote
-
-            return RedirectResponse(url=f"{redirect_url}?login=account_exists&message={quote(str(e))}", status_code=302)
+            return RedirectResponse(
+                url=_with_query(redirect_url, login="account_exists", message=str(e)), status_code=302
+            )
 
         logger.info(f"Microsoft social login successful for user {provider_email} (new_account={is_new})")
 
-        # SECURITY: Check if 2FA is required for this account
-        if _check_2fa_required(account):
-            logger.info(f"2FA required for account {account.id} after Microsoft social login")
-            temp_token = AuthService.generate_2fa_temp_token(account_id=account.id)
-            return RedirectResponse(
-                url=f"{redirect_url}?login=2fa_required&provider=microsoft&temp_token={temp_token}", status_code=302
-            )
-
-        # Get user's tenant membership to get the role
-        stmt = (
-            select(TenantAccountJoin)
-            .where(TenantAccountJoin.account_id == account.id, TenantAccountJoin.tenant_id == tenant.id)
-            .limit(1)
-        )
-        result = await db.execute(stmt)
-        membership = result.scalar_one_or_none()
-
-        if not membership:
-            logger.error(f"No tenant membership found for account {account.id}")
-            raise HTTPException(status_code=500, detail="User account has no tenant association")
-
-        # SECURITY: Use SessionService to create a proper session with
-        # refresh-token family tracking (rotation, theft detection, max lifetime).
-        session_data = await SessionService.create_session(db, account, membership.tenant_id)
-
-        exchange_code = secrets.token_urlsafe(32)
-        await _store_exchange_tokens(exchange_code, session_data["access_token"], session_data["refresh_token"])
-
-        final_redirect_url = f"{redirect_url}?login=success&provider=microsoft&exchange_code={exchange_code}"
-        return RedirectResponse(url=final_redirect_url, status_code=302)
+        return await _complete_social_login(db, request, account, tenant, state_data, "microsoft")
 
     except HTTPException:
         raise
     except Exception as e:
         logger.error(f"Microsoft OAuth callback error: {e}", exc_info=True)
         # Redirect to frontend with error - use state_data if available
-        # SECURITY: URL-encode error message to prevent XSS
-        from urllib.parse import quote
-
+        # SECURITY: the message is URL-encoded by _with_query
         error_redirect = state_data.get("redirect_url") if state_data else redirect_url
-        safe_message = quote("Sign-in failed. Please try again.", safe="")
-        return RedirectResponse(url=f"{error_redirect}?login=error&message={safe_message}")
+        return RedirectResponse(
+            url=_with_query(error_redirect, login="error", message="Sign-in failed. Please try again.")
+        )
 
 
 # Apple OAuth Endpoints
@@ -662,6 +826,8 @@ async def microsoft_callback(
 @router.get("/apple/login")
 async def apple_login(
     redirect_url: str = Query(None, description="Frontend redirect URL after login"),
+    code_challenge: str | None = Query(None, description="Optional PKCE challenge (S256) for the mobile app"),
+    code_challenge_method: str | None = Query(None, description="Must be S256 when code_challenge is given"),
     db: AsyncSession = Depends(get_async_db),
 ):
     """
@@ -678,20 +844,13 @@ async def apple_login(
             client_id=config["client_id"], client_secret=config["client_secret"], redirect_uri=config["redirect_uri"]
         )
         base_url = await get_app_base_url(db)
-        # Generate state for CSRF protection
-        state = secrets.token_urlsafe(32)
 
         # SECURITY: Validate redirect URL to prevent open redirect attacks
         validated_redirect = _validate_redirect_url(redirect_url, f"{base_url}/signin")
 
-        # SECURITY: Store state in Redis (required, no fallback)
-        await _store_oauth_state(
-            state,
-            {
-                "provider": "apple",
-                "redirect_url": validated_redirect,
-                "flow_type": "social_login",
-            },
+        # SECURITY: Store state in Redis, bound to this browser (web) and to the PKCE challenge (if any)
+        state, nonce = await _start_social_login(
+            "apple", validated_redirect, _validated_code_challenge(code_challenge, code_challenge_method)
         )
 
         # Get authorization URL
@@ -699,7 +858,7 @@ async def apple_login(
 
         logger.info("Initiating Apple social login")
 
-        return RedirectResponse(url=auth_url)
+        return _authorization_redirect(auth_url, "apple", nonce)
 
     except HTTPException:
         raise
@@ -732,6 +891,10 @@ async def apple_callback(request: Request, db: AsyncSession = Depends(get_async_
             raise HTTPException(status_code=400, detail="Invalid or expired state parameter")
 
         redirect_url = state_data["redirect_url"]
+
+        binding_error = _browser_binding_error(request, state_data, "apple")
+        if binding_error is not None:
+            return binding_error
 
         # Get provider configuration from database
         config = await _get_provider_config(db, "apple")
@@ -775,54 +938,24 @@ async def apple_callback(request: Request, db: AsyncSession = Depends(get_async_
         except ValueError as e:
             # SECURITY: Account exists but cannot be auto-linked (e.g., password-based account)
             logger.warning(f"OAuth linking rejected for {provider_email}: {e}")
-            from urllib.parse import quote
-
-            return RedirectResponse(url=f"{redirect_url}?login=account_exists&message={quote(str(e))}", status_code=302)
+            return RedirectResponse(
+                url=_with_query(redirect_url, login="account_exists", message=str(e)), status_code=302
+            )
 
         logger.info(f"Apple social login successful for user {provider_email} (new_account={is_new})")
 
-        # SECURITY: Check if 2FA is required for this account
-        if _check_2fa_required(account):
-            logger.info(f"2FA required for account {account.id} after Apple social login")
-            temp_token = AuthService.generate_2fa_temp_token(account_id=account.id)
-            return RedirectResponse(
-                url=f"{redirect_url}?login=2fa_required&provider=apple&temp_token={temp_token}", status_code=302
-            )
-
-        # Get user's tenant membership to get the role
-        stmt = (
-            select(TenantAccountJoin)
-            .where(TenantAccountJoin.account_id == account.id, TenantAccountJoin.tenant_id == tenant.id)
-            .limit(1)
-        )
-        result = await db.execute(stmt)
-        membership = result.scalar_one_or_none()
-
-        if not membership:
-            logger.error(f"No tenant membership found for account {account.id}")
-            raise HTTPException(status_code=500, detail="User account has no tenant association")
-
-        # SECURITY: Use SessionService to create a proper session with
-        # refresh-token family tracking (rotation, theft detection, max lifetime).
-        session_data = await SessionService.create_session(db, account, membership.tenant_id)
-
-        exchange_code = secrets.token_urlsafe(32)
-        await _store_exchange_tokens(exchange_code, session_data["access_token"], session_data["refresh_token"])
-
-        final_redirect_url = f"{redirect_url}?login=success&provider=apple&exchange_code={exchange_code}"
-        return RedirectResponse(url=final_redirect_url, status_code=302)
+        return await _complete_social_login(db, request, account, tenant, state_data, "apple")
 
     except HTTPException:
         raise
     except Exception as e:
         logger.error(f"Apple OAuth callback error: {e}", exc_info=True)
         # Redirect to frontend with error - use state_data if available
-        # SECURITY: URL-encode error message to prevent XSS
-        from urllib.parse import quote
-
+        # SECURITY: the message is URL-encoded by _with_query
         error_redirect = state_data.get("redirect_url") if state_data else (redirect_url or "/signin")
-        safe_message = quote("Sign-in failed. Please try again.", safe="")
-        return RedirectResponse(url=f"{error_redirect}?login=error&message={safe_message}")
+        return RedirectResponse(
+            url=_with_query(error_redirect, login="error", message="Sign-in failed. Please try again.")
+        )
 
 
 # Account Management Endpoints
@@ -855,7 +988,7 @@ async def get_linked_providers(
         raise HTTPException(status_code=500, detail="Internal server error")
 
 
-@router.post("/link-provider")
+@router.post("/link-provider", dependencies=[Depends(require_unpinned_session)])
 async def link_provider(
     data: LinkProviderRequest,
     current_account: Account = Depends(get_current_account),
@@ -872,7 +1005,7 @@ async def link_provider(
     )
 
 
-@router.delete("/unlink-provider/{provider}")
+@router.delete("/unlink-provider/{provider}", dependencies=[Depends(require_unpinned_session)])
 async def unlink_provider(
     provider: str,
     current_account: Account = Depends(get_current_account),

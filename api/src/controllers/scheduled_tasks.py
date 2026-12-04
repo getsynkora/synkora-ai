@@ -13,7 +13,8 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.database import get_async_db
-from src.middleware.auth_middleware import get_current_account, get_current_tenant_id
+from src.middleware.auth_middleware import get_current_account, get_current_tenant_id, require_role
+from src.models import AccountRole
 from src.services.scheduler.scheduler_service import SchedulerService
 
 logger = logging.getLogger(__name__)
@@ -100,6 +101,7 @@ async def create_scheduled_task(
     db: AsyncSession = Depends(get_async_db),
     current_account=Depends(get_current_account),
     tenant_id: uuid.UUID = Depends(get_current_tenant_id),
+    _: None = Depends(require_role(AccountRole.ADMIN)),
 ):
     """Create a new scheduled task with interval-based scheduling"""
     try:
@@ -248,6 +250,7 @@ async def update_scheduled_task(
     db: AsyncSession = Depends(get_async_db),
     current_account=Depends(get_current_account),
     tenant_id: uuid.UUID = Depends(get_current_tenant_id),
+    _: None = Depends(require_role(AccountRole.ADMIN)),
 ):
     """Update a scheduled task"""
     try:
@@ -279,6 +282,7 @@ async def delete_scheduled_task(
     db: AsyncSession = Depends(get_async_db),
     current_account=Depends(get_current_account),
     tenant_id: uuid.UUID = Depends(get_current_tenant_id),
+    _: None = Depends(require_role(AccountRole.ADMIN)),
 ):
     """Delete a scheduled task"""
     try:
@@ -304,6 +308,7 @@ async def execute_scheduled_task(
     db: AsyncSession = Depends(get_async_db),
     current_account=Depends(get_current_account),
     tenant_id: uuid.UUID = Depends(get_current_tenant_id),
+    _: None = Depends(require_role(AccountRole.ADMIN)),
 ):
     """Execute a scheduled task immediately"""
     try:
@@ -334,6 +339,7 @@ async def toggle_scheduled_task(
     db: AsyncSession = Depends(get_async_db),
     current_account=Depends(get_current_account),
     tenant_id: uuid.UUID = Depends(get_current_tenant_id),
+    _: None = Depends(require_role(AccountRole.ADMIN)),
 ):
     """Toggle a scheduled task's active status"""
     try:

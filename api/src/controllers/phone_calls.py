@@ -26,10 +26,16 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.database import get_async_db
-from src.middleware.auth_middleware import get_current_tenant_id
+from src.middleware.auth_middleware import get_current_account, get_current_tenant_id, require_role
+from src.models import Account, AccountRole
 from src.models.agent import Agent
 from src.models.phone_call import PhoneCall
-from src.services.phone.phone_config_service import PhoneConfigService
+from src.services.auth_service import AuthService
+from src.services.phone.phone_config_service import (
+    PhoneConfigService,
+    PhoneNumberAgentNotFoundError,
+    PhoneNumberConflictError,
+)
 from src.services.voice.inbound import get_call_provider
 
 logger = logging.getLogger(__name__)
@@ -123,7 +129,12 @@ async def vapi_webhook(
     assistant_id = call_obj.get("assistantId")
     routed_agent = None
     if phone_number:
-        record = await provider._find_phone_number(phone_number, db)
+        # A number can be registered more than once (legacy duplicates): pick the row whose agent is configured
+        # with the call's assistant, so the right agent is not refused as an "assistant mismatch".
+        # (provider._find_phone_number is PhoneConfigService.find_active_phone_number(number, db, assistant_id).)
+        record = await provider._find_phone_number(
+            phone_number, db, assistant_id if isinstance(assistant_id, str) else None
+        )
         if not record:
             raise HTTPException(401, "Unknown webhook integration")
         routed_agent = await db.get(Agent, record.agent_id)
@@ -168,13 +179,18 @@ async def add_phone_number(
     tenant_id: UUID = Depends(get_current_tenant_id),
     db: AsyncSession = Depends(get_async_db),
 ):
-    pn = await PhoneConfigService.add_phone_number(
-        tenant_id=tenant_id,
-        agent_id=body.agent_id,
-        phone_number=body.phone_number,
-        provider=body.provider,
-        db=db,
-    )
+    try:
+        pn = await PhoneConfigService.add_phone_number(
+            tenant_id=tenant_id,
+            agent_id=body.agent_id,
+            phone_number=body.phone_number,
+            provider=body.provider,
+            db=db,
+        )
+    except PhoneNumberAgentNotFoundError:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Agent not found")
+    except PhoneNumberConflictError as e:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
     return pn.to_dict()
 
 
@@ -276,13 +292,20 @@ async def check_credentials(
 async def get_agent_phone_config(
     slug: str,
     tenant_id: UUID = Depends(get_current_tenant_id),
+    current_account: Account = Depends(get_current_account),
     db: AsyncSession = Depends(get_async_db),
 ):
     result = await db.execute(select(Agent).where(Agent.slug == slug, Agent.tenant_id == tenant_id))
     agent = result.scalar_one_or_none()
     if not agent:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Agent not found")
-    return agent.phone_config or {}
+    config = dict(agent.phone_config or {})
+    # The webhook secret authenticates Vapi callbacks; only tenant admins may read it.
+    if config.get("webhook_secret") and not await AuthService.check_permission(
+        db, current_account.id, tenant_id, AccountRole.ADMIN
+    ):
+        config["webhook_secret"] = "********"
+    return config
 
 
 @agent_router.put("/{slug}/phone-config")
@@ -291,6 +314,7 @@ async def save_agent_phone_config(
     body: PhoneConfigBody,
     tenant_id: UUID = Depends(get_current_tenant_id),
     db: AsyncSession = Depends(get_async_db),
+    _: None = Depends(require_role(AccountRole.ADMIN)),
 ):
     result = await db.execute(select(Agent).where(Agent.slug == slug, Agent.tenant_id == tenant_id))
     agent = result.scalar_one_or_none()

@@ -23,8 +23,6 @@ import { subscribeToAgent } from '@/lib/api/subscriptions'
 import type { AgentLLMConfig } from '@/types/agent-llm-config'
 import DashboardPageShell, { DashboardPagePanel } from '@/components/dashboard/DashboardPageShell'
 
-const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5001'
-
 interface PublicAgent {
   id: string
   agent_name: string
@@ -39,7 +37,6 @@ interface PublicAgent {
   model_name: string
   created_at: string
   user_rating?: 'like' | 'dislike' | null
-  system_prompt?: string
   tools?: any[]
   provider?: string
   allow_subscriptions?: boolean
@@ -131,7 +128,7 @@ export default function AgentDetailPage() {
   const [agent, setAgent] = useState<PublicAgent | null>(null)
   const [defaultLLMConfig, setDefaultLLMConfig] = useState<AgentLLMConfig | null>(null)
   const [loading, setLoading] = useState(true)
-  const [userId, setUserId] = useState<string | null>(null)
+  const [isSignedIn, setIsSignedIn] = useState(false)
   const [showSubscribeForm, setShowSubscribeForm] = useState(false)
   const [subscribeEmail, setSubscribeEmail] = useState('')
   const [subscribeStatus, setSubscribeStatus] = useState<'idle' | 'loading' | 'success' | 'already_subscribed'>('idle')
@@ -140,28 +137,26 @@ export default function AgentDetailPage() {
     const fetchUser = async () => {
       try {
         const user = await apiClient.getCurrentUser()
-        setUserId(user.id)
+        setIsSignedIn(Boolean(user?.id))
       } catch (error) {
         console.error('Failed to fetch user:', error)
-        setUserId(`session_${Date.now()}`)
+        setIsSignedIn(false)
       }
     }
     fetchUser()
   }, [])
 
   useEffect(() => {
-    if (agentId && userId) {
+    if (agentId) {
       fetchAgentDetails()
     }
-  }, [agentId, userId])
+  }, [agentId])
 
   const fetchAgentDetails = async () => {
-    if (!userId) return
-
     setLoading(true)
     try {
-      const response = await fetch(`${API_URL}/api/v1/agents/public/${agentId}?user_id=${encodeURIComponent(userId)}`)
-      const data = await response.json()
+      // Authenticated request: the API resolves the caller's own rating from the signed-in account.
+      const data = await apiClient.request('GET', `/api/v1/agents/public/${agentId}`)
       if (data.success) {
         setAgent(data.data)
 
@@ -186,16 +181,11 @@ export default function AgentDetailPage() {
   }
 
   const handleRating = async (rating: 'like' | 'dislike') => {
-    if (!agent || !userId) return
+    if (!agent || !isSignedIn) return
 
     try {
-      const response = await fetch(`${API_URL}/api/v1/agents/public/${agent.id}/rate`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ user_id: userId, rating }),
-      })
-
-      const data = await response.json()
+      // The rating is recorded for the signed-in account; no user id is sent.
+      const data = await apiClient.request('POST', `/api/v1/agents/public/${agent.id}/rate`, { rating })
       if (data.success) {
         toast.success(`Agent ${rating}d!`)
         fetchAgentDetails()
@@ -411,34 +401,36 @@ export default function AgentDetailPage() {
               </div>
             </DashboardPagePanel>
 
-            <DashboardPagePanel className="p-5">
-              <h2 className="text-base font-semibold text-ink">Rate This Agent</h2>
-              <p className="mt-1 text-xs text-ink-mute">Share quick feedback with one tap.</p>
-              <div className="mt-4 grid grid-cols-2 gap-3">
-                <button
-                  onClick={() => handleRating('like')}
-                  className={`inline-flex items-center justify-center gap-2 rounded-[1rem] px-4 py-3 text-sm font-semibold transition-colors ${
-                    agent.user_rating === 'like'
-                      ? 'border border-leaf-wash bg-leaf-wash text-forest'
-                      : 'border border-line bg-white/85 text-ink-soft hover:bg-leaf-wash hover:text-forest'
-                  }`}
-                >
-                  <ThumbsUp className="h-4 w-4" />
-                  Like
-                </button>
-                <button
-                  onClick={() => handleRating('dislike')}
-                  className={`inline-flex items-center justify-center gap-2 rounded-[1rem] px-4 py-3 text-sm font-semibold transition-colors ${
-                    agent.user_rating === 'dislike'
-                      ? 'border border-blush-wash bg-cream text-wine'
-                      : 'border border-line bg-white/85 text-ink-soft hover:bg-cream hover:text-wine'
-                  }`}
-                >
-                  <ThumbsDown className="h-4 w-4" />
-                  Dislike
-                </button>
-              </div>
-            </DashboardPagePanel>
+            {isSignedIn && (
+              <DashboardPagePanel className="p-5">
+                <h2 className="text-base font-semibold text-ink">Rate This Agent</h2>
+                <p className="mt-1 text-xs text-ink-mute">Share quick feedback with one tap.</p>
+                <div className="mt-4 grid grid-cols-2 gap-3">
+                  <button
+                    onClick={() => handleRating('like')}
+                    className={`inline-flex items-center justify-center gap-2 rounded-[1rem] px-4 py-3 text-sm font-semibold transition-colors ${
+                      agent.user_rating === 'like'
+                        ? 'border border-leaf-wash bg-leaf-wash text-forest'
+                        : 'border border-line bg-white/85 text-ink-soft hover:bg-leaf-wash hover:text-forest'
+                    }`}
+                  >
+                    <ThumbsUp className="h-4 w-4" />
+                    Like
+                  </button>
+                  <button
+                    onClick={() => handleRating('dislike')}
+                    className={`inline-flex items-center justify-center gap-2 rounded-[1rem] px-4 py-3 text-sm font-semibold transition-colors ${
+                      agent.user_rating === 'dislike'
+                        ? 'border border-blush-wash bg-cream text-wine'
+                        : 'border border-line bg-white/85 text-ink-soft hover:bg-cream hover:text-wine'
+                    }`}
+                  >
+                    <ThumbsDown className="h-4 w-4" />
+                    Dislike
+                  </button>
+                </div>
+              </DashboardPagePanel>
+            )}
 
             <DashboardPagePanel className="p-5">
               <h2 className="text-base font-semibold text-ink">Statistics</h2>

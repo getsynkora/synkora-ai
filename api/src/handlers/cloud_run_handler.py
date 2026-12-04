@@ -29,13 +29,21 @@ logging.basicConfig(level=logging.INFO)
 def _process_task(task_id: str, task_type: str, timestamp: str, signature: str) -> tuple[int, str]:
     """Execute the task and return (status_code, body)."""
     secret = os.environ.get("CLOUD_RUN_INVOCATION_SECRET")
-    if secret:
-        from src.services.agents.execution_backends.cloud_run_backend import CloudRunBackend
+    # Fail closed: without a secret anyone who can reach the service could run arbitrary tasks
+    if not secret:
+        logger.error("CLOUD_RUN_INVOCATION_SECRET is not set; refusing to execute task")
+        return 503, "Invocation secret not configured"
+    from src.services.agents.execution_backends.cloud_run_backend import CloudRunBackend
 
-        if not signature:
-            return 403, "Missing invocation signature"
-        if not CloudRunBackend.verify_signature(task_id, timestamp, signature, secret):
-            return 403, "Invalid invocation signature"
+    if not signature:
+        return 403, "Missing invocation signature"
+    if not CloudRunBackend.verify_signature(task_id, timestamp, signature, secret):
+        return 403, "Invalid invocation signature"
+    from src.services.agents.execution_backends.base import invocation_timestamp_is_fresh
+
+    if not invocation_timestamp_is_fresh(timestamp):
+        logger.error(f"Stale or invalid invocation timestamp for task {task_id}")
+        return 403, "Invocation expired"
 
     logger.info(f"Cloud Run executing task {task_id} (type={task_type})")
 

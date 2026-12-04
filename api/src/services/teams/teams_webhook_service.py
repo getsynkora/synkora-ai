@@ -1,11 +1,16 @@
 """Microsoft Teams Bot Framework webhook service."""
 
+import asyncio
 import json
 import logging
+import time
 from datetime import UTC, datetime
+from urllib.parse import urlparse
 from uuid import UUID
 
 import httpx
+import jwt
+from jwt import PyJWKClient
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -17,12 +22,146 @@ from ...services.agents.security import decrypt_value
 
 logger = logging.getLogger(__name__)
 
+# Bot Framework channel -> bot authentication
+# https://learn.microsoft.com/azure/bot-service/rest-api/bot-framework-rest-connector-authentication
+BOT_FRAMEWORK_OPENID_CONFIG_URL = "https://login.botframework.com/v1/.well-known/openidconfiguration"
+BOT_FRAMEWORK_ISSUER = "https://api.botframework.com"
+BOT_FRAMEWORK_CLOCK_SKEW_SECONDS = 300
+_OPENID_CONFIG_TTL_SECONDS = 24 * 3600
+# A token naming a signing key we do not have makes the JWKS client fetch the key set again. Anyone can send
+# such a token, so at most one refetch is made per this many seconds.
+_JWKS_REFETCH_MIN_INTERVAL_SECONDS = 300
+
+# Hosts we are willing to send a bot access token to (the host itself or a subdomain of it).
+# Teams' own endpoint is smba.trafficmanager.net: any Azure customer can register <name>.trafficmanager.net,
+# so the bare trafficmanager.net suffix must never be allowed.
+ALLOWED_SERVICE_URL_HOST_SUFFIXES = (
+    "botframework.com",
+    "smba.trafficmanager.net",
+    "botframework.us",
+    "botframework.azure.us",
+    "teams.microsoft.com",
+)
+
+_jwks_client: PyJWKClient | None = None
+_jwks_client_loaded_at: float = 0.0
+_jwks_lock = asyncio.Lock()
+
+
+class TeamsAuthError(Exception):
+    """Raised when an inbound Bot Framework request fails authentication."""
+
+
+def _host_matches(host: str, suffixes: tuple[str, ...]) -> bool:
+    host = host.lower().rstrip(".")
+    return any(host == s or host.endswith("." + s) for s in suffixes)
+
+
+def is_allowed_service_url(service_url: str | None) -> bool:
+    """Only send bot tokens to genuine Bot Framework / Teams service URLs."""
+    if not service_url or not isinstance(service_url, str):
+        return False
+    try:
+        parsed = urlparse(service_url)
+    except ValueError:
+        return False
+    if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
+        return False
+    return _host_matches(parsed.hostname, ALLOWED_SERVICE_URL_HOST_SUFFIXES)
+
+
+async def _get_jwks_client() -> PyJWKClient:
+    """Return a cached PyJWKClient for the Bot Framework signing keys."""
+    global _jwks_client, _jwks_client_loaded_at
+    async with _jwks_lock:
+        if _jwks_client is None or time.monotonic() - _jwks_client_loaded_at > _OPENID_CONFIG_TTL_SECONDS:
+            async with httpx.AsyncClient() as client:
+                resp = await client.get(BOT_FRAMEWORK_OPENID_CONFIG_URL, timeout=10.0)
+                resp.raise_for_status()
+                jwks_uri = resp.json().get("jwks_uri")
+            parsed = urlparse(jwks_uri or "")
+            if (
+                parsed.scheme != "https"
+                or not parsed.hostname
+                or not _host_matches(parsed.hostname, ("botframework.com",))
+            ):
+                raise TeamsAuthError("Unexpected Bot Framework jwks_uri")
+            _jwks_client = PyJWKClient(
+                jwks_uri,
+                cache_keys=True,
+                lifespan=_OPENID_CONFIG_TTL_SECONDS,
+                cooldown_duration=_JWKS_REFETCH_MIN_INTERVAL_SECONDS,
+            )
+            _jwks_client_loaded_at = time.monotonic()
+        return _jwks_client
+
+
+async def verify_bot_framework_token(auth_header: str | None, app_id: str, service_url: str | None) -> dict:
+    """
+    Validate the Authorization header of an inbound Bot Framework request.
+
+    Checks RS256 signature against the Bot Framework OpenID keys, issuer, audience (the bot's
+    Microsoft App ID), exp/nbf (with clock-skew leeway) and that the activity's serviceUrl matches
+    the token's ``serviceurl`` claim. Raises TeamsAuthError on any failure.
+    """
+    if not auth_header or not auth_header.lower().startswith("bearer "):
+        raise TeamsAuthError("Missing bearer token")
+    token = auth_header[7:].strip()
+    if not token or not app_id:
+        raise TeamsAuthError("Missing token or app id")
+
+    try:
+        jwks_client = await _get_jwks_client()
+        loop = asyncio.get_running_loop()
+        signing_key = await loop.run_in_executor(None, jwks_client.get_signing_key_from_jwt, token)
+        claims = jwt.decode(
+            token,
+            signing_key.key,
+            algorithms=["RS256"],
+            audience=app_id,
+            issuer=BOT_FRAMEWORK_ISSUER,
+            leeway=BOT_FRAMEWORK_CLOCK_SKEW_SECONDS,
+            options={"require": ["exp", "iss", "aud"]},
+        )
+    except TeamsAuthError:
+        raise
+    except Exception as e:
+        raise TeamsAuthError(f"Invalid Bot Framework token: {type(e).__name__}") from e
+
+    # When the token names a serviceurl it must match the activity's serviceUrl: that stops a token issued for one
+    # channel endpoint being replayed with another. Tokens without the claim are accepted (the audience check and
+    # the serviceUrl host allowlist still apply) so existing bots keep working; they are logged for review.
+    token_service_url = claims.get("serviceurl") or claims.get("serviceUrl")
+    if not token_service_url or not isinstance(token_service_url, str):
+        logger.warning("Bot Framework token for app %s has no serviceurl claim", app_id)
+        return claims
+    if token_service_url.rstrip("/") != (service_url or "").rstrip("/"):
+        raise TeamsAuthError("serviceUrl does not match token")
+    return claims
+
 
 class TeamsWebhookService:
     """Service for handling Microsoft Teams webhooks and sending messages."""
 
     def __init__(self, db_session: AsyncSession):
         self.db_session = db_session
+
+    async def authenticate_activity(self, bot_id: UUID, auth_header: str | None, activity: dict) -> bool:
+        """
+        Verify that an inbound activity was sent by the Bot Framework for this bot.
+
+        Returns True if the request is authentic (or the bot does not exist / is inactive, in which
+        case handle_activity is a no-op), False if it must be rejected.
+        """
+        bot = await self.db_session.get(TeamsBot, bot_id)
+        if not bot or not bot.is_active or getattr(bot, "deleted_at", None) is not None:
+            return True  # nothing will be processed
+        try:
+            await verify_bot_framework_token(auth_header, bot.app_id, activity.get("serviceUrl"))
+        except TeamsAuthError as e:
+            logger.warning("Rejected Teams webhook for bot %s: %s", bot_id, e)
+            return False
+        return True
 
     async def handle_activity(self, bot_id: UUID, activity: dict):
         """
@@ -34,7 +173,7 @@ class TeamsWebhookService:
         """
         try:
             bot = await self.db_session.get(TeamsBot, bot_id)
-            if not bot or not bot.is_active:
+            if not bot or not bot.is_active or getattr(bot, "deleted_at", None) is not None:
                 logger.warning(f"Teams bot {bot_id} not found or inactive")
                 return
 
@@ -73,9 +212,18 @@ class TeamsWebhookService:
                     from ...models.message import Message as _FbMessage
                     from ...services.eval.feedback_service import record_feedback
 
+                    # Scope to this bot's conversation with this user only
+                    _fb_conv_id = (activity.get("conversation") or {}).get("id")
+                    _fb_user_id = (activity.get("from") or {}).get("id")
                     _msg_result = await self.db_session.execute(
                         _fb_select(_FbMessage)
-                        .filter(_FbMessage.role == "assistant")
+                        .join(TeamsConversation, TeamsConversation.conversation_id == _FbMessage.conversation_id)
+                        .filter(
+                            _FbMessage.role == "assistant",
+                            TeamsConversation.teams_bot_id == bot.id,
+                            TeamsConversation.teams_conversation_id == _fb_conv_id,
+                            TeamsConversation.teams_user_id == _fb_user_id,
+                        )
                         .order_by(_FbMessage.created_at.desc())
                         .limit(1)
                     )
@@ -301,6 +449,10 @@ class TeamsWebhookService:
             text: Message text
             reply_to_id: Activity ID to reply to (optional)
         """
+        if not is_allowed_service_url(service_url):
+            logger.warning("Refusing to send Teams message to non-Bot-Framework serviceUrl for bot %s", bot.id)
+            raise ValueError("Untrusted Teams serviceUrl")
+        service_url = service_url.rstrip("/")
         try:
             access_token = await self._get_bot_token(bot)
 
@@ -331,6 +483,10 @@ class TeamsWebhookService:
             service_url: Teams service URL
             conversation_id: Teams conversation ID
         """
+        if not is_allowed_service_url(service_url):
+            logger.warning("Refusing to send Teams typing to non-Bot-Framework serviceUrl for bot %s", bot.id)
+            return
+        service_url = service_url.rstrip("/")
         try:
             access_token = await self._get_bot_token(bot)
 

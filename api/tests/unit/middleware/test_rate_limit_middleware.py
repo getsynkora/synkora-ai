@@ -67,9 +67,9 @@ class TestKeyExtraction:
         request.state = MagicMock(spec=[])
         request.client = None
 
-        key = middleware._default_key_func(request)
-
-        assert key.startswith("apikey:")
+        # An unvalidated credential only keys the additional bucket; the primary key is always the client IP
+        assert middleware._credential_key(request).startswith("apikey:")
+        assert middleware._default_key_func(request) == "ip:unknown"
 
     def test_bearer_token_extraction(self, middleware):
         """Test key extraction from Bearer token."""
@@ -78,9 +78,9 @@ class TestKeyExtraction:
         request.state = MagicMock(spec=[])
         request.client = None
 
-        key = middleware._default_key_func(request)
-
-        assert key.startswith("apikey:")
+        # An unvalidated credential only keys the additional bucket; the primary key is always the client IP
+        assert middleware._credential_key(request).startswith("apikey:")
+        assert middleware._default_key_func(request) == "ip:unknown"
 
     def test_user_id_extraction(self, middleware):
         """Test key extraction from user_id in state."""
@@ -89,9 +89,8 @@ class TestKeyExtraction:
         request.state.user_id = "user-123"
         request.client = None
 
-        key = middleware._default_key_func(request)
-
-        assert key == "user:user-123"
+        assert middleware._credential_key(request) == "user:user-123"
+        assert middleware._default_key_func(request) == "ip:unknown"
 
     def test_tenant_id_extraction(self, middleware):
         """Test key extraction from tenant_id in state."""

@@ -8,6 +8,7 @@ from typing import Any
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.models.data_source import DataSource
+from src.services.data_sources.config_secrets import config_secret
 
 from .base_connector import BaseConnector
 
@@ -63,8 +64,9 @@ class DatabricksConnector(BaseConnector):
             db: Database session
         """
         super().__init__(data_source, db)
+        self.config = data_source.config or {}
         self.host = self.config.get("host")
-        self.token = self.config.get("token")
+        self.token = config_secret(self.config, "token")
         self.http_path = self.config.get("http_path")
         self.catalog = self.config.get("catalog", "main")
         self.schema = self.config.get("schema", "default")

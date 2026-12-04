@@ -7,6 +7,7 @@ Supports multiple vector DB providers with configurable pool sizes.
 Uses the shared CircuitBreaker from circuit_breaker.py for fault tolerance.
 """
 
+import hashlib
 import logging
 import threading
 import time
@@ -126,11 +127,11 @@ class VectorDBConnectionPool:
 
     def _get_config_key(self, provider_type: VectorDBProviderEnum, config: dict[str, Any]) -> str:
         """Generate a unique key for a provider configuration."""
-        # Create a hashable key from provider type and config
+        # Secrets are keyed by digest so tenants with different credentials never share a client,
+        # without keeping the raw secret in the key.
         config_items = sorted(
-            (k, str(v))
+            (k, hashlib.sha256(str(v).encode()).hexdigest() if k in ("password", "api_key", "token") else str(v))
             for k, v in config.items()
-            if k not in ("password", "api_key", "token")  # Exclude secrets from key
         )
         return f"{provider_type.value}:{hash(tuple(config_items))}"
 

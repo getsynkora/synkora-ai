@@ -19,7 +19,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.database import get_async_db
-from src.middleware.auth_middleware import get_current_account, get_current_tenant_id
+from src.middleware.auth_middleware import get_current_account, get_current_tenant_id, require_unpinned_session
 from src.models.erasure_request import ErasureRequest
 from src.models.tenant import Account, AccountRole
 
@@ -47,6 +47,8 @@ router = APIRouter()
 @router.post(
     "/export-data",
     status_code=status.HTTP_202_ACCEPTED,
+    # SECURITY: account-wide actions are not available to a workspace-IdP (SSO-pinned) session
+    dependencies=[Depends(require_unpinned_session)],
     summary="Request a full personal data export (GDPR Article 15 / DSAR)",
 )
 async def request_data_export(
@@ -107,6 +109,8 @@ class ErasureRequestResponse(BaseModel):
 @router.post(
     "/erase-data",
     status_code=status.HTTP_202_ACCEPTED,
+    # SECURITY: account-wide actions are not available to a workspace-IdP (SSO-pinned) session
+    dependencies=[Depends(require_unpinned_session)],
     summary="Request erasure of own account data (GDPR Article 17)",
 )
 async def request_erasure(

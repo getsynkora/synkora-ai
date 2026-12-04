@@ -71,6 +71,66 @@ def signature_valid(app_secret: str, raw_body: bytes, header: str | None) -> boo
     return hmac.compare_digest(expected, header[len("sha256=") :])
 
 
+def platform_app_secret() -> str | None:
+    """Platform-wide Meta App Secret (WHATSAPP_APP_SECRET, else META_APP_SECRET), if configured."""
+    try:
+        from ...config.settings import settings
+
+        return settings.whatsapp_app_secret or settings.meta_app_secret or None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def resolve_app_secret(bot: WhatsAppBot) -> str | None:
+    """The secret that signs this bot's webhooks: the bot's own app secret, else the platform one."""
+    if getattr(bot, "app_secret", None):
+        return decrypt_value(bot.app_secret)  # a saved secret that can't be decrypted must fail closed (raises)
+    return platform_app_secret()
+
+
+# Webhook calls per bot per minute accepted without a verified signature. Meta sends one call per message or
+# status update, so this is far above a real bot's traffic and only stops a flood of forged calls.
+UNSIGNED_WEBHOOKS_PER_MINUTE = 300
+
+
+async def unsigned_webhook_allowed(bot_id) -> bool:
+    """Per-bot rate limit for webhook calls that carry no signature we can check."""
+    redis = _redis()
+    if redis is None:
+        return True  # same as the bot's other Redis extras: it still answers without Redis
+    try:
+        key = f"whatsapp:unsigned_rate:{bot_id}"
+        count = await redis.incr(key)
+        if count == 1:
+            await redis.expire(key, 60)
+        return int(count) <= UNSIGNED_WEBHOOKS_PER_MINUTE
+    except Exception as e:  # noqa: BLE001
+        logger.debug("WhatsApp unsigned rate limit unavailable: %s", e)
+        return True
+
+
+_unsigned_warned: set[str] = set()
+
+
+def warn_unsigned_once(bot_id) -> None:
+    """Log (once per bot per process) that a bot's webhooks are not signature-checked."""
+    key = str(bot_id)
+    if key not in _unsigned_warned:
+        _unsigned_warned.add(key)
+        logger.warning(
+            "WhatsApp bot %s has no app secret of its own and its webhook calls are not signed with the platform "
+            "one (WHATSAPP_APP_SECRET), so they are not signature-checked; HITL approvals over WhatsApp are "
+            "disabled for it. Save the bot's Meta app secret to turn the check on",
+            key,
+        )
+
+
+UNVERIFIED_APPROVAL_TEXT = (
+    "For security, approvals can't be given over this WhatsApp number yet. Please approve or reject the request "
+    "in the dashboard."
+)
+
+
 class _SenderLock:
     """Answer one sender's messages one at a time. Without Redis, or if the wait runs out, carry on unlocked."""
 
@@ -102,6 +162,8 @@ class WhatsAppWebhookService:
 
     def __init__(self, db_session: AsyncSession):
         self.db_session = db_session
+        # Whether the webhook call being handled carried a valid X-Hub-Signature-256.
+        self.signature_verified = False
 
     async def verify_webhook(self, mode: str, token: str, challenge: str, bot_id: UUID) -> str | None:
         """
@@ -135,17 +197,19 @@ class WhatsAppWebhookService:
             logger.error(f"Error verifying WhatsApp webhook: {str(e)}")
             return None
 
-    async def handle_webhook(self, bot_id: UUID, payload: dict):
+    async def handle_webhook(self, bot_id: UUID, payload: dict, signature_verified: bool = False):
         """
         Handle incoming WhatsApp webhook: every message in every entry and change.
 
         Args:
             bot_id: WhatsApp bot ID
             payload: Webhook payload from WhatsApp
+            signature_verified: Whether the call's X-Hub-Signature-256 was checked and valid
         """
+        self.signature_verified = signature_verified
         try:
             bot = await self.db_session.get(WhatsAppBot, bot_id)
-            if not bot or not bot.is_active:
+            if not bot or not bot.is_active or getattr(bot, "deleted_at", None) is not None:
                 logger.warning(f"WhatsApp bot {bot_id} not found or inactive")
                 return
 
@@ -161,6 +225,8 @@ class WhatsAppWebhookService:
 
     async def _first_delivery(self, redis, bot: WhatsAppBot, message_id: str | None) -> bool:
         """False when this message was already handled (Meta delivers again when it does not hear back in time)."""
+        if not message_id and not self.signature_verified:
+            return False  # an unsigned call must name its message, so that it can be deduplicated
         if not message_id or redis is None:
             return True
         try:
@@ -288,6 +354,10 @@ class WhatsAppWebhookService:
 
             _hitl_key = f"hitl:whatsapp:{bot.id}:{from_number}"
             _approval_id_str = await redis.get(_hitl_key)
+            if _approval_id_str and not self.signature_verified:
+                # An unsigned webhook can claim to come from any number: never accept approvals from it.
+                await self._send_message(bot, from_number, UNVERIFIED_APPROVAL_TEXT)
+                return
             if _approval_id_str:
                 import uuid as _uuid_mod
 
@@ -326,7 +396,9 @@ class WhatsAppWebhookService:
             return
 
         # Who the sender is, from the number Meta reported — never from what they typed.
-        identity = await resolve_sender(bot, from_number, self.db_session, redis)
+        identity = await resolve_sender(
+            bot, from_number, self.db_session, redis, signature_verified=self.signature_verified
+        )
         await self._link_conversation(conversation, identity)
 
         agent_response = await self._agent_reply(

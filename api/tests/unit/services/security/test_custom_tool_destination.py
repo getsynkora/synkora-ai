@@ -1,12 +1,16 @@
 """Capture real executor requests without contacting external services."""
 
-from unittest.mock import MagicMock
+import asyncio
+import socket
+from unittest.mock import AsyncMock, MagicMock
 
 import httpx
 import pytest
 
 from src.services.agents.security import encrypt_value
 from src.services.custom_tools import OpenAPIParser, ToolExecutor
+from src.services.mcp.http_transport import MCPHTTPTransport
+from src.services.security import public_http
 
 
 def executor(path="/{record_id}"):
@@ -53,17 +57,23 @@ async def test_path_values_remain_data_on_configured_host(monkeypatch, value):
         captured.append(request)
         return httpx.Response(200, json={"ok": True})
 
-    original = httpx.AsyncClient
     monkeypatch.setattr("src.services.custom_tools.tool_executor.validate_url", lambda *args, **kwargs: (True, None))
+    # The configured host resolves to a public address; the pinned transport connects to that IP.
     monkeypatch.setattr(
-        "src.services.custom_tools.tool_executor.httpx.AsyncClient",
-        lambda **kwargs: original(**kwargs, transport=httpx.MockTransport(capture)),
+        asyncio.get_running_loop(),
+        "getaddrinfo",
+        AsyncMock(return_value=[(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443))]),
+    )
+    monkeypatch.setattr(
+        public_http, "MCPHTTPTransport", lambda url: MCPHTTPTransport(url, transport=httpx.MockTransport(capture))
     )
     result = await executor().execute("read", {"record_id": value})
     assert result["success"]
     assert len(captured) == 1
     request = captured[0]
-    assert request.url.host == "business.example.invalid"
+    # DNS-pinned: the connection goes to the checked IP while Host stays the configured origin.
+    assert request.url.host == "93.184.216.34"
+    assert request.headers["Host"] == "business.example.invalid"
     assert request.url.query == b"" and request.url.fragment == ""
     assert request.headers["Authorization"] == "Bearer synthetic-secret"
     from urllib.parse import quote
@@ -87,7 +97,7 @@ async def test_origin_change_rejected_before_decryption_or_http(monkeypatch, pat
     headers = MagicMock(side_effect=AssertionError("Credentials must not be loaded"))
     client = MagicMock(side_effect=AssertionError("HTTP must not start"))
     monkeypatch.setattr(tool, "_build_headers", headers)
-    monkeypatch.setattr("src.services.custom_tools.tool_executor.httpx.AsyncClient", client)
+    monkeypatch.setattr("src.services.custom_tools.tool_executor.pinned_client", client)
     result = await tool.execute("read", {"record_id": "123"})
     assert result["success"] is False
     headers.assert_not_called()

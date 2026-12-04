@@ -13,8 +13,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.database import get_async_db
-from src.middleware.auth_middleware import require_role
-from src.models import AccountRole
+from src.middleware.auth_middleware import require_platform_admin
 from src.models.oauth_app import OAuthApp
 from src.services.agents.security import encrypt_value
 
@@ -79,7 +78,7 @@ async def _get_platform_app(app_id: int, db: AsyncSession) -> OAuthApp:
 @router.get("")
 async def list_platform_apps(
     db: AsyncSession = Depends(get_async_db),
-    _: None = Depends(require_role(AccountRole.ADMIN)),
+    _: None = Depends(require_platform_admin),
 ):
     """List all platform OAuth apps. client_secret is never returned."""
     try:
@@ -97,7 +96,7 @@ async def list_platform_apps(
 async def create_platform_app(
     data: PlatformOAuthAppCreate,
     db: AsyncSession = Depends(get_async_db),
-    _: None = Depends(require_role(AccountRole.ADMIN)),
+    _: None = Depends(require_platform_admin),
 ):
     """Create a new platform OAuth app."""
     try:
@@ -133,7 +132,7 @@ async def update_platform_app(
     app_id: int,
     data: PlatformOAuthAppUpdate,
     db: AsyncSession = Depends(get_async_db),
-    _: None = Depends(require_role(AccountRole.ADMIN)),
+    _: None = Depends(require_platform_admin),
 ):
     """Update a platform OAuth app. Omit client_secret to keep the existing value.
 
@@ -208,7 +207,7 @@ async def update_platform_app(
 async def delete_platform_app(
     app_id: int,
     db: AsyncSession = Depends(get_async_db),
-    _: None = Depends(require_role(AccountRole.ADMIN)),
+    _: None = Depends(require_platform_admin),
 ):
     """Delete a platform OAuth app."""
     try:
@@ -228,7 +227,7 @@ async def delete_platform_app(
 async def toggle_platform_app(
     app_id: int,
     db: AsyncSession = Depends(get_async_db),
-    _: None = Depends(require_role(AccountRole.ADMIN)),
+    _: None = Depends(require_platform_admin),
 ):
     """Enable or disable a platform OAuth app."""
     try:

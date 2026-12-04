@@ -80,7 +80,9 @@ async def _authorize_conversation_access(
     Authorization rules:
     1. User owns the conversation (account_id matches)
     2. OR the conversation belongs to an agent in the user's tenant
-    3. OR the agent is public (is_public=True)
+
+    SECURITY: a public agent does NOT open other people's conversations — anyone
+    outside the agent's tenant must own the conversation.
 
     Args:
         conversation_id: The conversation UUID
@@ -111,20 +113,14 @@ async def _authorize_conversation_access(
             if conversation.account_id == user_id:
                 return True
 
-            # Rule 2 & 3: Check agent tenant or public status
+            # Rule 2: the conversation's agent belongs to the user's tenant
             if conversation.agent_id:
                 stmt = select(Agent).filter(Agent.id == conversation.agent_id)
                 result = await db.execute(stmt)
                 agent = result.scalar_one_or_none()
 
-                if agent:
-                    # User belongs to agent's tenant
-                    if agent.tenant_id == tenant_id:
-                        return True
-
-                    # Agent is public
-                    if agent.is_public:
-                        return True
+                if agent and agent.tenant_id == tenant_id:
+                    return True
 
             logger.debug(f"User {user_id} not authorized for conversation {conversation_id}")
             return False

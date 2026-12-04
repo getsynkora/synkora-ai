@@ -14,6 +14,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.controllers.agents.models import AgentResponse
 from src.core.database import get_async_db
+from src.middleware.auth_middleware import get_current_account, get_optional_account
+from src.models import Account
 from src.models.agent import Agent
 from src.models.agent_pricing import AgentPricing
 from src.models.agent_public_profile import AgentPublicProfile
@@ -182,14 +184,18 @@ async def list_public_agents(
 
 
 @agents_public_router.get("/public/{agent_id}", response_model=AgentResponse)
-async def get_public_agent_details(agent_id: str, user_id: str | None = None, db: AsyncSession = Depends(get_async_db)):
+async def get_public_agent_details(
+    agent_id: str,
+    db: AsyncSession = Depends(get_async_db),
+    current_account: Account | None = Depends(get_optional_account),
+):
     """
     Get detailed information about a public agent.
 
     Args:
         agent_id: UUID of the agent
-        user_id: Optional user ID to check if user has rated
         db: Database session
+        current_account: Signed-in caller, whose own rating is included
 
     Returns:
         Agent details with tools, capabilities, and user rating
@@ -223,9 +229,11 @@ async def get_public_agent_details(agent_id: str, user_id: str | None = None, db
 
         # Get user's rating if user_id provided
         user_rating = None
-        if user_id:
+        if current_account:
             result = await db.execute(
-                select(AgentRating).filter(AgentRating.agent_id == agent_uuid, AgentRating.user_id == user_id)
+                select(AgentRating).filter(
+                    AgentRating.agent_id == agent_uuid, AgentRating.user_id == str(current_account.id)
+                )
             )
             rating = result.scalar_one_or_none()
             if rating:
@@ -243,7 +251,6 @@ async def get_public_agent_details(agent_id: str, user_id: str | None = None, db
                 "agent_name": agent.agent_name,
                 "description": agent.description,
                 "avatar": get_avatar_url(agent.avatar),
-                "system_prompt": agent.system_prompt,
                 "category": agent.category,
                 "tags": agent.tags or [],
                 "likes_count": agent.likes_count,
@@ -269,11 +276,16 @@ class RateAgentRequest(BaseModel):
     """Request model for rating an agent."""
 
     rating: str = Field(..., description="Rating: 'like' or 'dislike'")
-    user_id: str = Field(..., description="User identifier (email, session ID, or UUID)")
+    user_id: str | None = Field(None, description="Ignored: the rating is recorded for the signed-in account")
 
 
 @agents_public_router.post("/public/{agent_id}/rate", response_model=AgentResponse)
-async def rate_agent(agent_id: str, request: RateAgentRequest, db: AsyncSession = Depends(get_async_db)):
+async def rate_agent(
+    agent_id: str,
+    request: RateAgentRequest,
+    db: AsyncSession = Depends(get_async_db),
+    current_account: Account = Depends(get_current_account),
+):
     """
     Rate a public agent (like or dislike).
 
@@ -307,9 +319,12 @@ async def rate_agent(agent_id: str, request: RateAgentRequest, db: AsyncSession 
                 status_code=status.HTTP_404_NOT_FOUND, detail=f"Public agent with ID '{agent_id}' not found"
             )
 
+        # Ratings belong to the signed-in account, never to an identifier taken from the body
+        user_id = str(current_account.id)
+
         # Check if user has already rated
         result = await db.execute(
-            select(AgentRating).filter(AgentRating.agent_id == agent_uuid, AgentRating.user_id == request.user_id)
+            select(AgentRating).filter(AgentRating.agent_id == agent_uuid, AgentRating.user_id == user_id)
         )
         existing_rating = result.scalar_one_or_none()
 
@@ -335,7 +350,7 @@ async def rate_agent(agent_id: str, request: RateAgentRequest, db: AsyncSession 
             message = "Rating updated successfully"
         else:
             # Create new rating
-            new_rating = AgentRating(agent_id=agent_uuid, user_id=request.user_id, rating=request.rating)
+            new_rating = AgentRating(agent_id=agent_uuid, user_id=user_id, rating=request.rating)
             db.add(new_rating)
 
             # Increment rating count
@@ -369,7 +384,11 @@ async def rate_agent(agent_id: str, request: RateAgentRequest, db: AsyncSession 
 
 
 @agents_public_router.delete("/public/{agent_id}/rate", response_model=AgentResponse)
-async def remove_agent_rating(agent_id: str, user_id: str, db: AsyncSession = Depends(get_async_db)):
+async def remove_agent_rating(
+    agent_id: str,
+    db: AsyncSession = Depends(get_async_db),
+    current_account: Account = Depends(get_current_account),
+):
     """
     Remove a user's rating from an agent.
 
@@ -399,9 +418,11 @@ async def remove_agent_rating(agent_id: str, user_id: str, db: AsyncSession = De
                 status_code=status.HTTP_404_NOT_FOUND, detail=f"Public agent with ID '{agent_id}' not found"
             )
 
-        # Find and delete rating
+        # Find and delete the signed-in account's rating
         result = await db.execute(
-            select(AgentRating).filter(AgentRating.agent_id == agent_uuid, AgentRating.user_id == user_id)
+            select(AgentRating).filter(
+                AgentRating.agent_id == agent_uuid, AgentRating.user_id == str(current_account.id)
+            )
         )
         rating = result.scalar_one_or_none()
 

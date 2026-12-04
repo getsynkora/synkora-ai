@@ -18,6 +18,7 @@ custom CSS and HTML dynamically based on user's description.
 import html
 import logging
 import os
+import re
 import uuid
 from datetime import datetime
 from typing import Any
@@ -26,9 +27,18 @@ import httpx
 
 from src.services.oauth.http_client import get_httpx_client
 
-from .git_helpers import async_makedirs, async_path_exists, async_run_git_command, async_write_file
+from .git_helpers import (
+    async_makedirs,
+    async_path_exists,
+    async_run_git_command,
+    async_validate_remote_url,
+    async_write_file,
+    git_ref_error,
+)
 
 logger = logging.getLogger(__name__)
+
+_GITHUB_NAME_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,99})$")
 
 
 def _get_workspace_path(config: dict[str, Any] | None) -> str | None:
@@ -200,7 +210,7 @@ async def internal_create_github_repo(
     """
     Create a new GitHub repository using the GitHub API.
 
-    Requires GitHub token in config or environment variable GITHUB_TOKEN.
+    Requires the tenant's GitHub token in config.
 
     Args:
         repo_name: Name for the new repository (will be part of URL)
@@ -216,13 +226,11 @@ async def internal_create_github_repo(
         github_token = None
         if config:
             github_token = config.get("github_token")
-        if not github_token:
-            github_token = os.environ.get("GITHUB_TOKEN")
-
+        # Tenant's own GitHub connection only — never the platform's GITHUB_TOKEN.
         if not github_token:
             return {
                 "success": False,
-                "error": "GitHub token not provided. Please connect your GitHub account or set GITHUB_TOKEN.",
+                "error": "GitHub token not provided. Please connect your GitHub account.",
             }
 
         # Create repository via GitHub API
@@ -299,6 +307,16 @@ async def internal_deploy_to_github(
         if not await async_path_exists(site_path, config):
             return {"success": False, "error": f"Site path not found: {site_path}"}
 
+        # repo_url and branch are model-supplied and end up on a git command line.
+        ref_error = git_ref_error(branch)
+        if ref_error:
+            return {"success": False, "error": ref_error}
+        if not isinstance(repo_url, str) or not repo_url:
+            return {"success": False, "error": "Invalid repository URL"}
+        url_error = await async_validate_remote_url(repo_url)
+        if url_error:
+            return {"success": False, "error": url_error}
+
         # Git commands to execute
         commands = [
             ["git", "init"],
@@ -367,11 +385,11 @@ async def internal_enable_github_pages(
         github_token = None
         if config:
             github_token = config.get("github_token")
-        if not github_token:
-            github_token = os.environ.get("GITHUB_TOKEN")
-
+        # Tenant's own GitHub connection only — never the platform's GITHUB_TOKEN.
         if not github_token:
             return {"success": False, "error": "GitHub token required. Please connect your GitHub account."}
+        if not _GITHUB_NAME_RE.match(str(owner)) or not _GITHUB_NAME_RE.match(str(repo_name)):
+            return {"success": False, "error": "Invalid GitHub owner or repository name"}
 
         # Enable GitHub Pages via API
         client = await get_httpx_client()

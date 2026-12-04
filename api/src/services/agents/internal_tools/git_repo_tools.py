@@ -20,7 +20,10 @@ from .git_helpers import (
     async_path_exists,
     async_rmtree,
     async_run_git_command,
+    async_validate_remote_url,
     async_validate_repo_path,
+    git_ref_error,
+    git_remote_error,
 )
 
 logger = logging.getLogger(__name__)
@@ -80,6 +83,15 @@ async def internal_git_clone_repo(
                 "error": "No workspace path configured. Clone requires a valid workspace.",
                 "repo_path": None,
             }
+
+        if url_error := await async_validate_remote_url(repo_url):
+            return {"success": False, "error": url_error, "repo_path": None}
+        if branch and (ref_error := git_ref_error(branch)):
+            return {"success": False, "error": ref_error, "repo_path": None}
+        try:
+            depth = max(0, int(depth))
+        except (TypeError, ValueError):
+            return {"success": False, "error": "Invalid depth: must be an integer", "repo_path": None}
 
         # Parse owner/repo from the URL up front so the correct GitHub App
         # installation (when the app is installed on multiple orgs) can be
@@ -143,7 +155,7 @@ async def internal_git_clone_repo(
             clone_cmd.extend(["--depth", str(depth)])
         if branch:
             clone_cmd.extend(["--branch", branch])
-        clone_cmd.extend([repo_url, repo_dir])
+        clone_cmd.extend(["--", repo_url, repo_dir])
 
         logger.info(f"Cloning '{repo_url}' into {repo_dir} (depth={depth or 'full'}, branch={branch or 'default'})")
 
@@ -211,10 +223,15 @@ async def internal_git_add_remote(
         if not is_valid:
             return {"success": False, "error": error}
 
+        if name_error := git_remote_error(remote_name):
+            return {"success": False, "error": name_error}
+        if url_error := await async_validate_remote_url(remote_url):
+            return {"success": False, "error": url_error}
+
         if not await async_path_exists(repo_path, config):
             return {"success": False, "error": f"Repository path does not exist: {repo_path}"}
 
-        check_result = await async_run_git_command(["git", "remote", "get-url", remote_name], repo_path, config)
+        check_result = await async_run_git_command(["git", "remote", "get-url", "--", remote_name], repo_path, config)
 
         if check_result["success"]:
             existing_url = check_result["output"]
@@ -227,7 +244,7 @@ async def internal_git_add_remote(
 
             logger.info(f"Updating remote '{remote_name}' URL")
             update_result = await async_run_git_command(
-                ["git", "remote", "set-url", remote_name, remote_url], repo_path, config
+                ["git", "remote", "set-url", "--", remote_name, remote_url], repo_path, config
             )
             if not update_result["success"]:
                 return {"success": False, "error": f"Failed to update remote URL: {update_result['error']}"}
@@ -235,7 +252,9 @@ async def internal_git_add_remote(
             return {"success": True, "message": f"Updated remote '{remote_name}' URL to {remote_url}", "updated": True}
 
         logger.info(f"Adding remote '{remote_name}' with URL: {remote_url}")
-        add_result = await async_run_git_command(["git", "remote", "add", remote_name, remote_url], repo_path, config)
+        add_result = await async_run_git_command(
+            ["git", "remote", "add", "--", remote_name, remote_url], repo_path, config
+        )
         if not add_result["success"]:
             return {"success": False, "error": f"Failed to add remote: {add_result['error']}"}
 
@@ -263,9 +282,6 @@ async def internal_git_cleanup_repo(repo_path: str, config: dict[str, Any] | Non
         Dictionary with success status and message.
     """
     try:
-        if not await async_path_exists(repo_path, config):
-            return {"success": True, "message": "Repository path does not exist (already cleaned up)"}
-
         workspace_path = _get_workspace_path(config)
         if not workspace_path:
             runtime_context = config.get("_runtime_context") if config else None
@@ -283,6 +299,11 @@ async def internal_git_cleanup_repo(repo_path: str, config: dict[str, Any] | Non
         is_valid, error = await async_validate_repo_path(repo_path, workspace_path, config)
         if not is_valid:
             return {"success": False, "error": f"Can only cleanup directories within workspace. {error}"}
+        if os.path.normpath(repo_path) == os.path.normpath(workspace_path or ""):
+            return {"success": False, "error": "Refusing to remove the workspace root"}
+
+        if not await async_path_exists(repo_path, config):
+            return {"success": True, "message": "Repository path does not exist (already cleaned up)"}
 
         logger.info(f"Cleaning up repository at {repo_path}")
         await async_rmtree(repo_path, config)

@@ -12,6 +12,10 @@ SAMPLE_SECTIONS = [
 ]
 
 
+_TENANT = "11111111-1111-1111-1111-111111111111"
+_CONFIG = {"_runtime_context": {"tenant_id": _TENANT}}
+
+
 @pytest.fixture
 def mock_s3():
     with patch("src.services.agents.internal_tools.dashboard_tools.get_s3_storage") as mock_get:
@@ -36,7 +40,7 @@ class TestInternalGenerateDashboard:
             title="Sales Report",
             sections=SAMPLE_SECTIONS,
             data=SAMPLE_DATA,
-            config={"tenant_id": "t1"},
+            config=_CONFIG,
         )
         assert result["success"] is True
         assert result["url"] == "https://example.com/presigned?sig=abc"
@@ -51,9 +55,7 @@ class TestInternalGenerateDashboard:
             internal_generate_dashboard,
         )
 
-        await internal_generate_dashboard(
-            title="Sales", sections=SAMPLE_SECTIONS, data=SAMPLE_DATA, config={"tenant_id": "t1"}
-        )
+        await internal_generate_dashboard(title="Sales", sections=SAMPLE_SECTIONS, data=SAMPLE_DATA, config=_CONFIG)
         call_kwargs = mock_s3.generate_presigned_url.call_args
         assert call_kwargs.kwargs.get("expiration") == 604800
 
@@ -69,7 +71,7 @@ class TestInternalGenerateDashboard:
             sections=SAMPLE_SECTIONS,
             data=SAMPLE_DATA,
             visibility="public",
-            config={"tenant_id": "t1"},
+            config=_CONFIG,
         )
         assert result["success"] is True
         assert "public.minio.example.com" in result["url"]
@@ -84,11 +86,9 @@ class TestInternalGenerateDashboard:
             internal_generate_dashboard,
         )
 
-        await internal_generate_dashboard(
-            title="T", sections=SAMPLE_SECTIONS, data=SAMPLE_DATA, config={"tenant_id": "my-tenant"}
-        )
+        await internal_generate_dashboard(title="T", sections=SAMPLE_SECTIONS, data=SAMPLE_DATA, config=_CONFIG)
         key = mock_s3.upload_file.call_args.kwargs["key"]
-        assert "dashboards/my-tenant/" in key
+        assert f"dashboards/{_TENANT}/" in key
         assert key.endswith(".html")
 
     @pytest.mark.asyncio
@@ -97,9 +97,7 @@ class TestInternalGenerateDashboard:
             internal_generate_dashboard,
         )
 
-        await internal_generate_dashboard(
-            title="T", sections=SAMPLE_SECTIONS, data=SAMPLE_DATA, config={"tenant_id": "t1"}
-        )
+        await internal_generate_dashboard(title="T", sections=SAMPLE_SECTIONS, data=SAMPLE_DATA, config=_CONFIG)
         ct = mock_s3.upload_file.call_args.kwargs["content_type"]
         assert ct == "text/html"
 
@@ -151,7 +149,7 @@ class TestInternalGenerateDashboard:
         )
 
         result = await internal_generate_dashboard(
-            title="Sales", sections=SAMPLE_SECTIONS, data=SAMPLE_DATA, config={"tenant_id": "t1"}
+            title="Sales", sections=SAMPLE_SECTIONS, data=SAMPLE_DATA, config=_CONFIG
         )
         assert result["success"] is False
         assert "Upload failed" in result["error"]
@@ -164,7 +162,7 @@ class TestInternalGenerateDashboard:
 
         sections_with_unknown = SAMPLE_SECTIONS + [{"type": "unknown_section"}]
         result = await internal_generate_dashboard(
-            title="W", sections=sections_with_unknown, data=SAMPLE_DATA, config={"tenant_id": "t1"}
+            title="W", sections=sections_with_unknown, data=SAMPLE_DATA, config=_CONFIG
         )
         assert result["success"] is True
         assert "warnings" in result

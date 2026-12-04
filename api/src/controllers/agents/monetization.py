@@ -9,7 +9,7 @@ import logging
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from pydantic import BaseModel, EmailStr
+from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -17,7 +17,11 @@ from src.config.redis import get_redis_async
 from src.core.database import get_async_db
 from src.middleware.auth_middleware import get_current_account, get_current_tenant_id
 from src.models.agent import Agent
-from src.services.billing.agent_user_subscription_service import AgentUserSubscriptionService
+from src.services.billing.agent_user_subscription_service import (
+    AgentUserSubscriptionService,
+    PricingNotFoundError,
+    resolve_checkout_urls,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -40,8 +44,9 @@ class GuestCheckoutRequest(BaseModel):
     pricing_id: UUID
     tier: str
     guest_email: EmailStr
-    success_url: str
-    cancel_url: str
+    # Only used when on the app's own URL or the agent's verified custom domain; otherwise the default is used.
+    success_url: str | None = Field(None, max_length=2048)
+    cancel_url: str | None = Field(None, max_length=2048)
 
 
 # ---------------------------------------------------------------------------
@@ -62,6 +67,9 @@ async def subscribe_with_credits(
     agent = agent_result.scalar_one_or_none()
     if agent is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Agent not found")
+    if agent.tenant_id == tenant_id:
+        # Self-purchase would spend plan credits to book creator revenue for the same workspace.
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="You already have access to your own agent")
 
     try:
         sub = await AgentUserSubscriptionService.subscribe_account_user(
@@ -72,6 +80,8 @@ async def subscribe_with_credits(
             db=db,
             discount_code=body.discount_code,
         )
+    except PricingNotFoundError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
@@ -104,15 +114,18 @@ async def create_guest_checkout(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Agent not found")
 
     try:
+        success_url, cancel_url = await resolve_checkout_urls(agent.id, body.success_url, body.cancel_url, db)
         checkout_url = await AgentUserSubscriptionService.create_stripe_checkout_session(
             agent_id=agent.id,
             pricing_id=body.pricing_id,
             tier=body.tier,
             guest_email=body.guest_email,
-            success_url=body.success_url,
-            cancel_url=body.cancel_url,
+            success_url=success_url,
+            cancel_url=cancel_url,
             db=db,
         )
+    except PricingNotFoundError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
     except Exception as e:

@@ -3,6 +3,7 @@
 import asyncio
 import hmac
 import logging
+import secrets
 from datetime import UTC, datetime
 from uuid import UUID
 
@@ -13,9 +14,17 @@ from telegram import Bot, Update
 from ...models.conversation import Conversation, ConversationStatus
 from ...models.message import Message, MessageRole
 from ...models.telegram_bot import TelegramBot, TelegramConversation
-from ...services.agents.security import decrypt_value
+from ...services.agents.security import decrypt_value, encrypt_value
 
 logger = logging.getLogger(__name__)
+
+_unsigned_warned: set[str] = set()
+
+
+def generate_webhook_secret() -> str:
+    """A random secret_token for setWebhook (Telegram allows 1-256 chars of A-Z, a-z, 0-9, _ and -)."""
+    return secrets.token_urlsafe(32)
+
 
 # Module-level singleton — reused across webhook requests so the in-process agent registry stays warm.
 _telegram_webhook_chat_service = None
@@ -69,10 +78,13 @@ class TelegramWebhookService:
             # Store the webhook URL
             telegram_bot.webhook_url = webhook_url
 
-            # Decrypt webhook secret if set
+            # Decrypt webhook secret if set; bots without one get a fresh server-generated secret
             webhook_secret = None
             if telegram_bot.webhook_secret:
                 webhook_secret = decrypt_value(telegram_bot.webhook_secret)
+            new_secret = None
+            if not webhook_secret:
+                new_secret = webhook_secret = generate_webhook_secret()
 
             # Set webhook with Telegram
             await bot.set_webhook(
@@ -80,6 +92,9 @@ class TelegramWebhookService:
                 secret_token=webhook_secret,
                 allowed_updates=["message", "edited_message", "callback_query"],
             )
+            # Only store the new secret once Telegram has accepted it, so updates keep verifying either way.
+            if new_secret:
+                telegram_bot.webhook_secret = encrypt_value(new_secret)
 
             # Update bot status
             telegram_bot.connection_status = "connected"
@@ -137,7 +152,16 @@ class TelegramWebhookService:
             bool: True if verification passed
         """
         if not telegram_bot.webhook_secret:
-            # No secret configured, accept all requests
+            # Legacy bot registered without a secret: keep accepting so it doesn't break, but warn.
+            # setup_webhook() generates and registers a secret the next time the bot is (re)activated.
+            key = str(telegram_bot.id)
+            if key not in _unsigned_warned:
+                _unsigned_warned.add(key)
+                logger.warning(
+                    "Telegram bot %s has no webhook secret, so its webhook calls are not authenticated; "
+                    "re-activate the bot to register one",
+                    key,
+                )
             return True
 
         if not secret_token:

@@ -11,7 +11,8 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.database import get_async_db
-from src.middleware.auth_middleware import get_current_tenant_id
+from src.middleware.auth_middleware import get_current_tenant_id, require_role
+from src.models import AccountRole
 from src.models.agent import Agent
 from src.schemas.agent_domain import (
     AgentDomainCreate,
@@ -57,6 +58,7 @@ async def create_agent_domain(
     domain_data: AgentDomainCreate,
     tenant_id: uuid.UUID = Depends(get_current_tenant_id),
     db: AsyncSession = Depends(get_async_db),
+    _: None = Depends(require_role(AccountRole.ADMIN)),
 ):
     """Create a new domain for an agent."""
     agent = await _get_agent_by_name(db, agent_slug, tenant_id)
@@ -101,6 +103,7 @@ async def update_agent_domain(
     domain_data: AgentDomainUpdate,
     tenant_id: uuid.UUID = Depends(get_current_tenant_id),
     db: AsyncSession = Depends(get_async_db),
+    _: None = Depends(require_role(AccountRole.ADMIN)),
 ):
     """Update a domain."""
     agent = await _get_agent_by_name(db, agent_slug, tenant_id)
@@ -132,6 +135,7 @@ async def delete_agent_domain(
     domain_id: uuid.UUID,
     tenant_id: uuid.UUID = Depends(get_current_tenant_id),
     db: AsyncSession = Depends(get_async_db),
+    _: None = Depends(require_role(AccountRole.ADMIN)),
 ):
     """Delete a domain."""
     agent = await _get_agent_by_name(db, agent_slug, tenant_id)
@@ -181,6 +185,7 @@ async def verify_domain_dns(
     domain_id: uuid.UUID,
     tenant_id: uuid.UUID = Depends(get_current_tenant_id),
     db: AsyncSession = Depends(get_async_db),
+    _: None = Depends(require_role(AccountRole.ADMIN)),
 ):
     """Verify DNS configuration for a custom domain."""
     agent = await _get_agent_by_name(db, agent_slug, tenant_id)

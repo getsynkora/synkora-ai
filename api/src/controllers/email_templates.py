@@ -26,7 +26,8 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.database import get_async_db
-from src.middleware.auth_middleware import get_current_tenant_id
+from src.middleware.auth_middleware import get_current_tenant_id, require_role
+from src.models import AccountRole
 from src.models.agent import Agent
 from src.models.email_template import EmailTemplate, EmailTemplateType
 
@@ -110,6 +111,7 @@ async def create_email_template(
     body: CreateEmailTemplateRequest,
     db: AsyncSession = Depends(get_async_db),
     tenant_id: uuid.UUID = Depends(get_current_tenant_id),
+    _: None = Depends(require_role(AccountRole.ADMIN)),
 ):
     tmpl = EmailTemplate(
         id=uuid.uuid4(),
@@ -154,6 +156,7 @@ async def update_email_template(
     body: UpdateEmailTemplateRequest,
     db: AsyncSession = Depends(get_async_db),
     tenant_id: uuid.UUID = Depends(get_current_tenant_id),
+    _: None = Depends(require_role(AccountRole.ADMIN)),
 ):
     result = await db.execute(
         select(EmailTemplate).where(
@@ -179,6 +182,7 @@ async def delete_email_template(
     template_id: uuid.UUID,
     db: AsyncSession = Depends(get_async_db),
     tenant_id: uuid.UUID = Depends(get_current_tenant_id),
+    _: None = Depends(require_role(AccountRole.ADMIN)),
 ):
     result = await db.execute(
         select(EmailTemplate).where(
@@ -225,6 +229,7 @@ async def assign_email_template(
     body: AssignEmailTemplateRequest,
     db: AsyncSession = Depends(get_async_db),
     tenant_id: uuid.UUID = Depends(get_current_tenant_id),
+    _: None = Depends(require_role(AccountRole.ADMIN)),
 ):
     result = await db.execute(select(Agent).where(Agent.slug == agent_slug, Agent.tenant_id == tenant_id))
     agent = result.scalar_one_or_none()
@@ -253,6 +258,7 @@ async def remove_email_template(
     agent_slug: str,
     db: AsyncSession = Depends(get_async_db),
     tenant_id: uuid.UUID = Depends(get_current_tenant_id),
+    _: None = Depends(require_role(AccountRole.ADMIN)),
 ):
     result = await db.execute(select(Agent).where(Agent.slug == agent_slug, Agent.tenant_id == tenant_id))
     agent = result.scalar_one_or_none()

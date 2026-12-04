@@ -49,18 +49,26 @@ def handler(event: dict, context: object) -> dict:
         logger.error("Missing task_id or task_type in event")
         return {"statusCode": 400, "body": "Missing required fields"}
 
-    # Verify HMAC signature if secret is configured
+    # Verify HMAC signature; fail closed when no secret is configured
     secret = os.environ.get("LAMBDA_INVOCATION_SECRET")
-    if secret:
-        from src.services.agents.execution_backends.lambda_backend import LambdaBackend
+    if not secret:
+        logger.error("LAMBDA_INVOCATION_SECRET is not set; refusing to execute task")
+        return {"statusCode": 503, "body": "Invocation secret not configured"}
+    from src.services.agents.execution_backends.lambda_backend import LambdaBackend
 
-        if not signature:
-            logger.error(f"Missing signature for task {task_id}")
-            return {"statusCode": 403, "body": "Missing invocation signature"}
+    if not signature:
+        logger.error(f"Missing signature for task {task_id}")
+        return {"statusCode": 403, "body": "Missing invocation signature"}
 
-        if not LambdaBackend.verify_signature(task_id, timestamp, signature, secret):
-            logger.error(f"Invalid signature for task {task_id}")
-            return {"statusCode": 403, "body": "Invalid invocation signature"}
+    if not LambdaBackend.verify_signature(task_id, timestamp, signature, secret):
+        logger.error(f"Invalid signature for task {task_id}")
+        return {"statusCode": 403, "body": "Invalid invocation signature"}
+
+    from src.services.agents.execution_backends.base import invocation_timestamp_is_fresh
+
+    if not invocation_timestamp_is_fresh(timestamp):
+        logger.error(f"Stale or invalid invocation timestamp for task {task_id}")
+        return {"statusCode": 403, "body": "Invocation expired"}
 
     logger.info(f"Lambda executing task {task_id} (type={task_type})")
 

@@ -111,6 +111,14 @@ class TestInternalSpawnAgent:
 class TestInternalCheckTask:
     """Tests for internal_check_task function."""
 
+    @pytest.fixture(autouse=True)
+    def _owned_task(self):
+        """check_task fails closed: the task must be recorded in Redis as owned by the calling tenant."""
+        redis = MagicMock()
+        redis.get = AsyncMock(return_value="tenant-1")
+        with patch("src.config.redis.get_redis_async", return_value=redis):
+            yield
+
     @pytest.mark.asyncio
     async def test_requires_task_id(self):
         from src.services.agents.internal_tools.spawn_agent_tool import internal_check_task
@@ -130,7 +138,7 @@ class TestInternalCheckTask:
         mock_async_result.failed.return_value = False
 
         with patch("celery.result.AsyncResult", return_value=mock_async_result):
-            result = await internal_check_task(task_id="task-12345")
+            result = await internal_check_task(task_id="task-12345", tenant_id="tenant-1")
 
             assert result["success"] is True
             assert result["status"] == "pending"
@@ -145,7 +153,7 @@ class TestInternalCheckTask:
         mock_async_result.failed.return_value = False
 
         with patch("celery.result.AsyncResult", return_value=mock_async_result):
-            result = await internal_check_task(task_id="task-12345")
+            result = await internal_check_task(task_id="task-12345", tenant_id="tenant-1")
 
             assert result["success"] is True
             assert result["status"] == "running"
@@ -161,7 +169,7 @@ class TestInternalCheckTask:
         mock_async_result.result = {"success": True, "result": "Analysis complete"}
 
         with patch("celery.result.AsyncResult", return_value=mock_async_result):
-            result = await internal_check_task(task_id="task-12345")
+            result = await internal_check_task(task_id="task-12345", tenant_id="tenant-1")
 
             assert result["success"] is True
             assert result["status"] == "completed"
@@ -178,7 +186,7 @@ class TestInternalCheckTask:
         mock_async_result.result = Exception("Task execution failed")
 
         with patch("celery.result.AsyncResult", return_value=mock_async_result):
-            result = await internal_check_task(task_id="task-12345")
+            result = await internal_check_task(task_id="task-12345", tenant_id="tenant-1")
 
             assert result["success"] is True
             assert result["status"] == "failed"
@@ -194,7 +202,7 @@ class TestInternalCheckTask:
         mock_async_result.failed.return_value = False
 
         with patch("celery.result.AsyncResult", return_value=mock_async_result):
-            result = await internal_check_task(task_id="task-12345")
+            result = await internal_check_task(task_id="task-12345", tenant_id="tenant-1")
 
             assert result["success"] is True
             assert result["status"] == "retrying"
@@ -209,7 +217,7 @@ class TestInternalCheckTask:
         mock_async_result.failed.return_value = False
 
         with patch("celery.result.AsyncResult", return_value=mock_async_result):
-            result = await internal_check_task(task_id="task-12345")
+            result = await internal_check_task(task_id="task-12345", tenant_id="tenant-1")
 
             assert result["success"] is True
             assert result["status"] == "cancelled"

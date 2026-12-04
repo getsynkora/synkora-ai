@@ -54,6 +54,19 @@ def _get_storage_service() -> S3StorageService:
     return _storage_service
 
 
+# Metadata keys only the server sets: tenants can't grant platform tools or pick a host filesystem path
+_SERVER_MANAGED_METADATA_KEYS = ("is_platform_engineer", "workspace_path")
+
+
+def sanitize_agent_metadata(supplied: dict | None, existing: dict | None = None) -> dict:
+    """Drop server-managed keys from tenant-supplied metadata, keeping any values already stored on the agent."""
+    sanitized = {k: v for k, v in (supplied or {}).items() if k not in _SERVER_MANAGED_METADATA_KEYS}
+    for key in _SERVER_MANAGED_METADATA_KEYS:
+        if existing and key in existing:
+            sanitized[key] = existing[key]
+    return sanitized
+
+
 def validate_avatar_reference(value: str | None, tenant_id: uuid.UUID) -> str | None:
     """Accept external web images or storage objects owned by the agent's tenant."""
     if not value:
@@ -361,7 +374,7 @@ async def create_agent(
             system_prompt=request.config.system_prompt,
             llm_config=llm_config_data,
             tools_config={"tools": normalized_tool_payloads} if normalized_tool_payloads else None,
-            agent_metadata=request.config.metadata or {},
+            agent_metadata=sanitize_agent_metadata(request.config.metadata),
             status="ACTIVE",
             suggestion_prompts=sanitized_suggestion_prompts,  # SECURITY: Use sanitized prompts
             is_public=getattr(request, "is_public", False),
@@ -1211,7 +1224,7 @@ async def update_agent(
         if request.voice_config is not None:
             db_agent.voice_config = request.voice_config
         if request.agent_metadata is not None:
-            db_agent.agent_metadata = request.agent_metadata
+            db_agent.agent_metadata = sanitize_agent_metadata(request.agent_metadata, db_agent.agent_metadata)
             flag_modified(db_agent, "agent_metadata")
         # Note: is_adk_workflow_enabled is derived from workflow_type presence, not stored separately
         if request.workflow_type is not None:
@@ -1396,6 +1409,7 @@ async def reset_agent(
     agent_slug: str,
     tenant_id: uuid.UUID = Depends(get_current_tenant_id),
     db: AsyncSession = Depends(get_async_db),
+    _: None = Depends(require_role(AccountRole.ADMIN)),
 ):
     """
     Reset an agent's state.
@@ -1436,6 +1450,7 @@ async def reset_agent(
 async def reset_all_agents(
     tenant_id: uuid.UUID = Depends(get_current_tenant_id),
     db: AsyncSession = Depends(get_async_db),
+    _: None = Depends(require_role(AccountRole.ADMIN)),
 ):
     """
     Reset all agents belonging to the current tenant.

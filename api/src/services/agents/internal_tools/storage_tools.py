@@ -17,6 +17,17 @@ from .git_helpers import async_makedirs, async_path_exists, async_read_file_byte
 
 logger = logging.getLogger(__name__)
 
+MAX_PRESIGN_EXPIRATION = 3600  # seconds
+
+
+def _is_anonymous_caller(runtime_context: Any, config: dict[str, Any] | None = None) -> bool:
+    """Widget / public / channel callers: no authenticated account and not a scheduled task run."""
+    context = runtime_context or (config or {}).get("_runtime_context")
+    if getattr(context, "user_id", None):
+        return False
+    shared_state = getattr(context, "shared_state", None)
+    return not (isinstance(shared_state, dict) and "task_config" in shared_state)
+
 
 def _get_workspace_path(config: dict[str, Any] | None, runtime_context: Any = None) -> str | None:
     """Get the workspace path from config or RuntimeContext (including Celery task fallback)."""
@@ -324,7 +335,7 @@ async def internal_s3_generate_presigned_url(
 
     Args:
         s3_key: S3 object key or S3 URI
-        expiration: URL expiration time in seconds (default: 1 hour)
+        expiration: URL expiration time in seconds (default and maximum: 1 hour)
         config: Configuration dictionary
         runtime_context: Runtime context
 
@@ -335,6 +346,11 @@ async def internal_s3_generate_presigned_url(
         tenant = storage_tenant(runtime_context, config)
         s3_service = get_s3_storage()
         s3_key = tenant_object_key(s3_key, s3_service.bucket_name, tenant, prefix=False)
+        try:
+            expiration = int(expiration)
+        except (TypeError, ValueError):
+            expiration = MAX_PRESIGN_EXPIRATION
+        expiration = max(1, min(expiration, MAX_PRESIGN_EXPIRATION))
 
         # Generate presigned URL
         url = s3_service.generate_presigned_url(key=s3_key, expiration=expiration)
@@ -402,6 +418,9 @@ async def internal_s3_delete_file(
     """
     try:
         tenant = storage_tenant(runtime_context, config)
+        # There is no per-conversation prefix to confine an unauthenticated caller to, so they are read-only.
+        if _is_anonymous_caller(runtime_context, config):
+            return {"error": "Deleting files requires a signed-in user"}
         s3_service = get_s3_storage()
         s3_key = tenant_object_key(s3_key, s3_service.bucket_name, tenant, prefix=False)
 

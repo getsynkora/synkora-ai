@@ -20,6 +20,8 @@ from typing import Any
 
 from src.models.knowledge_base import IngestionMode
 from src.services.company_brain.search.factory import get_search_backend
+from src.services.knowledge_base.collection_names import kb_collection_name
+from src.services.security.output_sanitizer import RETRIEVED_CONTENT_NOTICE, wrap_retrieved_document
 
 logger = logging.getLogger(__name__)
 
@@ -308,7 +310,7 @@ class EnhancedRAGService:
 
         # Get vector DB config
         vector_db_config = kb.get_vector_db_config_decrypted()
-        collection_name = vector_db_config.get("index_name") or vector_db_config.get("collection_name") or f"kb-{kb.id}"
+        collection_name = kb_collection_name(kb)
         namespace = str(kb.id)
 
         # Generate query embedding(s)
@@ -606,22 +608,22 @@ Respond with ONLY the 3 queries, one per line, no numbering or explanation."""
         if not results:
             return ""
 
-        context_parts = ["# Retrieved Context from Knowledge Bases\n"]
+        context_parts = [f"# Retrieved Context from Knowledge Bases\n{RETRIEVED_CONTENT_NOTICE}\n"]
         total_chars = len(context_parts[0])
         max_chars = max_tokens * 4  # Approximate 4 chars per token
 
         for result in results:
             source_info = f"\n## Source {result.rank} (Relevance: {result.score:.2f}, KB: {result.kb_name})"
-            if result.source:
-                source_info += f"\n**Source:** {result.source}"
-
-            entry = f"{source_info}\n{result.text}\n"
+            entry = f"{source_info}\n{wrap_retrieved_document(result.text, result.source or result.kb_name)}\n"
 
             if total_chars + len(entry) > max_chars:
-                # Truncate to fit
-                remaining = max_chars - total_chars - len(source_info) - 10
+                # Truncate to fit (header + wrapper overhead + "...")
+                remaining = max_chars - total_chars - (len(entry) - len(result.text)) - 3
                 if remaining > 100:
-                    entry = f"{source_info}\n{result.text[:remaining]}...\n"
+                    truncated = wrap_retrieved_document(
+                        f"{result.text[:remaining]}...", result.source or result.kb_name
+                    )
+                    entry = f"{source_info}\n{truncated}\n"
                 else:
                     break
 

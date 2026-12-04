@@ -8,6 +8,8 @@ from collections.abc import Callable
 
 import httpx
 
+from src.services.security.url_validator import _unwrap_ip
+
 
 def validate_mcp_url(url: str) -> httpx.URL:
     parsed = httpx.URL(url)
@@ -37,9 +39,8 @@ class MCPHTTPTransport(httpx.AsyncBaseTransport):
         if not ips:
             raise ValueError("MCP destination did not resolve")
         for address in ips:
-            ip = ipaddress.ip_address(address)
-            if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
-                ip = ip.ipv4_mapped
+            # Judge the IPv4 destination embedded in IPv4-mapped, 6to4, Teredo and NAT64 addresses
+            ip = _unwrap_ip(ipaddress.ip_address(address))
             # Unconditional blocks — never overridable by private_hosts allowlist
             if ip.is_loopback or ip.is_reserved:
                 raise ValueError("MCP destination resolves to a loopback or reserved address")

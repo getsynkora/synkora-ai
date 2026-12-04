@@ -777,14 +777,20 @@ class PaddleService:
             tenant_id = UUID(custom_data.get("tenant_id"))
 
             # Update topup status
-            result = await self.db.execute(select(CreditTopup).filter(CreditTopup.id == UUID(topup_id)))
+            # Lock the topup row so concurrent / duplicate deliveries (e.g. checkout.session.completed and
+            # payment_intent.succeeded for the same purchase) cannot both add credits.
+            result = await self.db.execute(
+                select(CreditTopup).filter(CreditTopup.id == UUID(topup_id)).with_for_update()
+            )
             topup = result.scalar_one_or_none()
 
-            if topup:
+            if topup and topup.status == TopupStatus.COMPLETED:
+                logger.info(f"Credit topup {topup_id} already completed; skipping duplicate webhook")
+            elif topup:
+                # Marked COMPLETED in the same transaction add_credits commits.
                 topup.status = TopupStatus.COMPLETED
                 topup.paddle_transaction_id = transaction_id
                 topup.completed_at = datetime.now(UTC)
-                await self.db.commit()
 
                 # Add credits to tenant
                 await self.credit_service.add_credits(

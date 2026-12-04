@@ -43,7 +43,7 @@ from pathlib import Path
 from fastapi import FastAPI, Header, HTTPException, status
 from pydantic import BaseModel, Field
 
-from isolation import isolated_command, launcher_env
+from isolation import apply_rlimits, isolated_command, launcher_env
 from capability import issue_capability, verify_capability
 
 logging.basicConfig(level=logging.INFO)
@@ -87,6 +87,12 @@ MAX_CONCURRENT_EXEC = int(os.getenv("SANDBOX_MAX_CONCURRENT_EXEC", "4"))
 # reverting to a 5-minute cap.
 MAX_EXEC_TIMEOUT = int(os.getenv("SANDBOX_MAX_EXEC_TIMEOUT", "3600"))
 _exec_semaphore = asyncio.Semaphore(max(1, MAX_CONCURRENT_EXEC))
+# One tenant may hold at most this many of the MAX_CONCURRENT_EXEC slots (default: half, at least 1).
+MAX_CONCURRENT_EXEC_PER_TENANT = max(
+    1,
+    int(os.getenv("SANDBOX_MAX_CONCURRENT_EXEC_PER_TENANT", str(max(1, MAX_CONCURRENT_EXEC // 2)))),
+)
+_tenant_exec_counts: dict[str, int] = {}
 MAX_FILE_BYTES = 10 * 1024 * 1024
 
 
@@ -144,8 +150,18 @@ def _read_regular_file(target: Path) -> bytes:
 
 
 def _check_write_target(target: Path) -> None:
+    _check_not_git_metadata(target)
     if target.exists() and not stat.S_ISREG(target.stat().st_mode):
         raise HTTPException(400, "A regular file is required")
+
+
+def _check_not_git_metadata(target: Path) -> None:
+    """File APIs never write inside .git: config/hooks there run code on the next git command.
+
+    *target* is already symlink-resolved by _safe_path, so a link pointing into .git is caught too.
+    """
+    if any(part.lower() == ".git" for part in target.parts):
+        raise HTTPException(400, "Paths inside .git cannot be modified")
 
 
 _BLOCKED_ENV_VARS = {
@@ -298,7 +314,16 @@ async def exec_command(
     timeout = max(1, min(req.timeout, MAX_EXEC_TIMEOUT))
 
     acquired = False
+    tenant_slot = False
     try:
+        if _tenant_exec_counts.get(req.tenant_id, 0) >= MAX_CONCURRENT_EXEC_PER_TENANT:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Tenant execution limit reached",
+                headers={"Retry-After": "2"},
+            )
+        _tenant_exec_counts[req.tenant_id] = _tenant_exec_counts.get(req.tenant_id, 0) + 1
+        tenant_slot = True
         try:
             await asyncio.wait_for(_exec_semaphore.acquire(), timeout=1.0)
             acquired = True
@@ -317,6 +342,7 @@ async def exec_command(
             cwd=cwd,
             env=launcher_env(),
             start_new_session=True,
+            preexec_fn=apply_rlimits,
         )
 
         async def drain():
@@ -360,6 +386,12 @@ async def exec_command(
             await proc.wait()
         if acquired:
             _exec_semaphore.release()
+        if tenant_slot:
+            remaining = _tenant_exec_counts.get(req.tenant_id, 1) - 1
+            if remaining > 0:
+                _tenant_exec_counts[req.tenant_id] = remaining
+            else:
+                _tenant_exec_counts.pop(req.tenant_id, None)
 
 
 @app.get("/v1/files")
@@ -441,6 +473,7 @@ async def create_dir(
 ):
     workspace = _workspace(req.tenant_id, req.agent_id)
     target = _safe_path(workspace, req.path)
+    _check_not_git_metadata(target)
     try:
         target.mkdir(parents=True, exist_ok=True)
         return {"success": True, "error": ""}

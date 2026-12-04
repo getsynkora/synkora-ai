@@ -45,13 +45,13 @@ async def _get_gmail_service(runtime_context: Any) -> Any:
 
     from src.models.agent_tool import AgentTool
     from src.models.oauth_app import OAuthApp
-    from src.models.user_oauth_token import UserOAuthToken
+    from src.services.agents.credential_resolver import CredentialResolver
     from src.services.agents.security import decrypt_value, encrypt_value
     from src.services.oauth.gmail_oauth import GmailOAuth
 
     db = runtime_context.db_session
     agent_id = runtime_context.agent_id
-    user_id = getattr(runtime_context, "user_id", None)
+    resolver = CredentialResolver(runtime_context)
 
     # Find Gmail tool for this agent (any gmail tool — they all share the same oauth_app_id)
     result = await db.execute(
@@ -68,7 +68,7 @@ async def _get_gmail_service(runtime_context: Any) -> Any:
 
     # Get OAuth app (case-insensitive provider check)
     result = await db.execute(
-        select(OAuthApp).filter(
+        resolver.oauth_apps_query().filter(
             OAuthApp.id == agent_tool.oauth_app_id, OAuthApp.provider.ilike("gmail"), OAuthApp.is_active
         )
     )
@@ -77,15 +77,9 @@ async def _get_gmail_service(runtime_context: Any) -> Any:
     if not oauth_app:
         raise ValueError("Gmail OAuth app not found or inactive.")
 
-    # Try to get user token first
-    user_token = None
-    if user_id:
-        result = await db.execute(
-            select(UserOAuthToken).filter(
-                UserOAuthToken.account_id == user_id, UserOAuthToken.oauth_app_id == oauth_app.id
-            )
-        )
-        user_token = result.scalar_one_or_none()
+    # Personal token only for the authenticated account that connected it; anonymous
+    # widget/channel callers fall through to the app-level (tenant) token below.
+    user_token = await resolver.get_personal_token_record(oauth_app.id, db=db)
 
     # Get credentials
     access_token = None

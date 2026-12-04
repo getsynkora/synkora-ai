@@ -28,19 +28,24 @@ class TestDocumentProcessor:
             return proc
 
     @pytest.fixture
-    def mock_data_source(self):
+    def tenant_id(self):
+        return uuid4()
+
+    @pytest.fixture
+    def mock_data_source(self, tenant_id):
         ds = MagicMock(spec=DataSource)
         ds.id = 123
-        ds.tenant_id = uuid4()
+        ds.tenant_id = tenant_id
         ds.name = "Test Source"
         ds.knowledge_base_id = 456
         ds.type = DataSourceType.CUSTOM  # Use a valid enum member
         return ds
 
     @pytest.fixture
-    def mock_kb(self):
+    def mock_kb(self, tenant_id):
         kb = MagicMock(spec=KnowledgeBase)
         kb.id = 456
+        kb.tenant_id = tenant_id
         kb.embedding_provider = EmbeddingProvider.OPENAI
         kb.embedding_model = "text-embedding-3-small"
         kb.vector_db_provider = VectorDBProvider.PINECONE
@@ -229,10 +234,11 @@ class TestDocumentProcessor:
         ds_doc = MagicMock(spec=DataSourceDocument)
         ds_doc.id = uuid4()
         ds_doc.external_id = "doc1"
-        ds_doc.external_url = "s3://bucket/file.pdf"
+        ds_doc.external_url = "s3://bucket/knowledge-bases/kb-456/uploads/file.pdf"
         ds_doc.content_type = "pdf"
         ds_doc.doc_metadata = {}
 
+        processor.s3_storage.bucket_name = "bucket"
         processor.s3_storage.download_file_content = AsyncMock(return_value=b"pdf content")
         processor.image_extractor.extract_images = AsyncMock(
             return_value=[{"data": b"img1", "format": "PNG", "width": 100, "height": 100, "page": 1}]
@@ -241,9 +247,40 @@ class TestDocumentProcessor:
 
         await processor._extract_and_store_images(ds_doc, mock_kb)
 
-        processor.s3_storage.download_file_content.assert_called_once()
+        processor.s3_storage.download_file_content.assert_called_once_with("knowledge-bases/kb-456/uploads/file.pdf")
         processor.image_extractor.extract_images.assert_called_once()
         processor.s3_storage.upload_file_content.assert_called_once()
 
         assert ds_doc.doc_metadata["has_images"] is True
         assert ds_doc.doc_metadata["image_count"] == 1
+
+    @pytest.mark.asyncio
+    async def test_process_documents_refuses_kb_of_another_tenant(
+        self, processor, mock_db_session, mock_data_source, mock_kb
+    ):
+        mock_kb.tenant_id = uuid4()
+        mock_result = MagicMock()
+        mock_result.scalar_one_or_none.return_value = mock_kb
+        mock_db_session.execute = AsyncMock(return_value=mock_result)
+        processor._process_and_embed = AsyncMock()
+
+        result = await processor.process_documents(mock_data_source, [{"id": "doc1", "text": "content"}])
+
+        assert result["success"] is False
+        processor._process_and_embed.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_extract_images_skips_object_outside_kb(self, processor, mock_kb):
+        ds_doc = MagicMock(spec=DataSourceDocument)
+        ds_doc.id = uuid4()
+        ds_doc.external_id = "doc1"
+        ds_doc.external_url = "s3://bucket/knowledge-bases/kb-999/uploads/file.pdf"
+        ds_doc.content_type = "pdf"
+        ds_doc.doc_metadata = {}
+
+        processor.s3_storage.bucket_name = "bucket"
+        processor.s3_storage.download_file_content = AsyncMock(return_value=b"pdf content")
+
+        await processor._extract_and_store_images(ds_doc, mock_kb)
+
+        processor.s3_storage.download_file_content.assert_not_called()

@@ -114,8 +114,13 @@ class ElasticsearchBackend(BaseSearchBackend):
         except Exception as exc:
             logger.warning("ES ensure_index: %s", exc)
 
-    def _build_filter(self, tenant_id: str, filters: SearchFilter | None) -> list[dict]:
-        must_filter = [{"term": {"tenant_id": tenant_id}}]
+    def _build_filter(
+        self, tenant_id: str, filters: SearchFilter | None, knowledge_base_id: str | int | None = None
+    ) -> list[dict]:
+        must_filter: list[dict] = [{"term": {"tenant_id": tenant_id}}]
+        if knowledge_base_id is not None:
+            # Indexed under metadata by the ingestion consumer
+            must_filter.append({"term": {"metadata.knowledge_base_id": int(knowledge_base_id)}})
         if not filters:
             return must_filter
 
@@ -149,7 +154,7 @@ class ElasticsearchBackend(BaseSearchBackend):
         if not indices:
             return SearchResponse(results=[], total_found=0, took_ms=0, backend_used="elasticsearch")
 
-        must_filter = self._build_filter(tenant_id, filters)
+        must_filter = self._build_filter(tenant_id, filters, knowledge_base_id)
         bm25_boost = self._config.get("bm25_boost", 0.3)
 
         body = {

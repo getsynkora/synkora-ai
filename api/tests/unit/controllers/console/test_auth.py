@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 
 from src.controllers.console.auth import router
 from src.core.database import get_async_db
-from src.middleware.auth_middleware import get_current_account
+from src.middleware.auth_middleware import _decode_token, get_current_account
 
 
 @pytest.fixture
@@ -59,6 +59,8 @@ def authenticated_client(mock_db_session, mock_account):
 
     app.dependency_overrides[get_async_db] = mock_db
     app.dependency_overrides[get_current_account] = lambda: mock_account
+    # No Authorization header in these tests: stand in for the decoded access token
+    app.dependency_overrides[_decode_token] = lambda: {}
 
     yield TestClient(app), mock_db_session, mock_account
 

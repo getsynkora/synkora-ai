@@ -12,7 +12,8 @@ from fastapi import APIRouter, Depends
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.database import get_async_db
-from src.middleware.auth_middleware import get_current_tenant_id
+from src.middleware.auth_middleware import get_current_account, get_current_tenant_id
+from src.models import Account
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -21,6 +22,7 @@ router = APIRouter()
 @router.get("/compute/status")
 async def compute_status(
     tenant_id: uuid.UUID = Depends(get_current_tenant_id),
+    current_account: Account = Depends(get_current_account),
 ):
     import httpx
 
@@ -37,7 +39,8 @@ async def compute_status(
             available = False
 
     return {
-        "sandbox_service_url": sandbox_url,
+        # The internal service address is infrastructure detail, shown to platform admins only
+        "sandbox_service_url": sandbox_url if str(current_account.is_platform_admin).lower() == "true" else None,
         "sandbox_available": available,
     }
 

@@ -84,33 +84,97 @@ async def _store_meeting_notification(
 _RECALL_REQUESTS_PER_MINUTE = 120
 
 
+def _secret_from_app(oauth_app: OAuthApp) -> str | None:
+    if oauth_app.config and isinstance(oauth_app.config, dict):
+        secret = oauth_app.config.get("webhook_secret")
+        if secret and secret.startswith("enc:"):
+            secret = decrypt_value(secret)
+        return secret or None
+    return None
+
+
 async def _get_webhook_secret(db: AsyncSession) -> str | None:
-    """Get Recall.ai webhook secret from OAuthApp config."""
+    """Platform Recall.ai webhook secret: RECALL_WEBHOOK_SECRET, else the platform-level Recall OAuthApp."""
     try:
-        # Find any active Recall.ai OAuth app (webhook secret is shared across tenant)
+        from src.config.settings import settings
+
+        if settings.recall_webhook_secret:
+            return settings.recall_webhook_secret
+
         result = await db.execute(
-            select(OAuthApp).filter(
+            select(OAuthApp)
+            .filter(
                 OAuthApp.provider.ilike("recall"),
                 OAuthApp.is_active.is_(True),
+                OAuthApp.tenant_id.is_(None),
+                OAuthApp.is_platform_app.is_(True),
             )
+            .order_by(OAuthApp.created_at.asc())
         )
-        oauth_app = result.scalar_one_or_none()
-
-        if not oauth_app:
-            return None
-
-        # Get webhook_secret from config JSON
-        if oauth_app.config and isinstance(oauth_app.config, dict):
-            secret = oauth_app.config.get("webhook_secret")
-            if secret and secret.startswith("enc:"):
-                secret = decrypt_value(secret)
-            return secret
-
-        return None
+        oauth_app = result.scalars().first()
+        return _secret_from_app(oauth_app) if oauth_app else None
 
     except Exception as e:
         logger.error(f"Failed to get Recall webhook secret: {e}")
         return None
+
+
+async def _get_tenant_webhook_secrets(db: AsyncSession) -> list[tuple[str, object]]:
+    """(secret, tenant_id) for every active tenant-owned Recall app that has a webhook secret."""
+    try:
+        result = await db.execute(
+            select(OAuthApp).filter(
+                OAuthApp.provider.ilike("recall"),
+                OAuthApp.is_active.is_(True),
+                OAuthApp.tenant_id.is_not(None),
+            )
+        )
+        pairs = []
+        for oauth_app in result.scalars().all():
+            secret = _secret_from_app(oauth_app)
+            if isinstance(secret, str) and secret:
+                pairs.append((secret, oauth_app.tenant_id))
+        return pairs
+    except Exception as e:
+        logger.error(f"Failed to get tenant Recall webhook secrets: {e}")
+        return []
+
+
+async def _verify_and_identify(db: AsyncSession, payload: bytes, headers) -> tuple[str, object] | None | bool:
+    """
+    Find the secret that signed this webhook.
+
+    Returns (secret, owner_tenant_id) — owner_tenant_id is None for the platform secret — False when no secret is
+    configured at all, and None when no configured secret verifies the signature.
+    """
+    any_secret = False
+    platform_secret = await _get_webhook_secret(db)
+    if platform_secret:
+        any_secret = True
+        if RecallService.verify_webhook_signature(payload, headers, platform_secret):
+            return platform_secret, None
+    # Tenant-owned Recall accounts: the signature identifies which tenant's account sent it.
+    for secret, tenant_id in await _get_tenant_webhook_secrets(db):
+        any_secret = True
+        if RecallService.verify_webhook_signature(payload, headers, secret):
+            return secret, tenant_id
+    return None if any_secret else False
+
+
+async def _agent_in_tenant(db: AsyncSession, agent_id: str | None, tenant_id) -> bool:
+    if not agent_id:
+        return False
+    try:
+        import uuid as _uuid
+
+        from src.models.agent import Agent
+
+        result = await db.execute(
+            select(Agent.id).filter(Agent.id == _uuid.UUID(str(agent_id)), Agent.tenant_id == tenant_id)
+        )
+        return result.scalar_one_or_none() is not None
+    except (ValueError, TypeError):
+        return False
 
 
 @public_router.post("/api/webhooks/recall")
@@ -157,12 +221,13 @@ async def receive_recall_webhook(request: Request, db: AsyncSession = Depends(ge
     except json.JSONDecodeError:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid JSON payload")
 
-    # Verify every webhook before processing
-    webhook_secret = await _get_webhook_secret(db)
-    if not webhook_secret:
+    # Verify every webhook before processing; the verifying secret tells us whose Recall account sent it.
+    verified = await _verify_and_identify(db, payload, request.headers)
+    if verified is False:
         raise HTTPException(status_code=503, detail="Webhook verification is unavailable")
-    if not RecallService.verify_webhook_signature(payload, request.headers, webhook_secret):
+    if not verified:
         raise HTTPException(status_code=401, detail="Missing, invalid or expired webhook signature")
+    webhook_secret, owner_tenant_id = verified
 
     # Unique receipt and all handler database writes commit together. Concurrent
     # deliveries wait on the unique key; a rolled-back attempt can be retried.
@@ -180,7 +245,12 @@ async def receive_recall_webhook(request: Request, db: AsyncSession = Depends(ge
     bot_id = event_data.get("data", {}).get("bot", {}).get("id")
 
     # Routing must be covered by the signature, never by unsigned query parameters.
+    # Recall bots are not stored server-side, so metadata.synkora_agent_id (set by us when the bot is created) is the
+    # only mapping. A tenant-owned Recall account can set any metadata, so only accept agents of that tenant.
     agent_id = event_data.get("data", {}).get("bot", {}).get("metadata", {}).get("synkora_agent_id")
+    if agent_id and owner_tenant_id is not None and not await _agent_in_tenant(db, agent_id, owner_tenant_id):
+        logger.warning(f"Recall webhook for bot {bot_id} names an agent outside the signing tenant; ignoring it")
+        agent_id = None
 
     logger.info(f"Received Recall webhook: event={event_type}, bot_id={bot_id}, agent_id={agent_id}")
 

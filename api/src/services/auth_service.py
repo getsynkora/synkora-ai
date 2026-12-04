@@ -32,6 +32,65 @@ from src.services.integrations.email_service import EmailService
 
 logger = logging.getLogger(__name__)
 
+# Session restriction claims (see AuthService.session_claims)
+SSO_TENANT_CLAIM = "sso_tid"
+MFA_SETUP_CLAIM = "mfa_setup"
+
+SSO_PINNED_MESSAGE = (
+    "This session was opened with your organization's single sign-on and is limited to that workspace. "
+    "Sign in with your password or another sign-in method to do this."
+)
+SSO_PINNED_SWITCH_MESSAGE = (
+    "This session was opened with your organization's single sign-on and is limited to that workspace. "
+    "Sign in with your password or another sign-in method to access other workspaces."
+)
+
+# Public mailbox providers: nobody "owns" these domains, so a workspace can never claim one.
+PUBLIC_EMAIL_DOMAINS = frozenset(
+    {
+        "gmail.com", "googlemail.com", "outlook.com", "hotmail.com", "live.com", "msn.com", "passport.com",
+        "icloud.com", "me.com", "mac.com", "proton.me", "protonmail.com", "protonmail.ch", "pm.me",
+        "aol.com", "aim.com", "mail.com", "email.com", "zoho.com", "zohomail.com", "qq.com", "foxmail.com",
+        "163.com", "126.com", "yeah.net", "sina.com", "sina.cn", "sohu.com", "139.com", "189.cn", "aliyun.com",
+        "naver.com", "daum.net", "hanmail.net", "rediffmail.com", "mail.ru", "inbox.ru", "list.ru", "bk.ru",
+        "rambler.ru", "fastmail.com", "fastmail.fm", "hey.com", "tutanota.com", "tutanota.de", "tuta.io",
+        "tuta.com", "hushmail.com", "ymail.com", "rocketmail.com", "web.de", "t-online.de", "freenet.de",
+        "orange.fr", "wanadoo.fr", "free.fr", "laposte.net", "libero.it", "virgilio.it", "seznam.cz",
+        "wp.pl", "o2.pl", "interia.pl", "onet.pl", "comcast.net", "verizon.net", "att.net", "sbcglobal.net",
+        "bellsouth.net", "cox.net", "charter.net", "earthlink.net", "btinternet.com", "sky.com", "duck.com",
+        "mailinator.com", "guerrillamail.com", "yopmail.com", "10minutemail.com", "temp-mail.org",
+    }
+)  # fmt: skip
+# Providers with one domain per country (yahoo.co.uk, gmx.de, outlook.fr, ...)
+_PUBLIC_EMAIL_FAMILIES = frozenset({"yahoo", "gmx", "yandex", "hotmail", "outlook", "live", "googlemail", "zoho"})
+
+
+def is_public_email_domain(domain: str | None) -> bool:
+    """True for public mailbox providers (gmail.com, yahoo.*, ...), whose domain no workspace may claim."""
+    domain = (domain or "").strip().strip(".").lower()
+    if not domain:
+        return False
+    if any(domain == d or domain.endswith(f".{d}") for d in PUBLIC_EMAIL_DOMAINS):
+        return True
+    labels = domain.split(".")
+    return labels[0] in _PUBLIC_EMAIL_FAMILIES or (len(labels) > 2 and labels[-3] in _PUBLIC_EMAIL_FAMILIES)
+
+
+def email_domain(email: str | None) -> str:
+    """Lower-cased domain part of an email address ('' when there is none)."""
+    email = (email or "").strip().lower()
+    return email.rsplit("@", 1)[-1] if "@" in email else ""
+
+
+def verified_email_on_domain(account, domain: str) -> bool:
+    """True when the account's current email is on ``domain`` and its ownership has been proven."""
+    return bool(
+        domain
+        and getattr(account, "email_verified_at", None)
+        and str(getattr(account, "status", "")) == AccountStatus.ACTIVE
+        and email_domain(account.email) == domain.lower()
+    )
+
 
 class AuthService:
     """Service for handling authentication operations."""
@@ -86,6 +145,8 @@ class AuthService:
         role: AccountRole | None = None,
         token_version: int = 0,
         auth_version: int = 0,
+        family_id: str | None = None,
+        session_claims: dict | None = None,
     ) -> str:
         """
         Generate a JWT access token.
@@ -95,6 +156,8 @@ class AuthService:
             tenant_id: Optional tenant UUID for multi-tenancy
             role: Optional role for the account in the tenant
             token_version: Token version for revocation tracking
+            family_id: Refresh-token family (session) this token belongs to
+            session_claims: Session restrictions (see session_claims()) copied onto the token
 
         Returns:
             JWT access token string
@@ -115,10 +178,29 @@ class AuthService:
             payload["tenant_id"] = str(tenant_id)
         if role:
             payload["role"] = role.value
+        if family_id:
+            # Identifies the current session so "revoke other sessions" can spare it
+            payload["fid"] = family_id
+        payload.update(AuthService.session_claims(session_claims))
 
         from src.services.security.jwt_keys import get_signing_key
 
         return jwt.encode(payload, get_signing_key(settings), algorithm=settings.jwt_algorithm)
+
+    @staticmethod
+    def session_claims(payload: dict | None) -> dict:
+        """
+        The session restrictions carried by a token, copied to every token of that session.
+
+        - sso_tid: the session was created by this tenant's SAML/OIDC IdP and is pinned to it.
+        - mfa_setup: the session may only be used to set up two-factor authentication.
+        """
+        claims: dict = {}
+        if payload and payload.get(SSO_TENANT_CLAIM):
+            claims[SSO_TENANT_CLAIM] = str(payload[SSO_TENANT_CLAIM])
+        if payload and payload.get(MFA_SETUP_CLAIM) is True:
+            claims[MFA_SETUP_CLAIM] = True
+        return claims
 
     @staticmethod
     def generate_refresh_token(
@@ -126,6 +208,7 @@ class AuthService:
         family_id: str | None = None,
         token_version: int = 0,
         auth_version: int = 0,
+        session_claims: dict | None = None,
     ) -> str:
         """
         Generate a JWT refresh token with rotation support.
@@ -153,6 +236,7 @@ class AuthService:
         # Add family_id for refresh token rotation
         if family_id:
             payload["fid"] = family_id
+        payload.update(AuthService.session_claims(session_claims))
 
         from src.services.security.jwt_keys import get_signing_key
 
@@ -164,6 +248,38 @@ class AuthService:
         current = account.auth_version or 0
         if type(version) is not int or version != current:
             raise ValueError("Session predates a password reset; please sign in again")
+
+    @staticmethod
+    async def generate_2fa_temp_token(account_id: uuid.UUID | str, via: str = "password") -> str:
+        """
+        Issue the short-lived (5 minutes) challenge token of a sign-in that still needs its
+        second factor. The token is stored in Redis as ``2fa_pending:{token}`` bound to the
+        account; it carries no session by itself.
+
+        Raises:
+            HTTPException(503): Redis is unavailable (no in-memory fallback, fail closed).
+        """
+        import json
+
+        from fastapi import HTTPException, status
+
+        from src.config.redis import get_redis_async
+
+        redis_client = get_redis_async()
+        if not redis_client:
+            logger.warning("SECURITY: Redis unavailable for 2FA token storage")
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Authentication service temporarily unavailable. Please try again later.",
+            )
+
+        temp_token = secrets.token_urlsafe(32)
+        await redis_client.setex(
+            f"2fa_pending:{temp_token}",
+            300,  # 5 minutes TTL
+            json.dumps({"account_id": str(account_id), "via": via}),
+        )
+        return temp_token
 
     @staticmethod
     def decode_token(token: str, verify_audience: bool = True) -> dict:
@@ -205,7 +321,10 @@ class AuthService:
         )
 
     # SECURITY: Account lockout configuration
-    _LOCKOUT_THRESHOLD = 5  # Lock after 5 failed attempts
+    _LOCKOUT_THRESHOLD = 5  # Lock (email, client IP) after 5 failed attempts
+    # Higher per-email ceiling across all IPs: an attacker on one IP can no longer lock the
+    # victim out, while distributed guessing against one account is still capped.
+    _GLOBAL_LOCKOUT_THRESHOLD = 50
     _LOCKOUT_WINDOW = 900  # 15 minutes window
     _LOCKOUT_DURATION = 1800  # 30 minutes lockout
 
@@ -227,7 +346,18 @@ class AuthService:
             return None
 
     @staticmethod
-    async def _check_account_lockout(email: str) -> tuple[bool, str | None]:
+    def _lockout_keys(email: str, client_ip: str | None) -> list[tuple[str, int]]:
+        """Redis keys and thresholds: per (email, IP) when the IP is known, plus per email."""
+        email_key = f"auth:lockout:{email.lower()}"
+        if not client_ip:
+            return [(email_key, AuthService._LOCKOUT_THRESHOLD)]
+        return [
+            (f"{email_key}:ip:{client_ip}", AuthService._LOCKOUT_THRESHOLD),
+            (email_key, AuthService._GLOBAL_LOCKOUT_THRESHOLD),
+        ]
+
+    @staticmethod
+    async def _check_account_lockout(email: str, client_ip: str | None = None) -> tuple[bool, str | None]:
         """
         Check if account is locked due to too many failed attempts.
 
@@ -248,34 +378,33 @@ class AuthService:
 
         try:
             now = time.time()
-            key = email.lower()
-            redis_key = f"auth:lockout:{key}"
 
             # Use Redis sorted set for sliding window tracking
             hour_ago = now - AuthService._LOCKOUT_WINDOW
 
-            # SECURITY: Offload synchronous Redis calls to a thread to avoid
-            # blocking the async event loop.
-            await asyncio.to_thread(redis_client.zremrangebyscore, redis_key, 0, hour_ago)
-            attempt_count = await asyncio.to_thread(redis_client.zcard, redis_key)
+            for redis_key, threshold in AuthService._lockout_keys(email, client_ip):
+                # SECURITY: Offload synchronous Redis calls to a thread to avoid
+                # blocking the async event loop.
+                await asyncio.to_thread(redis_client.zremrangebyscore, redis_key, 0, hour_ago)
+                attempt_count = await asyncio.to_thread(redis_client.zcard, redis_key)
 
-            if attempt_count >= AuthService._LOCKOUT_THRESHOLD:
-                # Get most recent attempt timestamp
-                recent = await asyncio.to_thread(redis_client.zrange, redis_key, -1, -1, withscores=True)
-                if recent:
-                    last_attempt = recent[0][1]
-                    if (now - last_attempt) < AuthService._LOCKOUT_DURATION:
-                        remaining = int(AuthService._LOCKOUT_DURATION - (now - last_attempt))
-                        # Emit audit log on the first lockout tick (attempt_count == threshold)
-                        if attempt_count == AuthService._LOCKOUT_THRESHOLD:
-                            AuthService._notify_lockout(account_id=None, ip=None)
-                        return (
-                            True,
-                            f"Account locked due to too many failed attempts. Try again in {remaining // 60} minutes.",
-                        )
-                    else:
-                        # Lockout expired, clear attempts
-                        await asyncio.to_thread(redis_client.delete, redis_key)
+                if attempt_count >= threshold:
+                    # Get most recent attempt timestamp
+                    recent = await asyncio.to_thread(redis_client.zrange, redis_key, -1, -1, withscores=True)
+                    if recent:
+                        last_attempt = recent[0][1]
+                        if (now - last_attempt) < AuthService._LOCKOUT_DURATION:
+                            remaining = int(AuthService._LOCKOUT_DURATION - (now - last_attempt))
+                            # Emit audit log on the first lockout tick (attempt_count == threshold)
+                            if attempt_count == threshold:
+                                AuthService._notify_lockout(account_id=None, ip=client_ip)
+                            return (
+                                True,
+                                f"Account locked due to too many failed attempts. Try again in {remaining // 60} minutes.",
+                            )
+                        else:
+                            # Lockout expired, clear attempts
+                            await asyncio.to_thread(redis_client.delete, redis_key)
 
             return False, None
 
@@ -290,7 +419,7 @@ class AuthService:
             return False, None
 
     @staticmethod
-    async def _record_failed_attempt(email: str) -> None:
+    async def _record_failed_attempt(email: str, client_ip: str | None = None) -> None:
         """
         Record a failed login attempt.
 
@@ -307,17 +436,17 @@ class AuthService:
         try:
             now = time.time()
             key = email.lower()
-            redis_key = f"auth:lockout:{key}"
 
-            # SECURITY: Offload synchronous Redis calls to a thread to avoid
-            # blocking the async event loop.
-            await asyncio.to_thread(redis_client.zadd, redis_key, {str(now): now})
-            await asyncio.to_thread(redis_client.expire, redis_key, AuthService._LOCKOUT_WINDOW + 60)
+            for redis_key, threshold in AuthService._lockout_keys(email, client_ip):
+                # SECURITY: Offload synchronous Redis calls to a thread to avoid
+                # blocking the async event loop.
+                await asyncio.to_thread(redis_client.zadd, redis_key, {str(now): now})
+                await asyncio.to_thread(redis_client.expire, redis_key, AuthService._LOCKOUT_WINDOW + 60)
 
-            # Emit lockout alert when threshold is crossed
-            attempt_count = await asyncio.to_thread(redis_client.zcard, redis_key)
-            if attempt_count >= AuthService._LOCKOUT_THRESHOLD:
-                AuthService._notify_lockout(account_id=key, ip=None)
+                # Emit lockout alert when threshold is crossed
+                attempt_count = await asyncio.to_thread(redis_client.zcard, redis_key)
+                if attempt_count >= threshold:
+                    AuthService._notify_lockout(account_id=key, ip=client_ip)
 
         except Exception as e:
             logger.error(f"SECURITY DEGRADED: Account lockout Redis unavailable — brute force protection disabled: {e}")
@@ -338,12 +467,11 @@ class AuthService:
         logger.warning("Account locked: account_id=%s ip=%s", account_id, ip)
 
     @staticmethod
-    async def _clear_failed_attempts(email: str) -> None:
+    async def _clear_failed_attempts(email: str, client_ip: str | None = None) -> None:
         """Clear failed attempts on successful login."""
         import asyncio
 
-        key = email.lower()
-        redis_key = f"auth:lockout:{key}"
+        redis_keys = [k for k, _ in AuthService._lockout_keys(email, client_ip)]
 
         try:
             redis_client = AuthService._get_redis_client()
@@ -351,13 +479,13 @@ class AuthService:
                 return
             # SECURITY: Offload synchronous Redis call to a thread to avoid
             # blocking the async event loop.
-            await asyncio.to_thread(redis_client.delete, redis_key)
+            await asyncio.to_thread(redis_client.delete, *redis_keys)
         except Exception as e:
             # Non-critical operation - log but don't fail login
             logger.warning(f"Failed to clear login attempts: {e}")
 
     @staticmethod
-    async def authenticate(db: AsyncSession, email: str, password: str) -> Account | None:
+    async def authenticate(db: AsyncSession, email: str, password: str, client_ip: str | None = None) -> Account | None:
         """
         Authenticate a user with email and password.
 
@@ -365,6 +493,7 @@ class AuthService:
             db: Async database session
             email: User email
             password: Plain text password
+            client_ip: Client IP; lockout is tracked per (email, IP) plus a higher per-email ceiling
 
         Returns:
             Account object if authentication successful, None otherwise
@@ -373,7 +502,7 @@ class AuthService:
             ValueError: If account is locked due to too many failed attempts
         """
         # SECURITY: Check if account is locked
-        is_locked, lock_message = await AuthService._check_account_lockout(email)
+        is_locked, lock_message = await AuthService._check_account_lockout(email, client_ip)
         if is_locked:
             raise ValueError(lock_message)
 
@@ -381,15 +510,15 @@ class AuthService:
         account = result.scalar_one_or_none()
 
         if not account:
-            await AuthService._record_failed_attempt(email)
+            await AuthService._record_failed_attempt(email, client_ip)
             return None
 
         if not account.password_hash:
-            await AuthService._record_failed_attempt(email)
+            await AuthService._record_failed_attempt(email, client_ip)
             return None
 
         if not AuthService.verify_password(password, account.password_hash):
-            await AuthService._record_failed_attempt(email)
+            await AuthService._record_failed_attempt(email, client_ip)
             return None
 
         # Check if account is active
@@ -397,7 +526,7 @@ class AuthService:
             return None
 
         # Clear failed attempts on successful login
-        await AuthService._clear_failed_attempts(email)
+        await AuthService._clear_failed_attempts(email, client_ip)
         return account
 
     @staticmethod
@@ -442,9 +571,6 @@ class AuthService:
         )
         db.add(account)
         await db.flush()
-
-        # Extract email domain for auto-assignment
-        email_domain = email.split("@")[-1].lower() if "@" in email else None
 
         # Create tenant if name provided
         if tenant_name:
@@ -565,55 +691,78 @@ class AuthService:
             # Log error but don't fail registration if subscription creation fails
             logger.error(f"Failed to create free subscription for tenant {tenant.id}: {e}")
 
-        # Auto-assign user to company tenant if domain matches
-        if email_domain:
-            try:
-                # Find tenant with matching domain that has auto-assign enabled
-                result = await db.execute(
-                    select(Tenant).filter(
-                        Tenant.domain == email_domain,
-                        Tenant.auto_assign_domain_users == "true",
-                        Tenant.status == TenantStatus.ACTIVE,
-                    )
-                )
-                company_tenant = result.scalar_one_or_none()
-
-                if company_tenant and company_tenant.id != tenant.id:
-                    logger.info(f"Found company tenant {company_tenant.name} for domain {email_domain}")
-
-                    # Check if user is not already a member
-                    result = await db.execute(
-                        select(TenantAccountJoin).filter_by(tenant_id=company_tenant.id, account_id=account.id)
-                    )
-                    existing_membership = result.scalar_one_or_none()
-
-                    if not existing_membership:
-                        # Get member role for company tenant
-                        result = await db.execute(select(Role).filter_by(name="Member", tenant_id=None, is_system=True))
-                        member_role = result.scalar_one_or_none()
-
-                        if not member_role:
-                            result = await db.execute(
-                                select(Role).filter_by(name="member", tenant_id=None, is_system=True)
-                            )
-                            member_role = result.scalar_one_or_none()
-
-                        # Add user as member of company tenant
-                        company_membership = TenantAccountJoin(
-                            tenant_id=company_tenant.id,
-                            account_id=account.id,
-                            role=AccountRole.NORMAL,
-                            role_id=member_role.id if member_role else None,
-                            joined_at=datetime.now(UTC).isoformat(),
-                        )
-                        db.add(company_membership)
-                        await db.commit()
-                        logger.info(f"Auto-assigned user {email} to company tenant {company_tenant.name}")
-            except Exception as e:
-                logger.error(f"Error auto-assigning user to company tenant: {e}")
-                # Don't fail registration if auto-assignment fails
+        # SECURITY: domain-based workspace auto-join happens only after the email address
+        # is verified (see verify_email), never for an unverified sign-up.
 
         return account, tenant
+
+    @staticmethod
+    async def auto_assign_domain_tenant(db: AsyncSession, account: Account) -> Tenant | None:
+        """
+        Join a VERIFIED email address to the workspace that claimed its domain.
+
+        Only accounts whose email ownership has been proven (email_verified_at) are joined,
+        always with the NORMAL role. The claim is honoured only while an owner of the
+        claiming workspace has a VERIFIED email on that domain and the domain is not a
+        public mailbox provider, so a workspace cannot capture another organisation's
+        sign-ups by claiming its domain. Never raises; returns the joined tenant.
+        """
+        domain = email_domain(account.email)
+        if not domain or is_public_email_domain(domain) or not verified_email_on_domain(account, domain):
+            return None
+
+        try:
+            result = await db.execute(
+                select(Tenant).filter(
+                    Tenant.domain == domain,
+                    Tenant.auto_assign_domain_users == "true",
+                    Tenant.status == TenantStatus.ACTIVE,
+                )
+            )
+            company_tenant = result.scalar_one_or_none()
+            if company_tenant is None:
+                return None
+
+            result = await db.execute(
+                select(Account)
+                .join(TenantAccountJoin, TenantAccountJoin.account_id == Account.id)
+                .filter(TenantAccountJoin.tenant_id == company_tenant.id, TenantAccountJoin.role == AccountRole.OWNER)
+            )
+            if not any(verified_email_on_domain(owner, domain) for owner in result.scalars().all()):
+                logger.warning(
+                    "Domain auto-join skipped: no owner of tenant %s has a verified @%s email",
+                    company_tenant.id,
+                    domain,
+                )
+                return None
+
+            result = await db.execute(
+                select(TenantAccountJoin).filter_by(tenant_id=company_tenant.id, account_id=account.id)
+            )
+            if result.scalar_one_or_none() is not None:
+                return None
+
+            result = await db.execute(select(Role).filter_by(name="Member", tenant_id=None, is_system=True))
+            member_role = result.scalar_one_or_none()
+            if not member_role:
+                result = await db.execute(select(Role).filter_by(name="member", tenant_id=None, is_system=True))
+                member_role = result.scalar_one_or_none()
+
+            db.add(
+                TenantAccountJoin(
+                    tenant_id=company_tenant.id,
+                    account_id=account.id,
+                    role=AccountRole.NORMAL,
+                    role_id=member_role.id if member_role else None,
+                    joined_at=datetime.now(UTC).isoformat(),
+                )
+            )
+            await db.commit()
+            logger.info("Auto-assigned account %s to company tenant %s", account.id, company_tenant.id)
+            return company_tenant
+        except Exception as e:
+            logger.error(f"Error auto-assigning user to company tenant: {e}")
+            return None
 
     @staticmethod
     async def get_account_tenants(db: AsyncSession, account_id: uuid.UUID) -> list[dict]:
@@ -635,6 +784,7 @@ class AuthService:
             .join(Tenant, Tenant.id == TenantAccountJoin.tenant_id)
             .where(TenantAccountJoin.account_id == account_id, Tenant.status == TenantStatus.ACTIVE)
             .options(selectinload(TenantAccountJoin.tenant))
+            .order_by(TenantAccountJoin.created_at, TenantAccountJoin.id)
         )
         memberships = list(result.scalars().all())
 
@@ -817,6 +967,8 @@ class AuthService:
         account.auth_version = (account.auth_version or 0) + 1
         account.reset_token = None
         account.reset_token_expires_at = None
+        # The reset link is only ever emailed to the account's address, so using it proves ownership
+        account.email_verified_at = datetime.now(UTC).isoformat()
 
         # Prepend new hash to history, keep only 12 most recent
         updated_history = [new_hash] + history
@@ -875,8 +1027,8 @@ class AuthService:
 
         # Get tenant_id from account's first tenant membership
         tenant_id = None
-        result = await db.execute(select(TenantAccountJoin).filter_by(account_id=account.id))
-        membership = result.scalar_one_or_none()
+        result = await db.execute(select(TenantAccountJoin).filter_by(account_id=account.id).limit(1))
+        membership = result.scalars().first()
         if membership:
             tenant_id = membership.tenant_id
 
@@ -908,7 +1060,8 @@ class AuthService:
         account = result.scalar_one_or_none()
 
         if not account:
-            return None
+            # The same link format confirms a requested email change (sent to the new address)
+            return await AuthService.confirm_email_change(db, token)
 
         # SECURITY: Check verification link expiry (72 hours)
         if account.email_verification_sent_at:
@@ -927,12 +1080,16 @@ class AuthService:
 
         # Mark email as verified and activate account
         account.email_verification_token = None
+        account.email_verified_at = datetime.now(UTC).isoformat()
 
         # Activate account
         account.status = AccountStatus.ACTIVE
 
         await db.commit()
         await db.refresh(account)
+
+        # Email ownership is now proven — honour a verified-owner domain claim
+        await AuthService.auto_assign_domain_tenant(db, account)
 
         # Queue welcome email
         try:
@@ -945,6 +1102,109 @@ class AuthService:
         except Exception as e:
             logger.error(f"Failed to queue welcome email: {e}")
 
+        return account
+
+    EMAIL_CHANGE_TTL_HOURS = 24
+
+    @staticmethod
+    async def email_in_use(db: AsyncSession, email: str, exclude_account_id: uuid.UUID | None = None) -> bool:
+        """Case-insensitive: is ``email`` another account's address or its unexpired pending address?"""
+        from sqlalchemy import and_, func, or_
+
+        wanted = email.strip().lower()
+        stmt = select(Account.id).where(
+            or_(
+                func.lower(Account.email) == wanted,
+                and_(
+                    func.lower(Account.pending_email) == wanted,
+                    Account.pending_email_expires_at > datetime.now(UTC).isoformat(),
+                ),
+            )
+        )
+        if exclude_account_id is not None:
+            stmt = stmt.where(Account.id != exclude_account_id)
+        result = await db.execute(stmt.limit(1))
+        return result.scalar_one_or_none() is not None
+
+    @staticmethod
+    async def request_email_change(db: AsyncSession, account: Account, new_email: str) -> str:
+        """
+        Start a two-step email change: remember the new address and return the confirmation token.
+
+        ``account.email`` is NOT changed here; it changes only in confirm_email_change, once the
+        link sent to the new address is opened. The caller commits and sends the emails.
+
+        Raises:
+            ValueError: if the address belongs to (or is pending for) another account
+        """
+        new_email = new_email.strip()
+        if await AuthService.email_in_use(db, new_email, exclude_account_id=account.id):
+            raise ValueError("This email address cannot be used")
+
+        token = AuthService.generate_verification_token()
+        account.pending_email = new_email
+        account.pending_email_token = AuthService.hash_token(token)
+        account.pending_email_expires_at = (
+            datetime.now(UTC) + timedelta(hours=AuthService.EMAIL_CHANGE_TTL_HOURS)
+        ).isoformat()
+        return token
+
+    @staticmethod
+    async def confirm_email_change(db: AsyncSession, token: str) -> Account | dict | None:
+        """
+        Complete an email change with the token sent to the new address.
+
+        Returns:
+            The account on success, None for an unknown token, or the same
+            ``verification_link_expired`` error dict verify_email returns.
+        """
+        if not token:
+            return None
+        result = await db.execute(
+            select(Account).filter_by(pending_email_token=AuthService.hash_token(token)).with_for_update()
+        )
+        account = result.scalar_one_or_none()
+        if not account or not account.pending_email:
+            return None
+
+        expired = True
+        if account.pending_email_expires_at:
+            expires_at = datetime.fromisoformat(account.pending_email_expires_at)
+            if expires_at.tzinfo is None:
+                expires_at = expires_at.replace(tzinfo=UTC)
+            expired = datetime.now(UTC) > expires_at
+        new_email = account.pending_email
+        # The address may have been taken while the link was outstanding
+        taken = not expired and await AuthService.email_in_use(db, new_email, exclude_account_id=account.id)
+
+        account.pending_email = None
+        account.pending_email_token = None
+        account.pending_email_expires_at = None
+        if expired or taken or account.status != AccountStatus.ACTIVE:
+            await db.commit()
+            return {
+                "error": "verification_link_expired",
+                "message": "This confirmation link has expired or can no longer be used. Please request the change again.",
+            }
+
+        old_email = account.email
+        account.email = new_email
+        account.email_verified_at = datetime.now(UTC).isoformat()
+        await db.commit()
+        await db.refresh(account)
+        logger.info("Email change confirmed for account %s (was %s)", account.id, old_email)
+
+        try:
+            from src.config.redis import get_redis_async
+
+            redis = get_redis_async()
+            if redis:
+                await redis.delete(f"me:{account.id}")
+        except Exception:
+            logger.debug("Could not clear cached /auth/me", exc_info=True)
+
+        # The new address is proven — honour a verified-owner domain claim for it
+        await AuthService.auto_assign_domain_tenant(db, account)
         return account
 
     @staticmethod
@@ -1027,8 +1287,8 @@ class AuthService:
             from src.services.activity.activity_log_service import ActivityLogService
 
             tenant_id = None
-            result = await db.execute(select(TenantAccountJoin).filter_by(account_id=account_id))
-            membership = result.scalar_one_or_none()
+            result = await db.execute(select(TenantAccountJoin).filter_by(account_id=account_id).limit(1))
+            membership = result.scalars().first()
             if membership:
                 tenant_id = membership.tenant_id
 
@@ -1043,3 +1303,147 @@ class AuthService:
             logger.warning(f"Failed to write mfa_backup_code_used audit log: {_audit_exc}")
 
         return True
+
+
+def _has_totp(account) -> bool:
+    enabled = getattr(account, "two_factor_enabled", False)
+    if isinstance(enabled, str):
+        enabled = enabled.lower() == "true"
+    return bool(enabled) and bool(getattr(account, "two_factor_secret", None))
+
+
+async def enforce_login_policies(
+    db: AsyncSession,
+    account: Account,
+    client_ip: str | None,
+    *,
+    tenant_id: uuid.UUID | str,
+    sso_tenant_id: uuid.UUID | str | None = None,
+) -> None:
+    """
+    Apply ONE tenant's security policies before a session is issued for (or switched into) it.
+
+    Policies are evaluated for the tenant the token will be scoped to, so one workspace's
+    policy never locks an account out of its other workspaces.
+
+    - force_saml: only a session opened by this tenant's own IdP (``sso_tenant_id``) may enter.
+    - mfa_required: the account must have TOTP configured (it is then challenged at sign-in);
+      a session opened by this tenant's IdP is exempt — MFA is the IdP's responsibility.
+    - console_ip_allowlist: the client IP must match a non-empty allowlist (null / [] = no allowlist).
+
+    Fails closed (503) if the policies cannot be read.
+
+    Raises:
+        HTTPException: 403 when a policy refuses the sign-in, 503 when policies are unavailable.
+    """
+    from fastapi import HTTPException, status
+
+    from src.models.saml_config import SAMLConfig
+    from src.services.agent_api.api_key_service import AgentApiKeyService
+
+    tenant_id = uuid.UUID(str(tenant_id))
+    via_tenant_sso = sso_tenant_id is not None and str(sso_tenant_id) == str(tenant_id)
+
+    try:
+        if not via_tenant_sso:
+            saml_result = await db.execute(
+                select(SAMLConfig.id)
+                .filter(
+                    SAMLConfig.tenant_id == tenant_id,
+                    SAMLConfig.is_active.is_(True),
+                    SAMLConfig.force_saml.is_(True),
+                )
+                .limit(1)
+            )
+            if saml_result.scalar_one_or_none() is not None:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail={
+                        "code": "saml_required",
+                        "message": "This organization requires SAML SSO. Please sign in via your identity provider.",
+                    },
+                )
+
+        tenant_result = await db.execute(select(Tenant).filter(Tenant.id == tenant_id))
+        tenant = tenant_result.scalar_one_or_none()
+        if tenant is None:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Workspace is not available")
+
+        if not via_tenant_sso and str(tenant.mfa_required).lower() == "true" and not _has_totp(account):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail={
+                    "code": "mfa_setup_required",
+                    "message": "Your organization requires two-factor authentication. Please set up 2FA in your profile first.",
+                },
+            )
+
+        allowlist = tenant.console_ip_allowlist
+        if isinstance(allowlist, list | tuple) and len(allowlist) > 0:
+            if not AgentApiKeyService._ip_matches_allowlist(client_ip or "", list(allowlist)):
+                logger.warning("Login blocked by IP allowlist for tenant %s: client_ip=%s", tenant.id, client_ip)
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail={
+                        "code": "ip_not_allowed",
+                        "message": "Access denied: your IP address is not allowed for this workspace",
+                    },
+                )
+    except HTTPException:
+        raise
+    except Exception:
+        logger.exception("Error checking tenant %s login policies for account %s", tenant_id, account.id)
+        raise HTTPException(status_code=503, detail="Authentication policy is temporarily unavailable")
+
+
+def _policy_code(exc) -> str:
+    return exc.detail.get("code", "") if isinstance(exc.detail, dict) else ""
+
+
+async def select_login_tenant(
+    db: AsyncSession,
+    account: Account,
+    client_ip: str | None,
+    *,
+    preferred_tenant_id: uuid.UUID | str | None = None,
+) -> tuple[uuid.UUID | None, bool]:
+    """
+    Pick the workspace a new (non-SSO) session opens in: the first of the account's active
+    workspaces — ``preferred_tenant_id`` first — whose login policies accept this sign-in.
+
+    Returns:
+        (tenant_id, mfa_setup_required). ``(None, False)`` for an account with no workspace.
+        ``(None, True)`` when every workspace refuses and at least one only lacks 2FA setup:
+        the caller issues a tenant-less session restricted to setting up 2FA.
+
+    Raises:
+        HTTPException: the preferred (else first) workspace's refusal when none accepts.
+    """
+    from fastapi import HTTPException
+
+    try:
+        tenants = await AuthService.get_account_tenants(db, account.id)
+        tenant_ids = [str(t["tenant_id"]) for t in tenants]
+    except Exception:
+        # Fail closed: never issue a session when the workspaces (and their policies) cannot be read
+        logger.exception("Error listing workspaces for login of account %s", account.id)
+        raise HTTPException(status_code=503, detail="Authentication policy is temporarily unavailable")
+    if not tenant_ids:
+        return None, False
+    if preferred_tenant_id is not None and str(preferred_tenant_id) in tenant_ids:
+        tenant_ids.remove(str(preferred_tenant_id))
+        tenant_ids.insert(0, str(preferred_tenant_id))
+
+    errors: list[HTTPException] = []
+    for tid in tenant_ids:
+        try:
+            await enforce_login_policies(db, account, client_ip, tenant_id=tid)
+            return uuid.UUID(tid), False
+        except HTTPException as exc:
+            if exc.status_code != 403:
+                raise
+            errors.append(exc)
+
+    if any(_policy_code(exc) == "mfa_setup_required" for exc in errors):
+        return None, True
+    raise errors[0]

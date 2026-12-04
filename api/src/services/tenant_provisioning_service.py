@@ -11,6 +11,9 @@ Rules that keep this safe:
   are copied: never LLM keys, tool credentials, OAuth links or knowledge-base links.
 - Billing happens outside Synkora. The manager tells Synkora which plan a customer is on and for
   which period; Synkora enforces the plan's allowances.
+- Only a manager a platform operator has approved (``external_billing`` or ``can_manage_tenants``) may put a
+  customer on a paid plan, change its plan, or report a renewal. Any other manager (every tenant can create a
+  platform key for itself) can only create customers on the free plan, with no credit grant.
 """
 
 import logging
@@ -29,7 +32,7 @@ from src.config import settings
 from src.models.agent import Agent
 from src.models.agent_api_key import AgentApiKey
 from src.models.agent_llm_config import AgentLLMConfig
-from src.models.subscription_plan import SubscriptionPlan
+from src.models.subscription_plan import PlanTier, SubscriptionPlan
 from src.models.tenant import Tenant, TenantPlan, TenantStatus, TenantType
 from src.models.tenant_subscription import BillingCycle, SubscriptionStatus, TenantSubscription
 from src.services.agent_api.api_key_service import AgentApiKeyService
@@ -108,6 +111,26 @@ class TenantProvisioningService:
         self.manager = manager
         self.subscriptions = SubscriptionService(db)
 
+    @property
+    def may_assign_paid_plans(self) -> bool:
+        """
+        True when a platform operator has approved this manager to say what its customers pay for: the tenant is set
+        to external billing, or enabled for tenant management. A platform key alone does not count, because any
+        tenant's admin can create one.
+        """
+        return bool(self.manager.external_billing or self.manager.can_manage_tenants)
+
+    @staticmethod
+    def _is_free_plan(plan: SubscriptionPlan) -> bool:
+        return plan.tier == PlanTier.FREE and not plan.price_monthly and not plan.price_yearly
+
+    def _require_paid_plan_approval(self, action: str) -> None:
+        if not self.may_assign_paid_plans:
+            raise ProvisioningError(
+                f"{action} needs external billing to be enabled for your workspace. Ask a platform administrator.",
+                403,
+            )
+
     # ---- tenants -------------------------------------------------------------------------------
 
     async def get_managed(self, tenant_id: uuid.UUID) -> Tenant:
@@ -148,6 +171,12 @@ class TenantProvisioningService:
         if external_ref:
             await self._ensure_external_ref_free(external_ref)
         plan_row = await self._resolve_plan(plan) if plan else None
+        if plan_row is not None and not self.may_assign_paid_plans:
+            if not self._is_free_plan(plan_row):
+                self._require_paid_plan_approval("Creating a workspace on a paid plan")
+            # The free plan is what a workspace without a subscription is on anyway. Starting a subscription
+            # here would grant the plan's monthly credits again for every workspace created.
+            plan_row = None
 
         tenant = Tenant(
             name=name,
@@ -334,6 +363,21 @@ class TenantProvisioningService:
         period_start, period_end = self._clean_period(period_start, period_end)
         new_status = self._parse_status(status)
         plan_row = await self._resolve_plan(plan) if plan else None
+        if not self.may_assign_paid_plans:
+            # Without operator approval a manager may only restrict a customer: suspend it, cancel it, or set it
+            # to cancel at the end of the period. Everything else hands out paid allowances or credits.
+            restricting = new_status in (SubscriptionStatus.SUSPENDED, SubscriptionStatus.CANCELLED)
+            grants = (
+                plan_row is not None
+                or renew
+                or cycle is not None
+                or period_start is not None
+                or period_end is not None
+                or cancel_at_period_end is False
+                or (new_status is not None and not restricting)
+            )
+            if grants:
+                self._require_paid_plan_approval("Changing a workspace's plan, period or renewal")
 
         subscription = await self._latest_subscription(tenant.id)
         if subscription is None:

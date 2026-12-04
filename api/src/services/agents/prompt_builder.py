@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.models.agent import Agent
 from src.models.agent_context_file import AgentContextFile
+from src.services.security.output_sanitizer import wrap_untrusted
 
 logger = logging.getLogger(__name__)
 
@@ -347,9 +348,7 @@ class SystemPromptBuilder:
                     extracted_text = extracted_text[:remaining_length] + "\n\n[Content truncated due to length limit]"
 
             filename = context_file.get("filename", "unknown")
-            context_parts.append(
-                f'<context-document source="{filename}" trust="low">\n{extracted_text}\n</context-document>'
-            )
+            context_parts.append(wrap_untrusted("context-document", extracted_text, filename))
             total_length += len(extracted_text)
 
         # Add closing separator
@@ -399,9 +398,7 @@ class SystemPromptBuilder:
             filename = context_file.get("filename", "unknown")
             text_length = len(extracted_text)
             context_parts.append(f"\n{'─' * 80}\n📄 {filename} ({text_length:,} chars)\n{'─' * 80}\n")
-            context_parts.append(
-                f'<context-document-preview source="{filename}" trust="low">\n{preview}\n</context-document-preview>'
-            )
+            context_parts.append(wrap_untrusted("context-document-preview", preview, filename))
             total_length += len(preview)
             shown += 1
 

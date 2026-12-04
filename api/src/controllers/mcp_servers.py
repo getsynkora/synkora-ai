@@ -14,7 +14,8 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.database import get_async_db
-from src.middleware.auth_middleware import get_current_tenant_id
+from src.middleware.auth_middleware import get_current_tenant_id, require_role
+from src.models import AccountRole
 from src.models.mcp_server import MCPServer
 
 router = APIRouter(prefix="/api/v1/mcp", tags=["mcp"])
@@ -120,6 +121,7 @@ async def create_mcp_server(
     request: CreateMCPServerRequest,
     tenant_id: uuid.UUID = Depends(get_current_tenant_id),
     db: AsyncSession = Depends(get_async_db),
+    _: None = Depends(require_role(AccountRole.ADMIN)),
 ):
     """Create a new MCP server"""
     try:
@@ -175,6 +177,7 @@ async def update_mcp_server(
     request: UpdateMCPServerRequest,
     tenant_id: uuid.UUID = Depends(get_current_tenant_id),
     db: AsyncSession = Depends(get_async_db),
+    _: None = Depends(require_role(AccountRole.ADMIN)),
 ):
     """Update an MCP server"""
     try:
@@ -244,6 +247,7 @@ async def delete_mcp_server(
     server_id: str,
     tenant_id: uuid.UUID = Depends(get_current_tenant_id),
     db: AsyncSession = Depends(get_async_db),
+    _: None = Depends(require_role(AccountRole.ADMIN)),
 ):
     """Delete an MCP server"""
     try:

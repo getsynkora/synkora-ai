@@ -378,7 +378,13 @@ async def internal_recall_summarize_meeting(
                 if db and knowledge_base_id:
                     from src.models.knowledge_base import KnowledgeBase
 
-                    kb_result = await db.execute(select(KnowledgeBase).filter(KnowledgeBase.id == knowledge_base_id))
+                    tenant_id = getattr(runtime_context, "tenant_id", None)
+                    kb_result = await db.execute(
+                        select(KnowledgeBase).filter(
+                            KnowledgeBase.id == knowledge_base_id,
+                            KnowledgeBase.tenant_id == tenant_id,
+                        )
+                    )
                     kb = kb_result.scalar_one_or_none()
                     if kb:
                         # Add document to knowledge base

@@ -279,6 +279,8 @@ async def chat_stream(
         logger.warning(f"Preflight agent load failed, skipping billing/paywall: {_agent_load_err}")
 
     # BILLING: Validate billing requirements before processing chat
+    # True only once the pre-check below has run and passed; otherwise the stream runs the check itself.
+    billing_prechecked = False
     try:
         from src.helpers.chat_helpers import validate_conversation_id
         from src.services.billing import ChatBillingService
@@ -337,6 +339,7 @@ async def chat_stream(
                         **(billing_result.error.details or {}),
                     },
                 )
+            billing_prechecked = True
     except HTTPException:
         raise
     except Exception as e:
@@ -434,6 +437,7 @@ async def chat_stream(
             tenant_id=tenant_id,
             voice_mode=request.voice_mode,
             language=request.language,
+            billing_prechecked=billing_prechecked,
         ),
         media_type="text/event-stream",
         headers={
@@ -548,6 +552,8 @@ async def _ws_chat_pipeline(
         logger.warning("WS preflight agent load failed: %s", _ws_agent_err)
 
     # ── Billing validation ───────────────────────────────────────────────────
+    # True only once the pre-check below has run and passed; otherwise the stream runs the check itself.
+    billing_prechecked = False
     try:
         from src.services.billing import ChatBillingService
 
@@ -597,6 +603,7 @@ async def _ws_chat_pipeline(
                     }
                 )
                 return
+            billing_prechecked = True
     except Exception as _billing_err:
         # Fail open for non-critical billing errors (same behaviour as SSE endpoint)
         logger.warning("WS billing validation error: %s", _billing_err)
@@ -669,6 +676,7 @@ async def _ws_chat_pipeline(
         user_id=str(current_account.id),
         tenant_id=tenant_id,
         language=language,
+        billing_prechecked=billing_prechecked,
     ):
         # sse_frame = "data: {...}\n\n" — strip SSE framing for WebSocket
         json_str = sse_frame.removeprefix("data: ").rstrip("\n")

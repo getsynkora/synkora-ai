@@ -442,10 +442,23 @@ class TestDOFunctionsBackend:
 # ─────────────────────────────────────────────────────────────────────────────
 
 
+def _signed(task_id: str, secret: str = "test-invocation-secret") -> dict:
+    """A correctly signed invocation; handlers refuse to run without a configured secret."""
+    import hashlib
+    import hmac as hmac_mod
+    from datetime import UTC, datetime
+
+    # Handlers only accept invocations signed within the last 5 minutes.
+    timestamp = datetime.now(UTC).isoformat()
+    sig = hmac_mod.new(secret.encode(), f"{task_id}:{timestamp}".encode(), hashlib.sha256).hexdigest()
+    return {"task_id": task_id, "task_type": "agent_task", "timestamp": timestamp, "signature": sig}
+
+
 class TestLambdaHandler:
-    def test_handler_sets_direct_execution_flag(self):
+    def test_handler_sets_direct_execution_flag(self, monkeypatch):
         """Handler must set SYNKORA_DIRECT_EXECUTION before calling executor."""
         os.environ.pop("SYNKORA_DIRECT_EXECUTION", None)
+        monkeypatch.setenv("LAMBDA_INVOCATION_SECRET", "test-invocation-secret")
 
         with patch("src.tasks.scheduled_tasks.execute_scheduled_task", return_value={"status": "ok"}) as mock_exec:
             from src.handlers.lambda_handler import handler
@@ -458,10 +471,21 @@ class TestLambdaHandler:
 
             mock_exec.side_effect = side_effect
 
-            event = {"task_id": "t-001", "task_type": "agent_task", "timestamp": "", "signature": ""}
-            result = handler(event, context=None)
+            result = handler(_signed("t-001"), context=None)
 
         assert result["statusCode"] == 200
+
+    def test_handler_rejects_when_secret_missing(self, monkeypatch):
+        """Without LAMBDA_INVOCATION_SECRET the handler fails closed, even for a well-formed event."""
+        monkeypatch.delenv("LAMBDA_INVOCATION_SECRET", raising=False)
+
+        with patch("src.tasks.scheduled_tasks.execute_scheduled_task") as mock_exec:
+            from src.handlers.lambda_handler import handler
+
+            result = handler(_signed("t-001"), context=None)
+
+        assert result["statusCode"] == 503
+        mock_exec.assert_not_called()
 
     def test_handler_rejects_missing_task_id(self):
         from src.handlers.lambda_handler import handler
@@ -493,10 +517,12 @@ class TestLambdaHandler:
         secret = "correct-secret"
         monkeypatch.setenv("LAMBDA_INVOCATION_SECRET", secret)
 
+        from datetime import UTC, datetime
+
         from src.services.agents.execution_backends.lambda_backend import LambdaBackend
 
         task_id = "t-hmac"
-        timestamp = "2026-04-26T00:00:00+00:00"
+        timestamp = datetime.now(UTC).isoformat()
         sig = LambdaBackend.verify_signature.__func__ if False else None  # not needed
         # Build a valid signature directly
         import hashlib
@@ -521,6 +547,7 @@ class TestLambdaHandler:
 class TestDOFunctionsHandler:
     def test_handler_rejects_when_direct_execution_not_set(self, monkeypatch):
         monkeypatch.delenv("SYNKORA_DIRECT_EXECUTION", raising=False)
+        monkeypatch.setenv("DO_FUNCTIONS_INVOCATION_SECRET", "test-invocation-secret")
 
         from importlib import reload
 
@@ -528,12 +555,13 @@ class TestDOFunctionsHandler:
 
         reload(doh)
 
-        result = doh.main({"task_id": "t-001", "task_type": "agent_task"})
+        result = doh.main(_signed("t-001"))
         assert result["statusCode"] == 500
         assert "SYNKORA_DIRECT_EXECUTION" in result["body"]
 
     def test_handler_executes_when_flag_set(self, monkeypatch):
         monkeypatch.setenv("SYNKORA_DIRECT_EXECUTION", "true")
+        monkeypatch.setenv("DO_FUNCTIONS_INVOCATION_SECRET", "test-invocation-secret")
 
         with patch("src.tasks.scheduled_tasks.execute_scheduled_task", return_value={"status": "ok"}):
             from importlib import reload
@@ -542,9 +570,21 @@ class TestDOFunctionsHandler:
 
             reload(doh)
 
-            result = doh.main({"task_id": "t-001", "task_type": "agent_task"})
+            result = doh.main(_signed("t-001"))
 
         assert result["statusCode"] == 200
+
+    def test_handler_rejects_when_secret_missing(self, monkeypatch):
+        monkeypatch.setenv("SYNKORA_DIRECT_EXECUTION", "true")
+        monkeypatch.delenv("DO_FUNCTIONS_INVOCATION_SECRET", raising=False)
+
+        with patch("src.tasks.scheduled_tasks.execute_scheduled_task") as mock_exec:
+            import src.handlers.do_functions_handler as doh
+
+            result = doh.main(_signed("t-001"))
+
+        assert result["statusCode"] == 503
+        mock_exec.assert_not_called()
 
     def test_handler_rejects_missing_task_id(self, monkeypatch):
         monkeypatch.setenv("SYNKORA_DIRECT_EXECUTION", "true")

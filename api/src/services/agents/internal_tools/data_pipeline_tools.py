@@ -15,6 +15,7 @@ import csv
 import io
 import logging
 import os
+import re
 from datetime import UTC, datetime
 from typing import Any
 
@@ -24,6 +25,37 @@ logger = logging.getLogger(__name__)
 _BATCH_SIZE_MIN = 50
 _BATCH_SIZE_MAX = 2000
 _DEFAULT_BATCH_SIZE = 500
+
+# Object keys are interpolated into DuckDB SQL (table functions take no bind parameters),
+# so only a conservative character set is accepted.
+_SAFE_KEY_RE = re.compile(r"^[A-Za-z0-9/._-]+$")
+
+
+def _resolve_filter_s3_url(value: str, bucket: str, tenant_id: str) -> str:
+    """Return s3://<bucket>/<key> for an object inside the tenant's own storage; raise ValueError otherwise."""
+    from src.services.security.tenant_storage import tenant_object_key
+
+    key = tenant_object_key(value.strip(), bucket, tenant_id)
+    if not _SAFE_KEY_RE.fullmatch(key):
+        raise ValueError("Storage object name contains unsupported characters")
+    return f"s3://{bucket}/{key}"
+
+
+def _resolve_output_key(value: str | None, tenant_id: str) -> str:
+    """Force the output object under analysis/<tenant_id>/ with a safe relative name."""
+    tenant_prefix = f"analysis/{tenant_id}/"
+    if not value:
+        ts = datetime.now(UTC).strftime("%Y%m%d_%H%M%S")
+        return f"{tenant_prefix}{ts}_results.csv"
+    name = value.strip().lstrip("/")
+    for prefix in (tenant_prefix, "analysis/"):
+        if name.startswith(prefix):
+            name = name[len(prefix) :]
+            break
+    parts = name.split("/")
+    if not name or not _SAFE_KEY_RE.fullmatch(name) or any(p in {"", ".", ".."} for p in parts):
+        raise ValueError("output_s3_key may only contain letters, digits, '/', '.', '_' and '-'")
+    return tenant_prefix + name
 
 
 async def _duckdb_read_column(s3_url: str, column: str) -> list[Any]:
@@ -50,13 +82,19 @@ async def _duckdb_read_column(s3_url: str, column: str) -> list[Any]:
             if access_key and secret_key:
                 conn.execute(f"SET s3_access_key_id='{access_key.replace(chr(39), chr(39) * 2)}'")
                 conn.execute(f"SET s3_secret_access_key='{secret_key.replace(chr(39), chr(39) * 2)}'")
-                conn.execute(f"SET s3_region='{region}'")
+                conn.execute(f"SET s3_region='{region.replace(chr(39), chr(39) * 2)}'")
 
             if endpoint:
                 host = endpoint.replace("https://", "").replace("http://", "").rstrip("/")
-                conn.execute(f"SET s3_endpoint='{host}'")
+                conn.execute(f"SET s3_endpoint='{host.replace(chr(39), chr(39) * 2)}'")
                 conn.execute("SET s3_use_ssl=false")
                 conn.execute("SET s3_url_style='path'")
+
+            # Only the validated S3 object may be read: no local files, no further config changes.
+            conn.execute("SET disabled_filesystems='LocalFileSystem'")
+            conn.execute("SET autoinstall_known_extensions=false")
+            conn.execute("SET autoload_known_extensions=false")
+            conn.execute("SET lock_configuration=true")
 
             url_lower = s3_url.lower()
             if url_lower.endswith(".parquet"):
@@ -126,10 +164,11 @@ async def query_database_to_s3(
         connection_id:      UUID of the database connection to query (from internal_list_database_connections).
         query:              SQL to execute. For batch mode, include a placeholder like
                             WHERE user_id IN ({values}) — the tool replaces {values} each batch.
-        output_s3_key:      S3 key for the output CSV, e.g. "analysis/results_2026_06_03.csv".
-                            Auto-generated under "analysis/" if not provided.
-        filter_from_s3_url: S3 URL of the uploaded file containing filter values, e.g.
-                            "s3://synkora-storage/data-uploads/.../users.csv".
+        output_s3_key:      Name for the output CSV, e.g. "results_2026_06_03.csv". Always stored
+                            under "analysis/<tenant_id>/"; auto-generated if not provided.
+        filter_from_s3_url: S3 URL (or key) of the tenant's uploaded file containing filter values, e.g.
+                            "s3://synkora-storage/data-uploads/<tenant_id>/.../users.csv". Must be in the
+                            tenant's own storage.
                             Required for batch mode.
         filter_column:      Column name in the uploaded file to use as filter values,
                             e.g. "user_id" or "email". Required when filter_from_s3_url is set.
@@ -157,6 +196,7 @@ async def query_database_to_s3(
     from src.services.agents.internal_tools.database_tools import (
         _execute_generic_query,
         _execute_postgresql_query,
+        _write_guard_error,
     )
     from src.services.storage.s3_storage import get_s3_storage
 
@@ -215,14 +255,22 @@ async def query_database_to_s3(
             ),
         }
 
+    # Same read-only guard as internal_query_database ({values} becomes a literal list at run time).
+    if guard_error := _write_guard_error(str(connection.database_type), query.replace("{values}", "NULL")):
+        return {"success": False, "error": guard_error}
+
     batch_size = max(_BATCH_SIZE_MIN, min(_BATCH_SIZE_MAX, int(batch_size)))
 
-    # --- Auto-generate output_s3_key if not provided ---
-    if not output_s3_key:
-        ts = datetime.now(UTC).strftime("%Y%m%d_%H%M%S")
-        output_s3_key = f"analysis/{tenant_id}/{ts}_results.csv"
-    elif not output_s3_key.startswith("analysis/"):
-        output_s3_key = f"analysis/{output_s3_key}"
+    s3 = get_s3_storage()
+
+    # --- Output always lands under analysis/<tenant_id>/ ---
+    try:
+        tenant_str = str(UUID(str(tenant_id)))
+        output_s3_key = _resolve_output_key(output_s3_key, tenant_str)
+        if use_batching:
+            filter_from_s3_url = _resolve_filter_s3_url(filter_from_s3_url, s3.bucket_name, tenant_str)  # type: ignore[arg-type]
+    except ValueError as exc:
+        return {"success": False, "error": f"Invalid storage location: {exc}"}
 
     # --- Helper: run one SQL query on the connection ---
     db_type = str(connection.database_type).upper()
@@ -264,6 +312,9 @@ async def query_database_to_s3(
         # Step 2: query DB in batches
         for idx, batch in enumerate(batches):
             sql = query.replace("{values}", _sql_value_list(batch))
+            # Re-check with the real values: a crafted value must not turn the query into a write.
+            if guard_error := _write_guard_error(str(connection.database_type), sql):
+                return {"success": False, "error": f"Filter values produced an unsafe query: {guard_error}"}
             qr = await _run(sql)
 
             if not qr.get("success"):
@@ -308,8 +359,6 @@ async def query_database_to_s3(
     writer.writeheader()
     writer.writerows(all_rows)
     csv_bytes = buf.getvalue().encode("utf-8")
-
-    s3 = get_s3_storage()
 
     def _upload():
         upload_result = s3.upload_file(

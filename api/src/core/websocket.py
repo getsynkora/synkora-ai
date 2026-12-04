@@ -288,19 +288,41 @@ class ConnectionManager:
         self,
         message: dict[str, Any],
         exclude: set[UUID] | None = None,
+        *,
+        tenant_id: UUID | str | None = None,
     ) -> None:
         """
-        Broadcast message to all connected users.
+        Broadcast message to the connected users of one tenant.
+
+        SECURITY: a tenant is required. There is no "everyone" broadcast: a call without tenant_id sends
+        nothing (and logs), so an event can never reach another tenant's dashboards.
 
         Args:
             message: Message to broadcast
             exclude: Set of user IDs to exclude from broadcast
+            tenant_id: Tenant whose connections receive the message
         """
-        exclude = exclude or set()
+        if not tenant_id:
+            logger.warning(
+                "WebSocket broadcast without tenant_id refused (type=%s)",
+                message.get("type") if isinstance(message, dict) else None,
+            )
+            return
+        await self._send_to_tenant_local(message, str(tenant_id), exclude or set())
 
-        for user_id in list(self.active_connections.keys()):
-            if user_id not in exclude:
-                await self.send_to_user(message, user_id)
+    async def _send_to_tenant_local(self, message: dict[str, Any], tenant_id: str, exclude: set[UUID]) -> None:
+        """Send to this process's connections that were authenticated for tenant_id."""
+        disconnected = []
+        for websocket, metadata in list(self.connection_metadata.items()):
+            if str(metadata.get("tenant_id")) != tenant_id or metadata.get("user_id") in exclude:
+                continue
+            try:
+                await websocket.send_json(message)
+            except Exception:
+                disconnected.append(websocket)
+
+        for websocket in disconnected:
+            self.disconnect(websocket)
 
     def set_room_authorization_callback(self, callback: RoomAuthorizationCallback) -> None:
         """
@@ -754,7 +776,8 @@ class DistributedConnectionManager(ConnectionManager):
         elif msg_type == "broadcast":
             exclude_strs = data.get("exclude", [])
             exclude = {UUID(u) for u in exclude_strs} if exclude_strs else None
-            await super().broadcast(payload, exclude=exclude)
+            # A broadcast without a tenant (e.g. from an older pod) is dropped by broadcast() itself.
+            await super().broadcast(payload, exclude=exclude, tenant_id=data.get("tenant_id"))
 
     async def _publish_to_redis(self, channel: str, data: dict) -> None:
         """Publish message to Redis for other pods."""
@@ -816,16 +839,21 @@ class DistributedConnectionManager(ConnectionManager):
         self,
         message: dict[str, Any],
         exclude: set[UUID] | None = None,
+        *,
+        tenant_id: UUID | str | None = None,
     ) -> None:
-        """Broadcast message to all users, including cross-pod delivery."""
-        # Send to local connections
-        await super().broadcast(message, exclude)
+        """Broadcast message to one tenant's users, including cross-pod delivery."""
+        # Send to local connections (refused and logged there when no tenant is given)
+        await super().broadcast(message, exclude, tenant_id=tenant_id)
+        if not tenant_id:
+            return
 
         # Publish to Redis for other pods
         await self._publish_to_redis(
             f"{self.CHANNEL_PREFIX}all",
             {
                 "type": "broadcast",
+                "tenant_id": str(tenant_id),
                 "payload": message,
                 "exclude": [str(u) for u in (exclude or set())],
             },

@@ -19,7 +19,11 @@ from typing import Any
 import httpx
 from sqlalchemy import select
 
+from src.services.security.public_http import fetch_public_url
+
 logger = logging.getLogger(__name__)
+
+_MAX_IMAGE_BYTES = 10 * 1024 * 1024
 
 LINKEDIN_API_BASE = "https://api.linkedin.com/v2"
 
@@ -46,10 +50,11 @@ async def _get_linkedin_credentials(
     """
     from src.models.agent_tool import AgentTool
     from src.models.oauth_app import OAuthApp
-    from src.models.user_oauth_token import UserOAuthToken
+    from src.services.agents.credential_resolver import CredentialResolver
     from src.services.agents.security import decrypt_value
 
     db = runtime_context.db_session
+    resolver = CredentialResolver(runtime_context)
 
     # Get agent tool configuration
     result = await db.execute(
@@ -64,7 +69,7 @@ async def _get_linkedin_credentials(
 
     # Get OAuth app (case-insensitive provider check)
     result = await db.execute(
-        select(OAuthApp).filter(
+        resolver.oauth_apps_query().filter(
             OAuthApp.id == agent_tool.oauth_app_id, OAuthApp.provider.ilike("linkedin"), OAuthApp.is_active
         )
     )
@@ -75,9 +80,9 @@ async def _get_linkedin_credentials(
 
     credentials = {}
 
-    # Try user token first (user-first resolution)
-    result = await db.execute(select(UserOAuthToken).filter(UserOAuthToken.oauth_app_id == oauth_app.id))
-    user_token = result.scalar_one_or_none()
+    # Personal token only for the authenticated account that connected it; anonymous
+    # widget/channel callers fall through to the app-level (tenant) token below.
+    user_token = await resolver.get_personal_token_record(oauth_app.id, db=db)
 
     if user_token and user_token.access_token:
         from datetime import UTC, datetime
@@ -692,15 +697,19 @@ async def internal_linkedin_post_with_image(
         uploaded_urns: list[str] = []
         for idx, url in enumerate(all_urls):
             # Step 1: Download image bytes
-            async with httpx.AsyncClient(follow_redirects=True, timeout=30.0) as client:
-                img_response = await client.get(url)
-                if img_response.status_code != 200:
-                    return {
-                        "success": False,
-                        "error": f"Failed to download image {idx + 1} from URL (HTTP {img_response.status_code})",
-                    }
-                image_bytes = img_response.content
-                content_type = img_response.headers.get("content-type", "image/jpeg").split(";")[0].strip()
+            # Model-supplied URL: public destinations only, re-validated on every redirect.
+            try:
+                img_response = await fetch_public_url(url, timeout=30, max_bytes=_MAX_IMAGE_BYTES)
+            except Exception as fetch_err:
+                logger.warning(f"LinkedIn image download blocked or failed: {fetch_err}")
+                return {"success": False, "error": f"Failed to download image {idx + 1}: URL is not allowed"}
+            if img_response.status_code != 200:
+                return {
+                    "success": False,
+                    "error": f"Failed to download image {idx + 1} from URL (HTTP {img_response.status_code})",
+                }
+            image_bytes = img_response.content
+            content_type = img_response.headers.get("content-type", "image/jpeg").split(";")[0].strip()
 
             # Step 2: Initialize LinkedIn image upload
             async with httpx.AsyncClient(timeout=30.0) as client:

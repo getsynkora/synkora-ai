@@ -4,18 +4,19 @@ Handles subscription management, credit operations, and billing analytics
 """
 
 import json
+import logging
 from datetime import UTC, date, datetime, timedelta
 from typing import Optional
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.config.redis import get_redis_async
 from src.core.database import get_async_db
-from src.middleware.auth_middleware import get_current_tenant_id
+from src.middleware.auth_middleware import get_current_account, get_current_tenant_id, require_role
 from src.models.agent_pricing import PricingModel
 from src.models.credit_topup import CreditTopup
 from src.models.tenant import Account, AccountRole, Tenant, TenantAccountJoin
@@ -31,6 +32,7 @@ from src.services.integrations.integration_config_service import IntegrationConf
 from src.utils.config_helper import get_app_base_url
 
 router = APIRouter(prefix="/api/v1/billing", tags=["billing"])
+logger = logging.getLogger(__name__)
 
 
 # ---------------------------------------------------------------------------
@@ -41,16 +43,16 @@ router = APIRouter(prefix="/api/v1/billing", tags=["billing"])
 class AgentPricingUpsertRequest(BaseModel):
     agent_id: UUID
     pricing_model: PricingModel = PricingModel.FREE
-    credits_per_use: int | None = None
-    session_credits: int | None = None
-    daily_credits: int | None = None
-    weekly_credits: int | None = None
-    monthly_subscription_credits: int | None = None
-    trial_messages: int | None = None
-    revenue_share_percentage: float | None = None
+    credits_per_use: int | None = Field(None, ge=0)
+    session_credits: int | None = Field(None, ge=0)
+    daily_credits: int | None = Field(None, ge=0)
+    weekly_credits: int | None = Field(None, ge=0)
+    monthly_subscription_credits: int | None = Field(None, ge=0)
+    trial_messages: int | None = Field(None, ge=0)
+    revenue_share_percentage: float | None = Field(None, ge=0, le=100)
     email_subscription_model: str | None = None
-    email_subscription_price_cents: int | None = None
-    email_subscription_trial_emails: int | None = None
+    email_subscription_price_cents: int | None = Field(None, ge=0)
+    email_subscription_trial_emails: int | None = Field(None, ge=0)
 
 
 def _clean_dict(obj) -> dict:
@@ -59,6 +61,16 @@ def _clean_dict(obj) -> dict:
 
 
 _CREDIT_VALUE_USD = 0.02  # 1 credit = $0.02 (matches AgentPricingService.CREDIT_VALUE_USD)
+
+
+async def _require_agent_access(db: AsyncSession, agent_id: UUID, tenant_id: UUID, allow_public: bool = False):
+    """404 unless the agent belongs to the tenant (or, when allow_public, is a public agent)."""
+    from src.models.agent import Agent
+
+    agent = (await db.execute(select(Agent).where(Agent.id == agent_id))).scalar_one_or_none()
+    if agent is None or (agent.tenant_id != tenant_id and not (allow_public and agent.is_public)):
+        raise HTTPException(status_code=404, detail="Agent not found")
+    return agent
 
 
 @router.get("/agents/{agent_id}/pricing")
@@ -70,6 +82,7 @@ async def get_billing_agent_pricing(
     """Get pricing configuration for an agent (by UUID)."""
     from src.services.billing.agent_pricing_service import AgentPricingService
 
+    await _require_agent_access(db, agent_id, tenant_id, allow_public=True)
     pricing = await AgentPricingService.get_agent_pricing(agent_id, db)
     if pricing is None:
         return {"pricing": None}
@@ -82,6 +95,8 @@ async def upsert_billing_agent_pricing(
     body: AgentPricingUpsertRequest,
     tenant_id: UUID = Depends(get_current_tenant_id),
     db: AsyncSession = Depends(get_async_db),
+    current_account: Account = Depends(get_current_account),
+    _: None = Depends(require_role(AccountRole.ADMIN)),
 ):
     """Create or update pricing configuration for an agent."""
     from sqlalchemy import select as _select
@@ -108,11 +123,18 @@ async def upsert_billing_agent_pricing(
         "weekly_credits": body.weekly_credits,
         "monthly_subscription_credits": body.monthly_subscription_credits,
         "trial_messages": body.trial_messages,
-        "revenue_share_percentage": body.revenue_share_percentage,
         "email_subscription_model": body.email_subscription_model,
         "email_subscription_price_cents": body.email_subscription_price_cents,
         "email_subscription_trial_emails": body.email_subscription_trial_emails,
     }
+    # The creator's share of revenue is the platform's to set: a creator choosing 100 would pay no platform
+    # cut. From anyone but a platform admin the field is ignored (existing rows keep their stored value, new
+    # rows get the column default).
+    if body.revenue_share_percentage is not None:
+        if str(getattr(current_account, "is_platform_admin", "")).lower() == "true":
+            updateable["revenue_share_percentage"] = body.revenue_share_percentage
+        else:
+            logger.info(f"Ignoring revenue_share_percentage from tenant {tenant_id} for agent {agent_id}")
 
     if pricing is None:
         pricing = AgentPricing(
@@ -146,6 +168,7 @@ async def get_billing_agent_revenue(
     from src.models.agent_pricing import AgentPricing
     from src.models.agent_revenue import AgentRevenue
 
+    await _require_agent_access(db, agent_id, tenant_id)
     result = await db.execute(
         _select(AgentRevenue)
         .join(AgentPricing, AgentPricing.id == AgentRevenue.agent_pricing_id)
@@ -184,6 +207,7 @@ async def get_billing_agent_earnings(
 
     from src.services.billing.agent_pricing_service import AgentPricingService
 
+    await _require_agent_access(db, agent_id, tenant_id)
     _period_days = {"daily": 1, "weekly": 7, "monthly": 30, "yearly": 365}
     end_date = datetime.now(UTC)
     start_date = end_date - timedelta(days=_period_days.get(period, 30))
@@ -419,7 +443,10 @@ async def get_credit_topups(
 
 @router.post("/credits/topup")
 async def purchase_credit_topup(
-    request: TopUpRequest, tenant_id: UUID = Depends(get_current_tenant_id), db: AsyncSession = Depends(get_async_db)
+    request: TopUpRequest,
+    tenant_id: UUID = Depends(get_current_tenant_id),
+    db: AsyncSession = Depends(get_async_db),
+    _: None = Depends(require_role(AccountRole.ADMIN)),
 ):
     """Purchase additional credits via Stripe or Paddle Checkout"""
     # Get topup details
@@ -602,6 +629,7 @@ async def create_subscription(
     request: CreateSubscriptionRequest,
     tenant_id: UUID = Depends(get_current_tenant_id),
     db: AsyncSession = Depends(get_async_db),
+    _: None = Depends(require_role(AccountRole.ADMIN)),
 ):
     """Create a new subscription via Stripe or Paddle Checkout"""
     subscription_service = SubscriptionService(db)
@@ -698,6 +726,7 @@ async def upgrade_subscription(
     request: UpgradeSubscriptionRequest,
     tenant_id: UUID = Depends(get_current_tenant_id),
     db: AsyncSession = Depends(get_async_db),
+    _: None = Depends(require_role(AccountRole.ADMIN)),
 ):
     """Upgrade to a different subscription plan via Stripe or Paddle Checkout"""
     subscription_service = SubscriptionService(db)
@@ -796,7 +825,10 @@ async def upgrade_subscription(
 
 @router.post("/subscription/cancel")
 async def cancel_subscription(
-    immediate: bool = False, tenant_id: UUID = Depends(get_current_tenant_id), db: AsyncSession = Depends(get_async_db)
+    immediate: bool = False,
+    tenant_id: UUID = Depends(get_current_tenant_id),
+    db: AsyncSession = Depends(get_async_db),
+    _: None = Depends(require_role(AccountRole.ADMIN)),
 ):
     """Cancel subscription with the payment provider and locally"""
     subscription_service = SubscriptionService(db)
@@ -934,10 +966,14 @@ async def paddle_webhook(request: Request, db: AsyncSession = Depends(get_async_
     payload = await request.body()
     signature = request.headers.get("paddle-signature", "")
 
-    # Verify signature if webhook secret is configured
-    if webhook_secret and signature:
-        if not paddle_service.verify_webhook_signature(payload, signature):
-            raise HTTPException(status_code=400, detail="Invalid webhook signature")
+    # Fail closed: never process an unauthenticated event
+    if not webhook_secret:
+        logger.error("Paddle webhook received but no webhook secret is configured; rejecting")
+        raise HTTPException(status_code=503, detail="Webhook secret not configured")
+    if not signature:
+        raise HTTPException(status_code=400, detail="Missing paddle-signature header")
+    if not paddle_service.verify_webhook_signature(payload, signature):
+        raise HTTPException(status_code=400, detail="Invalid webhook signature")
 
     try:
         # Parse the event
@@ -1005,7 +1041,9 @@ async def get_payment_provider_config(db: AsyncSession = Depends(get_async_db)):
 
 @router.post("/payment-methods/setup-intent")
 async def create_setup_intent(
-    tenant_id: UUID = Depends(get_current_tenant_id), db: AsyncSession = Depends(get_async_db)
+    tenant_id: UUID = Depends(get_current_tenant_id),
+    db: AsyncSession = Depends(get_async_db),
+    _: None = Depends(require_role(AccountRole.ADMIN)),
 ):
     """Create a setup intent for adding payment method"""
     stripe_service = await StripeService.create(db)
@@ -1056,12 +1094,33 @@ async def list_payment_methods(
     return {"payment_methods": payment_methods}
 
 
+async def _require_tenant_payment_method(
+    db: AsyncSession, stripe_service: StripeService, tenant_id: UUID, payment_method_id: str
+) -> str:
+    """Return the tenant's Stripe customer id; 404 unless payment_method_id is attached to it."""
+    tenant = (await db.execute(select(Tenant).where(Tenant.id == tenant_id))).scalar_one_or_none()
+    if not tenant:
+        raise HTTPException(status_code=404, detail="Tenant not found")
+    if not tenant.metadata or "stripe_customer_id" not in tenant.metadata:
+        raise HTTPException(status_code=400, detail="No Stripe customer found")
+
+    customer_id = tenant.metadata["stripe_customer_id"]
+    payment_methods = await stripe_service.list_payment_methods(customer_id)
+    if not any(pm.get("id") == payment_method_id for pm in payment_methods):
+        raise HTTPException(status_code=404, detail="Payment method not found")
+    return customer_id
+
+
 @router.delete("/payment-methods/{payment_method_id}")
 async def delete_payment_method(
-    payment_method_id: str, tenant_id: UUID = Depends(get_current_tenant_id), db: AsyncSession = Depends(get_async_db)
+    payment_method_id: str,
+    tenant_id: UUID = Depends(get_current_tenant_id),
+    db: AsyncSession = Depends(get_async_db),
+    _: None = Depends(require_role(AccountRole.ADMIN)),
 ):
     """Delete a payment method"""
     stripe_service = await StripeService.create(db)
+    await _require_tenant_payment_method(db, stripe_service, tenant_id, payment_method_id)
 
     # Detach payment method
     success = await stripe_service.detach_payment_method(payment_method_id)
@@ -1071,23 +1130,14 @@ async def delete_payment_method(
 
 @router.post("/payment-methods/{payment_method_id}/set-default")
 async def set_default_payment_method(
-    payment_method_id: str, tenant_id: UUID = Depends(get_current_tenant_id), db: AsyncSession = Depends(get_async_db)
+    payment_method_id: str,
+    tenant_id: UUID = Depends(get_current_tenant_id),
+    db: AsyncSession = Depends(get_async_db),
+    _: None = Depends(require_role(AccountRole.ADMIN)),
 ):
     """Set default payment method"""
     stripe_service = await StripeService.create(db)
-
-    # Get tenant
-    result = await db.execute(select(Tenant).where(Tenant.id == tenant_id))
-    tenant = result.scalar_one_or_none()
-
-    if not tenant:
-        raise HTTPException(status_code=404, detail="Tenant not found")
-
-    # Get customer ID
-    if not tenant.metadata or "stripe_customer_id" not in tenant.metadata:
-        raise HTTPException(status_code=400, detail="No Stripe customer found")
-
-    customer_id = tenant.metadata["stripe_customer_id"]
+    customer_id = await _require_tenant_payment_method(db, stripe_service, tenant_id, payment_method_id)
 
     # Set default payment method
     success = await stripe_service.set_default_payment_method(customer_id, payment_method_id)

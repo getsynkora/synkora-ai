@@ -10,7 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.database import get_async_db
-from src.middleware.auth_middleware import get_current_account
+from src.middleware.auth_middleware import get_current_account, get_token_payload, require_unpinned_session
 from src.services.i18n import DEFAULT_LANGUAGE, SUPPORTED_LANGUAGES, normalize_interface_language
 from src.services.profile.profile_service import ProfileService
 from src.services.security.password_validator import PasswordValidator
@@ -83,6 +83,19 @@ async def _forget_cached_me(account_id) -> None:
         logger.debug("Could not clear cached /auth/me", exc_info=True)
 
 
+def _is_fresh_session(account_id, token_payload: dict) -> bool:
+    """True when the caller signed in during the last 10 minutes (re-authentication without a password)."""
+    from src.services.session_service import SessionService
+
+    return SessionService.is_fresh_session(account_id, token_payload.get("fid"))
+
+
+def _pending_email(account) -> str | None:
+    """The new address awaiting confirmation, if an email change was requested."""
+    pending = getattr(account, "pending_email", None)
+    return pending if isinstance(pending, str) and pending else None
+
+
 def _interface_language(account) -> str:
     """The account's language as a supported code; older accounts hold "en-US"."""
     return normalize_interface_language(account.interface_language) or DEFAULT_LANGUAGE
@@ -92,6 +105,8 @@ def _interface_language(account) -> str:
 class ProfileUpdate(BaseModel):
     name: str | None = Field(None, min_length=1, max_length=255)
     email: str | None = Field(None, pattern=r"^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$")
+    # Required to change the email of an account that has a password
+    current_password: str | None = Field(None, max_length=128)
     phone: str | None = Field(None, max_length=20)
     bio: str | None = Field(None, max_length=500)
     company: str | None = Field(None, max_length=255)
@@ -134,6 +149,13 @@ class TwoFactorEnable(BaseModel):
     password: str = Field(..., min_length=8)
 
 
+class TwoFactorDisable(BaseModel):
+    """Re-authentication for turning 2FA off: the current password, or a TOTP / backup code."""
+
+    password: str | None = Field(None, max_length=128)
+    code: str | None = Field(None, max_length=64)
+
+
 class TwoFactorVerify(BaseModel):
     token: str = Field(..., min_length=6, max_length=6)
 
@@ -156,6 +178,8 @@ class ProfileResponse(BaseModel):
     last_login_at: str | None
     created_at: str
     updated_at: str
+    # New address awaiting confirmation; `email` changes only once its link is opened
+    pending_email: str | None = None
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -194,6 +218,7 @@ async def get_my_profile(current_account=Depends(get_current_account), db: Async
             "last_login_at": _fmt_dt(profile.last_login_at),
             "created_at": _fmt_dt(profile.created_at),
             "updated_at": _fmt_dt(profile.updated_at),
+            "pending_email": _pending_email(profile),
         }
 
     except HTTPException:
@@ -205,13 +230,26 @@ async def get_my_profile(current_account=Depends(get_current_account), db: Async
 
 @router.put("/me", response_model=ProfileResponse)
 async def update_my_profile(
-    profile_data: ProfileUpdate, current_account=Depends(get_current_account), db: AsyncSession = Depends(get_async_db)
+    profile_data: ProfileUpdate,
+    current_account=Depends(get_current_account),
+    db: AsyncSession = Depends(get_async_db),
+    token_payload: dict = Depends(get_token_payload),
 ):
-    """Update current user's profile"""
+    """Update current user's profile.
+
+    An email change is two-step: the new address is stored as ``pending_email`` and a
+    confirmation link is sent to it; ``email`` changes only when that link is opened.
+    """
     try:
         profile_service = ProfileService(db)
 
         update_data = profile_data.model_dump(exclude_unset=True)
+
+        new_email = update_data.get("email")
+        if new_email and new_email.strip().lower() != (current_account.email or "").lower():
+            # SECURITY: an SSO-pinned session cannot change the account's email address
+            require_unpinned_session(token_payload)
+            update_data["session_is_fresh"] = _is_fresh_session(current_account.id, token_payload)
 
         # notification_preferences is handled by a separate service method
         notification_preferences = update_data.pop("notification_preferences", None)
@@ -248,8 +286,11 @@ async def update_my_profile(
             "last_login_at": _fmt_dt(updated_profile.last_login_at),
             "created_at": _fmt_dt(updated_profile.created_at),
             "updated_at": _fmt_dt(updated_profile.updated_at),
+            "pending_email": _pending_email(updated_profile),
         }
 
+    except HTTPException:
+        raise
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
     except Exception as e:
@@ -362,7 +403,7 @@ async def delete_avatar(current_account=Depends(get_current_account), db: AsyncS
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to delete avatar")
 
 
-@router.post("/me/password", status_code=status.HTTP_204_NO_CONTENT)
+@router.post("/me/password", status_code=status.HTTP_204_NO_CONTENT, dependencies=[Depends(require_unpinned_session)])
 async def change_password(
     password_data: PasswordChange,
     current_account=Depends(get_current_account),
@@ -371,9 +412,12 @@ async def change_password(
     """Change user password"""
     try:
         profile_service = ProfileService(db)
-        await profile_service.change_password(
+        outcome = await profile_service.change_password(
             current_account.id, password_data.current_password, password_data.new_password
         )
+        # The service reports failure as (False, reason); never answer 204 for a change that did not happen
+        if isinstance(outcome, tuple) and outcome and outcome[0] is False:
+            raise ValueError(outcome[1] or "Failed to change password")
 
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
@@ -382,9 +426,12 @@ async def change_password(
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to change password")
 
 
-@router.post("/me/2fa/enable", response_model=TwoFactorSetupResponse)
+@router.post("/me/2fa/enable", response_model=TwoFactorSetupResponse, dependencies=[Depends(require_unpinned_session)])
 async def enable_two_factor(
-    request: TwoFactorEnable, current_account=Depends(get_current_account), db: AsyncSession = Depends(get_async_db)
+    request: TwoFactorEnable,
+    current_account=Depends(get_current_account),
+    db: AsyncSession = Depends(get_async_db),
+    token_payload: dict = Depends(get_token_payload),
 ):
     """Initiate two-factor authentication setup — returns secret + QR code URL for scanning."""
     try:
@@ -392,9 +439,16 @@ async def enable_two_factor(
 
         from src.services.auth_service import AuthService
 
-        # Verify the user's current password before showing the 2FA secret
-        if not AuthService.verify_password(request.password, current_account.password_hash or ""):
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid password")
+        # Verify the user's current password before showing the 2FA secret. Accounts without a
+        # password (social sign-in) re-authenticate by having signed in during the last 10 minutes.
+        if current_account.password_hash:
+            if not AuthService.verify_password(request.password, current_account.password_hash):
+                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid password")
+        elif not _is_fresh_session(current_account.id, token_payload):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Please sign out and sign in again, then set up two-factor authentication within 10 minutes.",
+            )
 
         # Generate a new TOTP secret
         secret = pyotp.random_base32()
@@ -460,7 +514,7 @@ def _check_2fa_rate_limit(account_id: str) -> bool:
     return True
 
 
-@router.post("/me/2fa/verify", response_model=ProfileResponse)
+@router.post("/me/2fa/verify", response_model=ProfileResponse, dependencies=[Depends(require_unpinned_session)])
 async def verify_two_factor(
     request: TwoFactorVerify, current_account=Depends(get_current_account), db: AsyncSession = Depends(get_async_db)
 ):
@@ -535,7 +589,7 @@ async def verify_two_factor(
 # ---------------------------------------------------------------------------
 
 
-@router.get("/me/sessions")
+@router.get("/me/sessions", dependencies=[Depends(require_unpinned_session)])
 async def list_sessions(
     request: Request,
     current_account=Depends(get_current_account),
@@ -580,7 +634,11 @@ async def list_sessions(
         )
 
 
-@router.delete("/me/sessions/{session_id}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete(
+    "/me/sessions/{session_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    dependencies=[Depends(require_unpinned_session)],
+)
 async def revoke_session(
     session_id: str,
     request: Request,
@@ -629,7 +687,7 @@ async def revoke_session(
         )
 
 
-@router.delete("/me/sessions")
+@router.delete("/me/sessions", dependencies=[Depends(require_unpinned_session)])
 async def revoke_all_other_sessions(
     request: Request,
     current_account=Depends(get_current_account),
@@ -678,10 +736,40 @@ async def revoke_all_other_sessions(
         )
 
 
-@router.post("/me/2fa/disable", response_model=ProfileResponse)
-async def disable_two_factor(current_account=Depends(get_current_account), db: AsyncSession = Depends(get_async_db)):
-    """Disable two-factor authentication"""
+@router.post("/me/2fa/disable", response_model=ProfileResponse, dependencies=[Depends(require_unpinned_session)])
+async def disable_two_factor(
+    request: TwoFactorDisable | None = None,
+    current_account=Depends(get_current_account),
+    db: AsyncSession = Depends(get_async_db),
+):
+    """Disable two-factor authentication. Requires the current password or a valid TOTP / backup code."""
     try:
+        from src.services.auth_service import AuthService
+
+        # SECURITY: turning 2FA off needs re-authentication, so a stolen access token alone
+        # cannot strip the second factor from the account.
+        if not _check_2fa_rate_limit(current_account.id):
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Too many attempts. Please wait 5 minutes before trying again.",
+            )
+        password = request.password if request else None
+        code = (request.code or "").strip() if request else ""
+        verified = False
+        if password and current_account.password_hash:
+            verified = AuthService.verify_password(password, current_account.password_hash)
+        if not verified and code and current_account.two_factor_secret:
+            import pyotp
+
+            verified = pyotp.TOTP(current_account.two_factor_secret).verify(code, valid_window=1)
+            if not verified:
+                verified = await AuthService.consume_backup_code(current_account.id, code, db)
+        if not verified and current_account.two_factor_enabled:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Enter your current password or a valid two-factor code to disable 2FA",
+            )
+
         profile_service = ProfileService(db)
         updated_profile = await profile_service.disable_two_factor(current_account.id)
 
@@ -706,6 +794,8 @@ async def disable_two_factor(current_account=Depends(get_current_account), db: A
             "updated_at": _fmt_dt(updated_profile.updated_at),
         }
 
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Error disabling 2FA: {str(e)}")
         raise HTTPException(
@@ -713,7 +803,7 @@ async def disable_two_factor(current_account=Depends(get_current_account), db: A
         )
 
 
-@router.post("/me/2fa/backup-codes", status_code=status.HTTP_200_OK)
+@router.post("/me/2fa/backup-codes", status_code=status.HTTP_200_OK, dependencies=[Depends(require_unpinned_session)])
 async def regenerate_backup_codes(
     current_account=Depends(get_current_account), db: AsyncSession = Depends(get_async_db)
 ):

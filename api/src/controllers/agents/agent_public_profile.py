@@ -9,7 +9,8 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.database import get_async_db
-from src.middleware.auth_middleware import get_current_account, get_current_tenant_id
+from src.middleware.auth_middleware import get_current_account, get_current_tenant_id, require_role
+from src.models import AccountRole
 from src.models.agent import Agent
 from src.services.agents.agent_public_profile_service import AgentPublicProfileService
 
@@ -84,6 +85,7 @@ async def upsert_public_profile(
     tenant_id: UUID = Depends(get_current_tenant_id),
     db: AsyncSession = Depends(get_async_db),
     account=Depends(get_current_account),
+    _: None = Depends(require_role(AccountRole.ADMIN)),
 ):
     """Create or update the public profile for an agent."""
     agent_result = await db.execute(select(Agent).where(Agent.slug == agent_slug, Agent.tenant_id == tenant_id))
@@ -121,6 +123,7 @@ async def publish_public_profile(
     tenant_id: UUID = Depends(get_current_tenant_id),
     db: AsyncSession = Depends(get_async_db),
     account=Depends(get_current_account),
+    _: None = Depends(require_role(AccountRole.ADMIN)),
 ):
     """Publish the public profile, making it accessible via the public endpoint."""
     agent_result = await db.execute(select(Agent).where(Agent.slug == agent_slug, Agent.tenant_id == tenant_id))

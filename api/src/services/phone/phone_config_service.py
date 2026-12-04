@@ -21,6 +21,14 @@ from src.services.agents.security import decrypt_value, encrypt_value
 logger = logging.getLogger(__name__)
 
 
+class PhoneNumberAgentNotFoundError(LookupError):
+    """The agent does not exist in the caller's tenant."""
+
+
+class PhoneNumberConflictError(ValueError):
+    """The phone number is already active for another tenant."""
+
+
 class PhoneConfigService:
     """Manages phone-call configuration for agents."""
 
@@ -130,6 +138,21 @@ class PhoneConfigService:
         db: AsyncSession,
     ) -> PhoneNumber:
         """Register a BYOP phone number for an agent."""
+        agent_result = await db.execute(select(Agent.id).where(Agent.id == agent_id, Agent.tenant_id == tenant_id))
+        if agent_result.scalar_one_or_none() is None:
+            raise PhoneNumberAgentNotFoundError("Agent not found")
+
+        # Inbound calls are routed by number, so one number can only belong to one tenant.
+        taken = await db.execute(
+            select(PhoneNumber.id).where(
+                PhoneNumber.phone_number == phone_number,
+                PhoneNumber.is_active.is_(True),
+                PhoneNumber.tenant_id != tenant_id,
+            )
+        )
+        if taken.scalars().first() is not None:
+            raise PhoneNumberConflictError("This phone number is already registered")
+
         pn = PhoneNumber(
             tenant_id=tenant_id,
             agent_id=agent_id,
@@ -142,6 +165,32 @@ class PhoneConfigService:
         await db.commit()
         await db.refresh(pn)
         return pn
+
+    @staticmethod
+    async def find_active_phone_number(
+        number: str, db: AsyncSession, assistant_id: str | None = None
+    ) -> PhoneNumber | None:
+        """
+        Look up the active PhoneNumber for an E.164 number without failing on duplicates.
+
+        Prefers the row whose agent is configured with this Vapi assistant, else the oldest active row.
+        """
+        if not number:
+            return None
+        result = await db.execute(
+            select(PhoneNumber)
+            .where(PhoneNumber.phone_number == number, PhoneNumber.is_active.is_(True))
+            .order_by(PhoneNumber.created_at.asc())
+        )
+        rows = list(result.scalars().all())
+        if len(rows) > 1:
+            logger.warning("Phone number %s is active in %d rows; picking one deterministically", number, len(rows))
+            if assistant_id:
+                for row in rows:
+                    agent = await db.get(Agent, row.agent_id)
+                    if agent and (agent.phone_config or {}).get("vapi_assistant_id") == assistant_id:
+                        return row
+        return rows[0] if rows else None
 
     @staticmethod
     async def remove_phone_number(number_id: UUID, tenant_id: UUID, db: AsyncSession) -> bool:

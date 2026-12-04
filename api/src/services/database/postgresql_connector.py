@@ -18,6 +18,20 @@ logger = logging.getLogger(__name__)
 VALID_IDENTIFIER_PATTERN = re.compile(r"^[a-zA-Z_][a-zA-Z0-9_]*$")
 
 
+_ALLOWED_POOL_PARAMS = frozenset(
+    {
+        "ssl",
+        "direct_tls",
+        "server_settings",
+        "statement_cache_size",
+        "max_cached_statement_lifetime",
+        "max_cacheable_statement_size",
+        "max_inactive_connection_lifetime",
+        "target_session_attrs",
+    }
+)
+
+
 class PostgreSQLConnector:
     """
     PostgreSQL connector with connection pooling and safe query execution.
@@ -32,6 +46,7 @@ class PostgreSQLConnector:
         pool_size: int = 10,
         max_queries: int = 50000,
         timeout: float = 30.0,
+        read_only: bool = False,
     ):
         """
         Initialize PostgreSQL connector.
@@ -41,8 +56,10 @@ class PostgreSQLConnector:
             pool_size: Maximum number of connections in the pool
             max_queries: Maximum number of queries per connection
             timeout: Query timeout in seconds
+            read_only: Run execute_query inside a READ ONLY transaction
         """
         self.database_connection = database_connection
+        self.read_only = read_only
         self.pool_size = pool_size
         self.max_queries = max_queries
         self.timeout = timeout
@@ -159,8 +176,13 @@ class PostgreSQLConnector:
             # Decrypt password
             password = decrypt_value(self.database_connection.password_encrypted)
 
-            # Get connection parameters
-            conn_params = self.database_connection.connection_params or {}
+            # Tenant-supplied extras: only driver options that cannot redirect the connection
+            # (no dsn/host/passfile/... overrides of the validated target).
+            conn_params = {
+                key: value
+                for key, value in (self.database_connection.connection_params or {}).items()
+                if key in _ALLOWED_POOL_PARAMS
+            }
 
             # Create connection pool
             self.pool = await asyncpg.create_pool(
@@ -227,8 +249,11 @@ class PostgreSQLConnector:
         """
         try:
             async with self.get_connection() as conn:
-                # Execute query
-                if params:
+                # Execute query (read-only connectors let PostgreSQL reject any write)
+                if self.read_only:
+                    async with conn.transaction(readonly=True):
+                        result = await conn.fetch(query, *(params or []))
+                elif params:
                     result = await conn.fetch(query, *params)
                 else:
                     result = await conn.fetch(query)

@@ -13,6 +13,42 @@ from sqlalchemy import select
 
 logger = logging.getLogger(__name__)
 
+_NO_PROJECT_ACCESS = "Project not found or this agent is not assigned to it"
+
+
+def _ctx_value(runtime_context: Any, key: str) -> Any:
+    """Read a field from the runtime context (RuntimeContext object or legacy dict)."""
+    if runtime_context is None:
+        return None
+    if isinstance(runtime_context, dict):
+        return runtime_context.get(key)
+    return getattr(runtime_context, key, None)
+
+
+async def _authorized_project_tenant(db: Any, runtime_context: Any, project_id: str) -> UUID | None:
+    """Return the caller's tenant_id only if the calling agent is assigned to this project in that tenant.
+
+    project_id is model-supplied, so it is never trusted on its own.
+    """
+    from src.models import Project, ProjectAgent
+
+    tenant_id = _ctx_value(runtime_context, "tenant_id")
+    agent_id = _ctx_value(runtime_context, "agent_id")
+    if not tenant_id or not agent_id:
+        return None
+    result = await db.execute(
+        select(ProjectAgent.id)
+        .join(Project, Project.id == ProjectAgent.project_id)
+        .filter(
+            ProjectAgent.project_id == UUID(str(project_id)),
+            ProjectAgent.agent_id == UUID(str(agent_id)),
+            Project.tenant_id == UUID(str(tenant_id)),
+        )
+    )
+    if result.scalar_one_or_none() is None:
+        return None
+    return UUID(str(tenant_id))
+
 
 async def internal_get_project_info(
     project_id: str, runtime_context: dict[str, Any] | None = None, config: dict[str, Any] | None = None
@@ -39,7 +75,10 @@ async def internal_get_project_info(
         async for db in get_async_db():
             service = ProjectService(db)
 
-            project = await service.get_project(UUID(project_id))
+            tenant_id = await _authorized_project_tenant(db, runtime_context, project_id)
+            if not tenant_id:
+                return {"error": _NO_PROJECT_ACCESS}
+            project = await service.get_project(UUID(project_id), tenant_id=tenant_id)
             if not project:
                 return {"error": f"Project not found: {project_id}"}
 
@@ -89,7 +128,10 @@ async def internal_get_project_context(
         async for db in get_async_db():
             service = ProjectService(db)
 
-            context = await service.get_context(UUID(project_id))
+            tenant_id = await _authorized_project_tenant(db, runtime_context, project_id)
+            if not tenant_id:
+                return {"error": _NO_PROJECT_ACCESS}
+            context = await service.get_context(UUID(project_id), tenant_id=tenant_id)
             if context is None:
                 return {"error": f"Project not found: {project_id}"}
 
@@ -133,13 +175,12 @@ async def internal_update_project_context(
         async for db in get_async_db():
             service = ProjectService(db)
 
-            # Get tenant_id from runtime context or project
-            project = await service.get_project(UUID(project_id))
-            if not project:
-                return {"error": f"Project not found: {project_id}"}
+            tenant_id = await _authorized_project_tenant(db, runtime_context, project_id)
+            if not tenant_id:
+                return {"error": _NO_PROJECT_ACCESS}
 
             result = await service.set_context_value(
-                project_id=UUID(project_id), tenant_id=project.tenant_id, key=key, value=value
+                project_id=UUID(project_id), tenant_id=tenant_id, key=key, value=value
             )
 
             if not result:
@@ -203,8 +244,8 @@ async def internal_escalate_to_human(
         if not runtime_context:
             return {"error": "Runtime context required for escalation"}
 
-        agent_id = runtime_context.get("agent_id")
-        conversation_id = runtime_context.get("conversation_id")
+        agent_id = _ctx_value(runtime_context, "agent_id")
+        conversation_id = _ctx_value(runtime_context, "conversation_id")
 
         if not agent_id:
             return {"error": "Agent ID not found in runtime context"}
@@ -239,7 +280,7 @@ async def internal_escalate_to_human(
                 message=message,
                 context_summary=context_summary,
                 priority=priority,
-                conversation_id=UUID(conversation_id) if conversation_id else None,
+                conversation_id=UUID(str(conversation_id)) if conversation_id else None,
                 auto_notify=True,
             )
 
@@ -283,14 +324,14 @@ async def internal_get_my_human_contact(
         if not runtime_context:
             return {"error": "Runtime context required"}
 
-        agent_id = runtime_context.get("agent_id")
+        agent_id = _ctx_value(runtime_context, "agent_id")
         if not agent_id:
             return {"error": "Agent ID not found in runtime context"}
 
         async for db in get_async_db():
             service = HumanContactService(db)
 
-            human = await service.get_contact_for_agent(UUID(agent_id))
+            human = await service.get_contact_for_agent(UUID(str(agent_id)))
             if not human:
                 return {"success": False, "error": "No human contact linked to this agent"}
 
@@ -334,8 +375,15 @@ async def internal_check_escalation_status(
         async for db in get_async_db():
             service = HumanEscalationService(db)
 
-            escalation = await service.get_escalation(UUID(escalation_id))
-            if not escalation:
+            # Only the agent that raised an escalation (in its own tenant) may read the human's reply.
+            tenant_id = _ctx_value(runtime_context, "tenant_id")
+            agent_id = _ctx_value(runtime_context, "agent_id")
+            escalation = await service.get_escalation(UUID(escalation_id)) if tenant_id and agent_id else None
+            if (
+                not escalation
+                or str(escalation.tenant_id) != str(tenant_id)
+                or str(escalation.from_agent_id) != str(agent_id)
+            ):
                 return {"error": f"Escalation not found: {escalation_id}"}
 
             result = {
@@ -387,11 +435,12 @@ async def internal_get_project_agents(
         async for db in get_async_db():
             service = ProjectService(db)
 
-            agents = await service.get_project_agents(UUID(project_id))
+            tenant_id = await _authorized_project_tenant(db, runtime_context, project_id)
+            if not tenant_id:
+                return {"error": _NO_PROJECT_ACCESS}
+            agents = await service.get_project_agents(UUID(project_id), tenant_id=tenant_id)
 
-            current_agent_id = None
-            if runtime_context:
-                current_agent_id = runtime_context.get("agent_id")
+            current_agent_id = _ctx_value(runtime_context, "agent_id")
 
             return {
                 "success": True,
@@ -438,7 +487,7 @@ async def internal_get_my_role(
         if not runtime_context:
             return {"error": "Runtime context required"}
 
-        agent_id = runtime_context.get("agent_id")
+        agent_id = _ctx_value(runtime_context, "agent_id")
         if not agent_id:
             return {"error": "Agent ID not found in runtime context"}
 
@@ -497,7 +546,7 @@ async def internal_get_pending_escalations(
         if not runtime_context:
             return {"error": "Runtime context required"}
 
-        agent_id = runtime_context.get("agent_id")
+        agent_id = _ctx_value(runtime_context, "agent_id")
         if not agent_id:
             return {"error": "Agent ID not found in runtime context"}
 
