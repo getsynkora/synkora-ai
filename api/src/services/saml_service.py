@@ -283,6 +283,8 @@ class SAMLService:
                 detail="SAML authentication failed",
             )
 
+        await _reject_replayed_assertion(tenant_id, auth)
+
         attributes: dict = auth.get_attributes()
         name_id: str = auth.get_nameid() or ""
 
@@ -317,7 +319,10 @@ class SAMLService:
         jit: bool,
     ):
         """
-        Return an existing Account for the given email, or create one via JIT.
+        Return the Account allowed to sign in to this tenant, creating one via JIT if enabled.
+
+        SECURITY: an existing account must already be a member of the tenant; JIT
+        never attaches an existing account to the IdP's tenant.
 
         Args:
             db: Async DB session
@@ -330,57 +335,14 @@ class SAMLService:
             Account instance
 
         Raises:
-            HTTPException 403 if account doesn't exist and JIT is disabled
+            HTTPException 403 if sign-in must be refused
         """
-        from src.models.tenant import Account, AccountRole, AccountStatus, TenantAccountJoin
+        from src.services.sso.provisioning import resolve_sso_account
 
-        # Look up existing account
-        result = await db.execute(select(Account).where(Account.email == email))
-        account = result.scalar_one_or_none()
-
-        if account is None:
-            if not jit:
-                raise HTTPException(
-                    status_code=status.HTTP_403_FORBIDDEN,
-                    detail="Account not found and JIT provisioning is disabled for this tenant",
-                )
-
-            # Create account — ACTIVE because IdP has already authenticated the user
-            account = Account(
-                name=name,
-                email=email,
-                password_hash="",  # No password for SAML-only accounts
-                status=AccountStatus.ACTIVE,
-            )
-            db.add(account)
-            await db.flush()
-            logger.info("SAML JIT: created account %s for tenant %s", account.id, tenant_id)
-
-        # Ensure membership in the target tenant
-        result = await db.execute(
-            select(TenantAccountJoin).where(
-                TenantAccountJoin.account_id == account.id,
-                TenantAccountJoin.tenant_id == tenant_id,
-            )
-        )
-        membership = result.scalar_one_or_none()
-
-        if membership is None:
-            if not jit:
-                raise HTTPException(
-                    status_code=status.HTTP_403_FORBIDDEN,
-                    detail="Account is not a member of this tenant and JIT provisioning is disabled",
-                )
-            membership = TenantAccountJoin(
-                tenant_id=tenant_id,
-                account_id=account.id,
-                role=AccountRole.NORMAL,
-            )
-            db.add(membership)
-            logger.info("SAML JIT: added account %s to tenant %s as NORMAL", account.id, tenant_id)
-
-        await db.flush()
-        return account
+        try:
+            return await resolve_sso_account(db, tenant_id, email, name, jit=jit, provider="SAML")
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
 
     # ------------------------------------------------------------------
     # SP metadata
@@ -422,6 +384,45 @@ class SAMLService:
 # ---------------------------------------------------------------------------
 # Utility
 # ---------------------------------------------------------------------------
+
+
+_REPLAY_KEY_PREFIX = "saml_assertion_seen:"
+_REPLAY_DEFAULT_TTL = 3600
+_REPLAY_MAX_TTL = 24 * 3600
+
+
+async def _reject_replayed_assertion(tenant_id, auth) -> None:
+    """Remember each accepted assertion ID until it expires and refuse a second use.
+
+    Fails closed: sessions themselves need Redis, so an outage already blocks sign-in.
+    """
+    import time
+
+    assertion_id = auth.get_last_assertion_id() or auth.get_last_message_id()
+    if not assertion_id:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="SAML assertion has no ID")
+
+    not_on_or_after = auth.get_last_assertion_not_on_or_after()
+    ttl = int(not_on_or_after - time.time()) if not_on_or_after else _REPLAY_DEFAULT_TTL
+    ttl = min(max(ttl, 60), _REPLAY_MAX_TTL)
+
+    try:
+        from src.config.redis import get_redis_async
+
+        redis = get_redis_async()
+        if redis is None:
+            raise RuntimeError("Redis unavailable")
+        first_use = await redis.set(f"{_REPLAY_KEY_PREFIX}{tenant_id}:{assertion_id}", "1", nx=True, ex=ttl)
+    except Exception as exc:
+        logger.error("SAML replay check unavailable: %s", exc)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="SSO service temporarily unavailable",
+        ) from exc
+
+    if not first_use:
+        logger.warning("SAML assertion replay rejected for tenant %s", tenant_id)
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="SAML assertion has already been used")
 
 
 def _first_value(attr_value) -> str | None:

@@ -9,7 +9,7 @@ import logging
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.models.agent import Agent
@@ -64,7 +64,13 @@ class DomainResolver:
             Agent object if found, None otherwise
         """
         try:
-            stmt = select(Agent).where(Agent.slug == agent_slug, Agent.status == "ACTIVE")
+            # Only agents already reachable without login: public ones, or ones served on an active domain
+            has_active_domain = (
+                select(AgentDomain.id).where(AgentDomain.agent_id == Agent.id, AgentDomain.status == "active").exists()
+            )
+            stmt = select(Agent).where(
+                Agent.slug == agent_slug, Agent.status == "ACTIVE", or_(Agent.is_public, has_active_domain)
+            )
 
             result = await self.db.execute(stmt)
             agent = result.scalar_one_or_none()

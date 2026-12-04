@@ -12,6 +12,16 @@ import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
 
+@pytest.fixture(autouse=True)
+def _agent_is_project_member():
+    """Project membership/tenant authorisation is covered in test_sec2_tools_role.py."""
+    with patch(
+        "src.services.agents.internal_tools.role_tools._authorized_project_tenant",
+        AsyncMock(return_value=uuid4()),
+    ):
+        yield
+
+
 class TestInternalGetProjectInfo:
     """Tests for internal_get_project_info function."""
 
@@ -284,6 +294,9 @@ class TestInternalCheckEscalationStatus:
         mock_escalation.is_pending = True
         mock_escalation.human_response = None
         mock_escalation.notification_sent_at = None
+        ctx = {"tenant_id": str(uuid4()), "agent_id": str(uuid4())}
+        mock_escalation.tenant_id = ctx["tenant_id"]
+        mock_escalation.from_agent_id = ctx["agent_id"]
 
         mock_service = MagicMock()
         mock_service.get_escalation = AsyncMock(return_value=mock_escalation)
@@ -300,7 +313,7 @@ class TestInternalCheckEscalationStatus:
                 return_value=mock_service,
             ),
         ):
-            result = await internal_check_escalation_status(escalation_id=str(escalation_id))
+            result = await internal_check_escalation_status(escalation_id=str(escalation_id), runtime_context=ctx)
 
             assert result["success"] is True
             assert result["status"] == "pending"

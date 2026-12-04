@@ -193,7 +193,24 @@ class BotDeploymentService:
             "worker_healthy": is_worker_healthy,
         }
 
-    async def activate_slack_bot(self, bot_id: UUID) -> dict[str, Any]:
+    async def _get_bot(self, model: Any, bot_id: UUID, tenant_id: UUID | None = None) -> Any:
+        """Load a bot row; when tenant_id is given the bot must belong to that tenant."""
+        query = select(model).filter(model.id == bot_id)
+        if tenant_id is not None:
+            query = query.filter(model.tenant_id == tenant_id)
+        result = await self.db.execute(query)
+        return result.scalar_one_or_none()
+
+    async def bot_belongs_to_tenant(self, bot_id: UUID, tenant_id: UUID, bot_type: BotType | None = None) -> bool:
+        """Whether a bot (of the given type, or of any type) with this id belongs to the tenant."""
+        models = {BotType.SLACK: SlackBot, BotType.TELEGRAM: TelegramBot, BotType.WHATSAPP: WhatsAppBot}
+        candidates = [models[bot_type]] if bot_type else list(models.values())
+        for model in candidates:
+            if await self._get_bot(model, bot_id, tenant_id) is not None:
+                return True
+        return False
+
+    async def activate_slack_bot(self, bot_id: UUID, tenant_id: UUID | None = None) -> dict[str, Any]:
         """Convenience method to activate a Slack bot.
 
         Args:
@@ -203,8 +220,7 @@ class BotDeploymentService:
             Activation result
         """
         # Update database status
-        result = await self.db.execute(select(SlackBot).filter(SlackBot.id == bot_id))
-        slack_bot = result.scalar_one_or_none()
+        slack_bot = await self._get_bot(SlackBot, bot_id, tenant_id)
         if not slack_bot:
             return {"success": False, "error": "Slack bot not found"}
 
@@ -213,7 +229,7 @@ class BotDeploymentService:
 
         return self.activate_bot(str(bot_id), BotType.SLACK)
 
-    async def deactivate_slack_bot(self, bot_id: UUID) -> dict[str, Any]:
+    async def deactivate_slack_bot(self, bot_id: UUID, tenant_id: UUID | None = None) -> dict[str, Any]:
         """Convenience method to deactivate a Slack bot.
 
         Args:
@@ -223,8 +239,7 @@ class BotDeploymentService:
             Deactivation result
         """
         # Update database status
-        result = await self.db.execute(select(SlackBot).filter(SlackBot.id == bot_id))
-        slack_bot = result.scalar_one_or_none()
+        slack_bot = await self._get_bot(SlackBot, bot_id, tenant_id)
         if not slack_bot:
             return {"success": False, "error": "Slack bot not found"}
 
@@ -235,7 +250,7 @@ class BotDeploymentService:
 
         return self.deactivate_bot(str(bot_id), BotType.SLACK)
 
-    async def activate_telegram_bot(self, bot_id: UUID) -> dict[str, Any]:
+    async def activate_telegram_bot(self, bot_id: UUID, tenant_id: UUID | None = None) -> dict[str, Any]:
         """Convenience method to activate a Telegram bot.
 
         Args:
@@ -245,8 +260,7 @@ class BotDeploymentService:
             Activation result
         """
         # Update database status
-        result = await self.db.execute(select(TelegramBot).filter(TelegramBot.id == bot_id))
-        telegram_bot = result.scalar_one_or_none()
+        telegram_bot = await self._get_bot(TelegramBot, bot_id, tenant_id)
         if not telegram_bot:
             return {"success": False, "error": "Telegram bot not found"}
 
@@ -255,7 +269,7 @@ class BotDeploymentService:
 
         return self.activate_bot(str(bot_id), BotType.TELEGRAM)
 
-    async def deactivate_telegram_bot(self, bot_id: UUID) -> dict[str, Any]:
+    async def deactivate_telegram_bot(self, bot_id: UUID, tenant_id: UUID | None = None) -> dict[str, Any]:
         """Convenience method to deactivate a Telegram bot.
 
         Args:
@@ -265,8 +279,7 @@ class BotDeploymentService:
             Deactivation result
         """
         # Update database status
-        result = await self.db.execute(select(TelegramBot).filter(TelegramBot.id == bot_id))
-        telegram_bot = result.scalar_one_or_none()
+        telegram_bot = await self._get_bot(TelegramBot, bot_id, tenant_id)
         if not telegram_bot:
             return {"success": False, "error": "Telegram bot not found"}
 

@@ -4,11 +4,94 @@ Provides email sending capabilities using configured integration providers.
 """
 
 import logging
+import os
+import re
+import time
 from typing import Any
 
 from ...integrations.email_service import EmailService
 
 logger = logging.getLogger(__name__)
+
+# Per-tenant hourly send caps for agent-driven email (recipients, not calls). Overridable via
+# settings.agent_email_hourly_limit / AGENT_EMAIL_HOURLY_LIMIT (and the *_anonymous_* twins).
+DEFAULT_HOURLY_LIMIT = 200
+DEFAULT_ANONYMOUS_HOURLY_LIMIT = 20
+MAX_RECIPIENTS_PER_CALL = 100
+MAX_ANONYMOUS_RECIPIENTS_PER_CALL = 5
+
+_EMAIL_RE = re.compile(r"^[^\s@<>,;:\"\\()\[\]]+@[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?\.[A-Za-z]{2,}$")
+
+
+def _ctx_get(runtime_context: Any, key: str) -> Any:
+    if isinstance(runtime_context, dict):
+        return runtime_context.get(key)
+    return getattr(runtime_context, key, None)
+
+
+def _is_anonymous_caller(runtime_context: Any) -> bool:
+    """Widget / public / channel callers: no authenticated account and not a scheduled task run."""
+    if _ctx_get(runtime_context, "user_id"):
+        return False
+    shared_state = _ctx_get(runtime_context, "shared_state")
+    return not (isinstance(shared_state, dict) and "task_config" in shared_state)
+
+
+def _has_header_injection(*values: str | None) -> bool:
+    return any(v is not None and re.search(r"[\r\n\x00]", str(v)) for v in values)
+
+
+def _split_addresses(value: str | None) -> list[str]:
+    return [e.strip() for e in value.split(",") if e.strip()] if value else []
+
+
+def _limit(name: str, default: int) -> int:
+    try:
+        from src.config.settings import settings
+
+        value = getattr(settings, name, None) or os.getenv(name.upper())
+        return int(value) if value else default
+    except Exception:
+        return default
+
+
+async def _reserve_send_quota(tenant_id: Any, count: int, anonymous: bool) -> str | None:
+    """Count `count` recipients against the tenant's hourly cap. Returns an error message when over the cap."""
+    buckets = [("all", _limit("agent_email_hourly_limit", DEFAULT_HOURLY_LIMIT))]
+    if anonymous:
+        buckets.append(("anon", _limit("agent_email_anonymous_hourly_limit", DEFAULT_ANONYMOUS_HOURLY_LIMIT)))
+    try:
+        from src.config.redis import get_redis_async
+
+        redis = get_redis_async()
+        hour = int(time.time() // 3600)
+        for scope, limit in buckets:
+            key = f"agent_email_rate:{scope}:{tenant_id}:{hour}"
+            used = int(await redis.incrby(key, count))
+            if used == count:
+                await redis.expire(key, 3600)
+            if used > limit:
+                await redis.decrby(key, count)
+                return f"Email rate limit reached ({limit} recipients per hour). Try again later."
+    except Exception as e:
+        logger.warning(f"Email rate limit unavailable (Redis error), allowing send: {e}")
+    return None
+
+
+async def _configured_senders(db: Any, tenant_id: Any) -> set[str]:
+    """Sender addresses the tenant configured on its active email integration."""
+    config_data = await EmailService(db).config_service.get_active_config_data(
+        tenant_id=tenant_id, integration_type="email"
+    )
+    if not isinstance(config_data, dict):
+        return set()
+    settings_data = config_data.get("settings") if isinstance(config_data.get("settings"), dict) else {}
+    candidates = [
+        source.get(key)
+        for source in (config_data, settings_data)
+        for key in ("from_email", "smtp_username", "username")
+    ]
+    return {c.strip().lower() for c in candidates if isinstance(c, str) and _EMAIL_RE.match(c.strip())}
 
 
 async def internal_send_email(
@@ -52,7 +135,8 @@ async def internal_send_email(
         - Validates email addresses
         - Uses configured integration for authentication
         - Sanitizes email content
-        - Rate limiting applied
+        - Rejects line breaks in headers; from_email must be a sender configured by the tenant
+        - Per-tenant hourly recipient cap (lower for unauthenticated callers)
     """
     try:
         if not runtime_context:
@@ -71,8 +155,17 @@ async def internal_send_email(
             return {"success": False, "error": "tenant_id not available in runtime context"}
 
         # Input validation
-        if not to_email or "@" not in to_email:
+        if _has_header_injection(to_email, subject, from_email, from_name, cc, bcc):
+            return {"success": False, "error": "Line breaks are not allowed in email headers", "to_email": to_email}
+        to_email = to_email.strip() if isinstance(to_email, str) else to_email
+        if not to_email or not _EMAIL_RE.match(to_email):
             return {"success": False, "error": "Invalid recipient email address", "to_email": to_email}
+        cc_list = _split_addresses(cc)
+        bcc_list = _split_addresses(bcc)
+        if not all(_EMAIL_RE.match(e) for e in cc_list + bcc_list):
+            return {"success": False, "error": "Invalid cc/bcc email address", "to_email": to_email}
+        if from_name and re.search(r"[<>\"@]", from_name):
+            return {"success": False, "error": "Invalid sender name", "to_email": to_email}
 
         if not subject:
             return {"success": False, "error": "Email subject is required", "to_email": to_email}
@@ -107,6 +200,30 @@ async def internal_send_email(
             except Exception as _tmpl_exc:
                 logger.warning(f"Email template apply failed (continuing without): {_tmpl_exc}")
 
+        # The model may only pick a sender the tenant configured; anything else falls back to the default.
+        if from_email:
+            try:
+                allowed_senders = await _configured_senders(db, tenant_id)
+            except Exception as _sender_exc:
+                logger.warning(f"Could not load configured email senders: {_sender_exc}")
+                allowed_senders = set()
+            if str(from_email).strip().lower() not in allowed_senders:
+                logger.warning("Ignoring from_email that is not a configured sender for this tenant")
+                from_email = None
+
+        anonymous = _is_anonymous_caller(runtime_context)
+        recipient_count = 1 + len(cc_list) + len(bcc_list)
+        max_recipients = MAX_ANONYMOUS_RECIPIENTS_PER_CALL if anonymous else MAX_RECIPIENTS_PER_CALL
+        if recipient_count > max_recipients:
+            return {
+                "success": False,
+                "error": f"Maximum {max_recipients} recipients allowed per email",
+                "to_email": to_email,
+            }
+        quota_error = await _reserve_send_quota(tenant_id, recipient_count, anonymous)
+        if quota_error:
+            return {"success": False, "error": quota_error, "to_email": to_email}
+
         # Prepare content
         html_content = body if html else f"<p>{body.replace(chr(10), '<br>')}</p>"
         text_content = body if not html else None
@@ -134,10 +251,6 @@ async def internal_send_email(
             try:
                 from src.tasks.email_tasks import send_email_task
 
-                # Convert cc/bcc strings to lists
-                cc_list = [e.strip() for e in cc.split(",")] if cc else None
-                bcc_list = [e.strip() for e in bcc.split(",")] if bcc else None
-
                 # Queue email task
                 # Serialize attachment bytes to base64 for Celery (bytes aren't JSON-serialisable)
                 serialized_attachments = None
@@ -162,8 +275,8 @@ async def internal_send_email(
                     text_body=text_content,
                     from_email=from_email,
                     from_name=from_name,
-                    cc=cc_list,
-                    bcc=bcc_list,
+                    cc=cc_list or None,
+                    bcc=bcc_list or None,
                     apply_branding=apply_branding,
                     attachments=serialized_attachments,
                 )
@@ -254,7 +367,7 @@ async def internal_send_bulk_emails(
         )
 
     Security:
-        - Rate limiting per recipient
+        - Each recipient counts against the tenant's hourly send cap
         - Validates all email addresses
         - Stops on repeated failures
     """
@@ -262,8 +375,11 @@ async def internal_send_bulk_emails(
         if not recipients or not isinstance(recipients, list):
             return {"success": False, "error": "Recipients must be a non-empty list"}
 
-        if len(recipients) > 100:
-            return {"success": False, "error": "Maximum 100 recipients allowed per bulk send"}
+        max_recipients = (
+            MAX_ANONYMOUS_RECIPIENTS_PER_CALL if _is_anonymous_caller(runtime_context) else MAX_RECIPIENTS_PER_CALL
+        )
+        if len(recipients) > max_recipients:
+            return {"success": False, "error": f"Maximum {max_recipients} recipients allowed per bulk send"}
 
         results = []
         success_count = 0

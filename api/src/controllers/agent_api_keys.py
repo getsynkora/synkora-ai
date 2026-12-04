@@ -10,8 +10,8 @@ from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.database import get_async_db
-from src.middleware.auth_middleware import get_current_account, get_current_tenant_id
-from src.models import Account
+from src.middleware.auth_middleware import get_current_account, get_current_tenant_id, require_role
+from src.models import Account, AccountRole
 from src.models.agent import Agent
 from src.models.agent_api_key import AgentApiKey
 from src.models.agent_api_usage import AgentApiUsage
@@ -36,6 +36,7 @@ async def create_api_key(
     current_account: Account = Depends(get_current_account),
     tenant_id: UUID = Depends(get_current_tenant_id),
     db: AsyncSession = Depends(get_async_db),
+    _: None = Depends(require_role(AccountRole.ADMIN)),
 ):
     """
     Create a new API key for agent integration.
@@ -162,6 +163,7 @@ async def update_api_key(
     request: UpdateApiKeyRequest,
     tenant_id: UUID = Depends(get_current_tenant_id),
     db: AsyncSession = Depends(get_async_db),
+    _: None = Depends(require_role(AccountRole.ADMIN)),
 ):
     """
     Update an API key's settings.
@@ -219,6 +221,7 @@ async def delete_api_key(
     key_id: UUID,
     tenant_id: UUID = Depends(get_current_tenant_id),
     db: AsyncSession = Depends(get_async_db),
+    _: None = Depends(require_role(AccountRole.ADMIN)),
 ):
     """
     Delete an API key.
@@ -254,6 +257,7 @@ async def regenerate_api_key(
     key_id: UUID,
     tenant_id: UUID = Depends(get_current_tenant_id),
     db: AsyncSession = Depends(get_async_db),
+    _: None = Depends(require_role(AccountRole.ADMIN)),
 ):
     """
     Regenerate an API key.

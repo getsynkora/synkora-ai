@@ -61,6 +61,40 @@ async def _load_shared_conversation_payload(db: AsyncSession, token: str) -> tup
     return share, conversation, messages, agent_info
 
 
+_SHARED_ROLES = {"user", "assistant"}
+
+
+def _public_message(msg: Any) -> dict | None:
+    """What an anonymous viewer of a share link gets for one message: who said it, the text, and when.
+
+    Tool and system messages are left out, and so are tool metadata, attachments, errors and token counts.
+    """
+    role = str(getattr(msg.role, "value", msg.role) or "").lower()
+    if role not in _SHARED_ROLES:
+        return None
+    data = {
+        "id": str(msg.id),  # the share page uses it as the list key
+        "role": role,
+        "content": msg.content,
+        "created_at": msg.created_at.isoformat() if msg.created_at else None,
+    }
+    # The mindset scorecard on the share page is drawn from this one result object; nothing else is passed on.
+    metadata = getattr(msg, "message_metadata", None)
+    if role == "assistant" and isinstance(metadata, dict) and isinstance(metadata.get("mindset_result"), dict):
+        data["metadata"] = {"mindset_result": metadata["mindset_result"]}
+    return data
+
+
+def _public_conversation(conversation: Any) -> dict:
+    """Title and creation time only (no account, session, summary or token data)."""
+    title = getattr(conversation, "name", None)
+    return {
+        "title": title,
+        "name": title,  # the share page reads the title as "name"
+        "created_at": conversation.created_at.isoformat() if conversation.created_at else None,
+    }
+
+
 @share_public_router.get("/api/v1/public/share/{token}")
 async def get_shared_conversation(
     token: str,
@@ -79,8 +113,8 @@ async def get_shared_conversation(
         return {
             "success": True,
             "data": {
-                "conversation": conversation.to_dict(),
-                "messages": [msg.to_dict() for msg in messages],
+                "conversation": _public_conversation(conversation),
+                "messages": [m for m in (_public_message(msg) for msg in messages) if m is not None],
                 "agent": agent_info,
                 "expires_at": share.expires_at.isoformat(),
                 "share_id": str(share.id),

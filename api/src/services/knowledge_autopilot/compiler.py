@@ -298,7 +298,25 @@ class KnowledgeCompiler:
                 "No LLM configuration selected. Choose an LLM configuration on the knowledge base settings page."
             )
 
-        result = await self.db.execute(select(AgentLLMConfig).filter(AgentLLMConfig.id == llm_config_id))
+        # SECURITY: the config (and its API key) must belong to an agent of the knowledge base's own
+        # tenant — the id comes from the request body, so never load it by id alone.
+        from src.models.agent import Agent
+        from src.models.knowledge_base import KnowledgeBase
+
+        try:
+            config_uuid = uuid.UUID(str(llm_config_id))
+        except ValueError:
+            raise ValueError(f"LLM configuration '{llm_config_id}' not found.") from None
+        kb_tenant = select(KnowledgeBase.tenant_id).filter(KnowledgeBase.id == knowledge_base_id).scalar_subquery()
+        result = await self.db.execute(
+            select(AgentLLMConfig)
+            .join(Agent, AgentLLMConfig.agent_id == Agent.id)
+            .filter(
+                AgentLLMConfig.id == config_uuid,
+                Agent.tenant_id == kb_tenant,
+                Agent.tenant_id == uuid.UUID(str(tenant_id)),
+            )
+        )
         agent_config = result.scalar_one_or_none()
         if not agent_config:
             raise ValueError(f"LLM configuration '{llm_config_id}' not found.")

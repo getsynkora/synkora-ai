@@ -3,14 +3,15 @@
 import logging
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, Header, HTTPException, status
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload
 
 from ..core.database import get_async_db
-from ..middleware.auth_middleware import get_current_tenant_id
+from ..middleware.auth_middleware import get_current_tenant_id, require_role
+from ..models import AccountRole
 from ..models.agent import Agent
 from ..models.teams_bot import TeamsBot
 from ..services.agents.security import encrypt_value
@@ -57,6 +58,7 @@ async def create_teams_bot(
     request: CreateTeamsBotRequest,
     tenant_id: uuid.UUID = Depends(get_current_tenant_id),
     db: AsyncSession = Depends(get_async_db),
+    _: None = Depends(require_role(AccountRole.ADMIN)),
 ):
     """Create a new Teams bot for an agent."""
     try:
@@ -215,6 +217,7 @@ async def update_teams_bot(
     request: UpdateTeamsBotRequest,
     tenant_id: uuid.UUID = Depends(get_current_tenant_id),
     db: AsyncSession = Depends(get_async_db),
+    _: None = Depends(require_role(AccountRole.ADMIN)),
 ):
     """Update a Teams bot's configuration."""
     try:
@@ -263,7 +266,10 @@ async def update_teams_bot(
 
 @teams_router.delete("/teams-bots/{bot_id}", response_model=TeamsBotResponse)
 async def delete_teams_bot(
-    bot_id: str, tenant_id: uuid.UUID = Depends(get_current_tenant_id), db: AsyncSession = Depends(get_async_db)
+    bot_id: str,
+    tenant_id: uuid.UUID = Depends(get_current_tenant_id),
+    db: AsyncSession = Depends(get_async_db),
+    _: None = Depends(require_role(AccountRole.ADMIN)),
 ):
     """Delete a Teams bot."""
     try:
@@ -292,18 +298,28 @@ async def delete_teams_bot(
 
 # Webhook endpoint
 @teams_router.post("/teams-bots/{bot_id}/webhook")
-async def handle_teams_webhook(bot_id: str, activity: dict, db: AsyncSession = Depends(get_async_db)):
+async def handle_teams_webhook(
+    bot_id: str,
+    activity: dict,
+    db: AsyncSession = Depends(get_async_db),
+    authorization: str | None = Header(None),
+):
     """Handle incoming Teams activity (called by Bot Framework)."""
     try:
         bot_uuid = uuid.UUID(bot_id)
-        service = TeamsWebhookService(db)
+    except ValueError:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid bot ID format")
 
+    service = TeamsWebhookService(db)
+    # Bot Framework JWT authentication — reject before doing any work or sending any token.
+    if not await service.authenticate_activity(bot_uuid, authorization, activity):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Unauthorized")
+
+    try:
         await service.handle_activity(bot_uuid, activity)
 
         return {"status": "ok"}
 
-    except ValueError:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid bot ID format")
     except Exception as e:
         logger.error(f"Webhook handling error: {e}", exc_info=True)
         # Return 200 to Teams even on error to prevent retries

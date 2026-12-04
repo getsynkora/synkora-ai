@@ -68,7 +68,10 @@ async def _authenticate(request: Request, agent: Agent, db: AsyncSession) -> Non
         return  # Public MCP endpoint
 
     # Re-use existing auth middleware
-    await AgentApiAuthMiddleware.authenticate_request(request, required_permission="mcp_server")
+    api_key = await AgentApiAuthMiddleware.authenticate_request(request, required_permission="mcp_server")
+    # The key must belong to the agent's tenant, and to this agent when it is agent-scoped
+    if api_key.tenant_id != agent.tenant_id or (api_key.agent_id and api_key.agent_id != agent.id):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="API key not authorized for this agent")
 
 
 @mcp_host_router.post("/{agent_id}")

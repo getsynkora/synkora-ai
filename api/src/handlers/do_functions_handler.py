@@ -55,18 +55,26 @@ def main(args: dict) -> dict:
         logger.error("Missing task_id or task_type in DO Functions invocation")
         return {"statusCode": 400, "body": json.dumps({"error": "Missing required fields"})}
 
-    # Verify HMAC signature if secret is configured
+    # Verify HMAC signature; fail closed when no secret is configured
     secret = os.environ.get("DO_FUNCTIONS_INVOCATION_SECRET")
-    if secret:
-        from src.services.agents.execution_backends.do_functions_backend import DOFunctionsBackend
+    if not secret:
+        logger.error("DO_FUNCTIONS_INVOCATION_SECRET is not set; refusing to execute task")
+        return {"statusCode": 503, "body": json.dumps({"error": "Invocation secret not configured"})}
+    from src.services.agents.execution_backends.do_functions_backend import DOFunctionsBackend
 
-        if not signature:
-            logger.error(f"Missing signature for task {task_id}")
-            return {"statusCode": 403, "body": json.dumps({"error": "Missing invocation signature"})}
+    if not signature:
+        logger.error(f"Missing signature for task {task_id}")
+        return {"statusCode": 403, "body": json.dumps({"error": "Missing invocation signature"})}
 
-        if not DOFunctionsBackend.verify_signature(task_id, timestamp, signature, secret):
-            logger.error(f"Invalid signature for task {task_id}")
-            return {"statusCode": 403, "body": json.dumps({"error": "Invalid invocation signature"})}
+    if not DOFunctionsBackend.verify_signature(task_id, timestamp, signature, secret):
+        logger.error(f"Invalid signature for task {task_id}")
+        return {"statusCode": 403, "body": json.dumps({"error": "Invalid invocation signature"})}
+
+    from src.services.agents.execution_backends.base import invocation_timestamp_is_fresh
+
+    if not invocation_timestamp_is_fresh(timestamp):
+        logger.error(f"Stale or invalid invocation timestamp for task {task_id}")
+        return {"statusCode": 403, "body": json.dumps({"error": "Invocation expired"})}
 
     # SYNKORA_DIRECT_EXECUTION=true must be set in the function's env to prevent
     # the task executor from trying to dispatch to DO Functions again (infinite loop).

@@ -42,17 +42,50 @@ interface LandingData {
   accent_color?: string
 }
 
-function toEmbedUrl(url: string): string {
-  if (!url) return url
+/**
+ * The preview video URL is set by the tenant, and the frame sits on the main origin, so only
+ * known video hosts are embedded (YouTube, Vimeo, Loom). Anything else returns null.
+ */
+function toEmbedUrl(url: string): string | null {
+  if (!url) return null
   try {
-    const u = new URL(url)
-    if (u.hostname === 'youtu.be') return `https://www.youtube.com/embed/${u.pathname.slice(1)}`
-    if ((u.hostname === 'www.youtube.com' || u.hostname === 'youtube.com') && u.searchParams.get('v'))
-      return `https://www.youtube.com/embed/${u.searchParams.get('v')}`
-    if ((u.hostname === 'www.youtube.com' || u.hostname === 'youtube.com') && u.pathname.startsWith('/shorts/'))
-      return `https://www.youtube.com/embed/${u.pathname.split('/shorts/')[1].split('/')[0]}`
-    return url
-  } catch { return url }
+    const u = new URL(url.trim())
+    if (u.protocol !== 'https:' && u.protocol !== 'http:') return null
+    const host = u.hostname.toLowerCase().replace(/^(www|m)\./, '')
+    const parts = u.pathname.split('/').filter(Boolean)
+    const id = (value: string | null | undefined) => (value && /^[\w-]{1,64}$/.test(value) ? value : null)
+
+    if (host === 'youtu.be') {
+      const v = id(parts[0])
+      return v ? `https://www.youtube.com/embed/${v}` : null
+    }
+    if (host === 'youtube.com' || host === 'youtube-nocookie.com') {
+      const v =
+        parts[0] === 'watch' || parts.length === 0
+          ? id(u.searchParams.get('v'))
+          : ['embed', 'shorts', 'live'].includes(parts[0])
+            ? id(parts[1])
+            : null
+      return v ? `https://www.${host}/embed/${v}` : null
+    }
+    if (host === 'vimeo.com' || host === 'player.vimeo.com') {
+      const v = [...parts].reverse().find((p) => /^\d+$/.test(p))
+      return v ? `https://player.vimeo.com/video/${v}` : null
+    }
+    if (host === 'loom.com') {
+      const v = ['share', 'embed'].includes(parts[0]) ? id(parts[1]) : null
+      return v ? `https://www.loom.com/embed/${v}` : null
+    }
+    return null
+  } catch { return null }
+}
+
+/** http(s) only, for showing a non-embeddable video URL as a plain link. */
+function toHttpUrl(url: string): string | null {
+  try {
+    const u = new URL(url.trim())
+    return u.protocol === 'https:' || u.protocol === 'http:' ? u.href : null
+  } catch { return null }
 }
 
 export function AnimatedLanding({ data, slug }: { data: LandingData; slug: string }) {
@@ -76,6 +109,9 @@ export function AnimatedLanding({ data, slug }: { data: LandingData; slug: strin
     gallery_images, example_conversations, cta_label, pricing, creator,
     creator_bio, creator_display_name, accent_color, allow_subscriptions,
   } = data
+
+  const videoEmbedUrl = preview_video_url ? toEmbedUrl(preview_video_url) : null
+  const videoLinkUrl = !videoEmbedUrl && preview_video_url ? toHttpUrl(preview_video_url) : null
 
   // Smooth scroll to section
   const scrollTo = (id: string) => {
@@ -316,20 +352,37 @@ export function AnimatedLanding({ data, slug }: { data: LandingData; slug: strin
       )}
 
       {/* ── Video ── */}
-      {preview_video_url && (
+      {preview_video_url && (videoEmbedUrl || videoLinkUrl) && (
         <section className="reveal-section px-6 py-20" style={{ background: brandPanel }}>
           <div className="max-w-4xl mx-auto">
             <div className="text-center mb-12">
               <h2 className="text-3xl font-medium tracking-[-0.05em] text-ink md:text-4xl">See it in action</h2>
             </div>
-            <div className="aspect-video overflow-hidden rounded-[2rem] border border-black/10 bg-white/75 shadow-soft">
-              <iframe
-                src={toEmbedUrl(preview_video_url)}
-                className="w-full h-full"
-                allowFullScreen
-                allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
-              />
-            </div>
+            {videoEmbedUrl ? (
+              <div className="aspect-video overflow-hidden rounded-[2rem] border border-black/10 bg-white/75 shadow-soft">
+                {/* allow-same-origin is safe only because the frame is always a cross-origin video host */}
+                <iframe
+                  src={videoEmbedUrl}
+                  title="Video"
+                  className="w-full h-full"
+                  sandbox="allow-scripts allow-same-origin allow-presentation allow-popups allow-popups-to-escape-sandbox"
+                  referrerPolicy="no-referrer"
+                  allowFullScreen
+                  allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                />
+              </div>
+            ) : (
+              <p className="text-center">
+                <a
+                  href={videoLinkUrl ?? undefined}
+                  target="_blank"
+                  rel="noopener noreferrer nofollow"
+                  className="text-ink underline underline-offset-4 break-all"
+                >
+                  {videoLinkUrl}
+                </a>
+              </p>
+            )}
           </div>
         </section>
       )}

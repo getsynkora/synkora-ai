@@ -14,6 +14,7 @@ from src.models.app_store_source import AppStoreSource
 from src.models.document import Document
 from src.models.document_segment import DocumentSegment
 from src.models.knowledge_base import KnowledgeBase
+from src.services.knowledge_base.collection_names import kb_collection_name
 from src.services.knowledge_base.embedding_service import EmbeddingService
 from src.services.knowledge_base.providers.vector_db_factory import VectorDBProviderFactory
 from src.services.knowledge_base.text_processor import TextProcessor
@@ -190,6 +191,13 @@ class ReviewSyncService:
             logger.error(f"Knowledge base {app_store_source.knowledge_base_id} not found")
             return {"success": False, "error": "Knowledge base not found", "reviews_synced": 0}
 
+        # SECURITY: never embed reviews into a knowledge base of another tenant
+        if str(kb.tenant_id) != str(app_store_source.tenant_id):
+            logger.error(
+                f"App store source {app_store_source.id} is linked to knowledge base {kb.id} of another tenant; skipping"
+            )
+            return {"success": False, "error": "Knowledge base not found", "reviews_synced": 0}
+
         return await self._sync_and_embed(app_store_source, kb, reviews)
 
     async def _sync_and_embed(
@@ -222,9 +230,7 @@ class ReviewSyncService:
             vector_db.connect()
 
             # Get collection/index name
-            collection_name = (
-                kb.vector_db_config.get("index_name") or kb.vector_db_config.get("collection_name") or f"kb-{kb.id}"
-            )
+            collection_name = kb_collection_name(kb)
             logger.info(f"Using collection/index name: '{collection_name}'")
 
             # Ensure collection exists

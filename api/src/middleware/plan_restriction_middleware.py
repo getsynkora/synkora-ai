@@ -7,8 +7,11 @@ NOTE: Uses pure ASGI pattern instead of BaseHTTPMiddleware to avoid
 TaskGroup cancellation issues with async database sessions.
 """
 
+import asyncio
 import json
 import logging
+import secrets
+import time
 from typing import Any
 from uuid import UUID
 
@@ -18,9 +21,11 @@ from starlette.requests import Request as StarletteRequest
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from src.config.settings import settings
 from src.core.database import get_async_session_factory
 from src.models.tenant import Tenant, TenantType
 from src.services import AuthService
+from src.services.auth_service import MFA_SETUP_CLAIM, SSO_TENANT_CLAIM
 from src.services.billing import PlanRestrictionError, PlanRestrictionService
 from src.services.billing.plan_restriction_service import (
     SubscriptionCancelledError,
@@ -31,16 +36,43 @@ from src.services.billing.plan_restriction_service import (
 logger = logging.getLogger(__name__)
 
 
-def create_cors_json_response(origin: str, status_code: int, content: dict[str, Any]) -> JSONResponse:
+# Same development fallback as the CORS setup in src/app.py, used when CORS_ORIGINS is not configured
+_DEV_CORS_ORIGINS = (
+    "http://localhost:3000",
+    "http://localhost:3001",
+    "http://localhost:3005",
+    "http://127.0.0.1:3000",
+    "http://127.0.0.1:3001",
+    "http://127.0.0.1:3005",
+)
+
+
+def _allowed_cors_origin(origin: str | None) -> str | None:
+    """The origin, if it is on the configured dashboard CORS allowlist (CORS_ORIGINS); otherwise None."""
+    if not origin or origin == "*":
+        return None
+    configured = [o for o in settings.cors_origins if o != "*"]
+    if not configured and settings.is_development:
+        configured = list(_DEV_CORS_ORIGINS)
+    return origin if origin in configured else None
+
+
+def create_cors_json_response(origin: str | None, status_code: int, content: dict[str, Any]) -> JSONResponse:
     """
     Create a JSONResponse with CORS headers.
 
     This is needed because middleware responses bypass the CORS middleware,
     so we need to manually add CORS headers for the browser to read the response.
+
+    SECURITY: the request's Origin is only echoed back (with credentials allowed) when it is on the configured
+    CORS allowlist. Any other origin gets no CORS headers, so its page cannot read the response.
     """
     response = JSONResponse(status_code=status_code, content=content)
-    response.headers["Access-Control-Allow-Origin"] = origin or "*"
-    response.headers["Access-Control-Allow-Credentials"] = "true"
+    allowed = _allowed_cors_origin(origin)
+    if allowed:
+        response.headers["Access-Control-Allow-Origin"] = allowed
+        response.headers["Access-Control-Allow-Credentials"] = "true"
+        response.headers["Vary"] = "Origin"
     return response
 
 
@@ -66,8 +98,18 @@ def extract_tenant_id_from_request(request: StarletteRequest) -> UUID | None:
 
     try:
         payload = AuthService.decode_token(token)
+        # SECURITY: same token rules as auth_middleware. Only a full access token names a tenant here:
+        # not a refresh/other token, not a "2FA setup only" session, and not an SSO session pinned to
+        # another tenant. Such a request gets no tenant and is refused by the route's own auth.
+        if payload.get("type") != "access" or type(payload.get("ver", 0)) is not int:
+            return None
+        if payload.get(MFA_SETUP_CLAIM):
+            return None
         if "tenant_id" in payload:
-            return UUID(payload["tenant_id"])
+            tenant_id = UUID(payload["tenant_id"])
+            if payload.get(SSO_TENANT_CLAIM) and str(payload[SSO_TENANT_CLAIM]) != str(tenant_id):
+                return None
+            return tenant_id
     except (jwt.InvalidTokenError, KeyError, ValueError, Exception) as e:
         logger.debug(f"Failed to extract tenant_id from token: {e}")
 
@@ -167,6 +209,62 @@ FEATURE_ACCESS_PATTERNS = {
 }
 
 
+# One create at a time per tenant and resource type. The limit is checked here (count) but the row is inserted later by
+# the route handler, in another database session, so parallel POSTs could all pass the count and go over the limit.
+# The lock therefore has to span the handler. It lives in Redis, not in a Postgres advisory lock: an advisory lock
+# would pin a pooled database connection for every waiting request, and enough parallel POSTs would starve the very
+# handler that holds the lock.
+_CREATE_LOCK_TTL_SECONDS = 30  # safety net if a worker dies while holding the lock
+_CREATE_LOCK_WAIT_SECONDS = 10
+_RELEASE_CREATE_LOCK = (
+    "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end"
+)
+
+
+def _is_create_route(path: str) -> bool:
+    """True for the collection endpoints that insert a counted resource (not their sub-paths, which can be slow)."""
+    return path.rstrip("/") in RESOURCE_LIMIT_ENDPOINTS
+
+
+async def _acquire_create_lock(tenant_id: UUID, resource_type: str) -> tuple[Any, str, str] | None:
+    """
+    Take the per-tenant create lock, waiting for a create already in progress. Returns what ``_release_create_lock``
+    needs, or None when no lock is held: Redis is unavailable, or the wait ran out (the request then proceeds as it
+    did before this lock existed, so a slow create can never block a tenant).
+    """
+    try:
+        from src.config.redis import get_redis_async
+
+        redis = get_redis_async()
+        if not redis:
+            return None
+        key = f"plan_create_lock:{tenant_id}:{resource_type}"
+        token = secrets.token_hex(16)
+        deadline = time.monotonic() + _CREATE_LOCK_WAIT_SECONDS
+        while True:
+            if await redis.set(key, token, nx=True, ex=_CREATE_LOCK_TTL_SECONDS):
+                return redis, key, token
+            if time.monotonic() >= deadline:
+                logger.warning(
+                    "Create lock wait ran out for tenant %s %s; continuing unlocked", tenant_id, resource_type
+                )
+                return None
+            await asyncio.sleep(0.05)
+    except Exception as e:  # noqa: BLE001
+        logger.warning("Create lock unavailable for tenant %s: %s", tenant_id, type(e).__name__)
+        return None
+
+
+async def _release_create_lock(lock: tuple[Any, str, str] | None) -> None:
+    if lock is None:
+        return
+    redis, key, token = lock
+    try:
+        await redis.eval(_RELEASE_CREATE_LOCK, 1, key, token)
+    except Exception as e:  # noqa: BLE001
+        logger.warning("Could not release create lock %s (expires on its own): %s", key, type(e).__name__)
+
+
 async def _cache_plan_check(cache_key: str, value: list) -> None:
     """Store plan check result in Redis with 5-minute TTL."""
     try:
@@ -248,8 +346,8 @@ class PlanRestrictionMiddleware:
             await self.app(scope, receive, send)
             return
 
-        # Get origin for CORS headers
-        origin = request.headers.get("origin", "*")
+        # Origin for CORS headers (only echoed back when it is on the allowlist)
+        origin = request.headers.get("origin")
 
         # Use async session directly instead of blocking thread pool
         async def _check_plan_restrictions() -> tuple[str | None, str | None, str | None]:
@@ -330,6 +428,11 @@ class PlanRestrictionMiddleware:
                 finally:
                     await db.close()
 
+        # Serialise creates of one resource type per tenant, from the count until the handler has inserted the row
+        create_lock = None
+        if resource_type and _is_create_route(path):
+            create_lock = await _acquire_create_lock(tenant_id, resource_type)
+
         try:
             error_message, error_code, error_type = await _check_plan_restrictions()
 
@@ -383,3 +486,5 @@ class PlanRestrictionMiddleware:
                 },
             )
             await response(scope, receive, send)
+        finally:
+            await asyncio.shield(_release_create_lock(create_lock))

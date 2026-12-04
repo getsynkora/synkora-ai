@@ -4,8 +4,11 @@ Database Connections Controller.
 Handles HTTP requests for managing database connections.
 """
 
+import asyncio
+import ipaddress
 import logging
 from typing import Any
+from urllib.parse import urlsplit
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -35,6 +38,7 @@ from src.services.database import (
     SQLServerConnector,
     SupabaseConnector,
 )
+from src.services.security.url_validator import check_database_target
 
 logger = logging.getLogger(__name__)
 
@@ -99,6 +103,19 @@ def _make_connector(db_type: DatabaseConnectionType, connection: "DatabaseConnec
             return DockerConnector(database_connection=connection)
         case _:
             return None
+
+
+async def validate_connection_target(db_type: DatabaseConnectionType, host: str | None, port: int | None) -> None:
+    """Reject (400) connection targets that are internal infrastructure (SSRF).
+
+    Private addresses are allowed only with ALLOW_PRIVATE_NETWORK_TARGETS; cloud metadata and
+    Synkora's own Postgres/Redis/Qdrant are always rejected. The host must be a bare hostname/IP
+    (a URL only for Supabase and Docker). The same check runs again right before a connector dials.
+    """
+    error = await asyncio.to_thread(check_database_target, db_type, host, port)
+    if error:
+        logger.warning("Rejected database connection target %r:%s: %s", host, port, error)
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=error)
 
 
 # Request/Response Models
@@ -265,6 +282,8 @@ async def create_database_connection(
                         status_code=status.HTTP_400_BAD_REQUEST,
                         detail="username and password are required for non-SQLite connections",
                     )
+
+        await validate_connection_target(connection_data.type, connection_data.host, connection_data.port)
 
         # Create database connection
         connection = DatabaseConnection(
@@ -512,6 +531,13 @@ async def update_database_connection(
         if not connection:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Database connection not found")
 
+        if connection_data.host is not None or connection_data.port is not None:
+            await validate_connection_target(
+                connection.database_type,
+                connection.host if connection_data.host is None else connection_data.host,
+                connection.port if connection_data.port is None else connection_data.port,
+            )
+
         # Update fields
         if connection_data.name is not None:
             connection.name = connection_data.name
@@ -665,6 +691,8 @@ async def test_database_connection(
                     detail="host and port are required for this connection type",
                 )
 
+        await validate_connection_target(connection_data.type, connection_data.host, connection_data.port)
+
         # Build a transient DatabaseConnection for testing (never persisted)
         temp_connection = DatabaseConnection(
             tenant_id=tenant_id,
@@ -744,6 +772,8 @@ async def test_existing_database_connection(
 
         if not connection:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Database connection not found")
+
+        await validate_connection_target(connection.database_type, connection.host, connection.port)
 
         # Test the connection based on type
         connector = _make_connector(connection.database_type, connection)

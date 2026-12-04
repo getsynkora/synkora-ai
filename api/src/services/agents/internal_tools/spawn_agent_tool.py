@@ -206,17 +206,23 @@ async def internal_check_task(
         if not task_id:
             return {"success": False, "error": "task_id is required"}
 
-        # Tenant isolation: verify this task belongs to the calling tenant
-        if tenant_id:
-            try:
-                from src.config.redis import get_redis_async
+        # Tenant isolation, fail closed: the task must be recorded as owned by the calling tenant.
+        # A missing tenant, a missing/expired ownership record or a Redis error all deny access.
+        not_found = {"error": "Task not found", "status": "not_found", "success": False}
+        if not tenant_id:
+            return not_found
+        try:
+            from src.config.redis import get_redis_async
 
-                _redis = get_redis_async()
-                stored_tenant = await _redis.get(f"task_tenant:{task_id}")
-                if stored_tenant and stored_tenant != str(tenant_id):
-                    return {"error": "Task not found", "status": "not_found", "success": False}
-            except Exception as _re:
-                logger.warning("Failed to verify task tenant in Redis: %s", _re)
+            _redis = get_redis_async()
+            stored_tenant = await _redis.get(f"task_tenant:{task_id}")
+        except Exception as _re:
+            logger.warning("Failed to verify task tenant in Redis: %s", _re)
+            return {"success": False, "status": "unknown", "error": "Task ownership could not be verified"}
+        if isinstance(stored_tenant, bytes):
+            stored_tenant = stored_tenant.decode("utf-8", errors="replace")
+        if not stored_tenant or stored_tenant != str(tenant_id):
+            return not_found
 
         from celery.result import AsyncResult
 

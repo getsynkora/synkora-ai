@@ -156,7 +156,7 @@ async def test_authorized_github_roundtrip_binds_identity_and_updates_token(conn
     monkeypatch.setattr(github, "decrypt_value", lambda x: x)
     monkeypatch.setattr(github, "encrypt_value", lambda x: "encrypted:" + x)
     monkeypatch.setattr(github, "get_app_base_url", AsyncMock(return_value="https://example.invalid"))
-    response = await github.github_authorize(12, None, False, account, tenant, db)
+    response = await github.github_authorize(None, 12, None, False, account, tenant, db)
     assert response.status_code == 307
     assert captured["account_id"] == str(account.id) and captured["tenant_id"] == str(tenant)
     assert captured["auth_version"] == 0

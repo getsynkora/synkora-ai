@@ -4,6 +4,7 @@ Browser Session Manager for persistent browser automation.
 
 import asyncio
 import base64
+import contextvars
 import ipaddress
 import logging
 import os
@@ -13,7 +14,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 from urllib.parse import urlparse
-from weakref import WeakValueDictionary
+from weakref import WeakKeyDictionary, WeakValueDictionary
 
 from playwright.async_api import Browser, BrowserContext, Page, Playwright, async_playwright
 
@@ -22,6 +23,20 @@ logger = logging.getLogger(__name__)
 MAX_SESSIONS = int(os.getenv("SCRAPER_MAX_SESSIONS", "20"))
 MAX_PAGES_PER_SESSION = int(os.getenv("SCRAPER_MAX_PAGES_PER_SESSION", "8"))
 SESSION_IDLE_TTL_SECONDS = int(os.getenv("SCRAPER_SESSION_IDLE_TTL_SECONDS", "1800"))
+# One tenant may hold at most this many of the MAX_SESSIONS browser sessions (applies when the
+# caller identifies the tenant with the X-Tenant-Id header).
+MAX_SESSIONS_PER_TENANT = int(os.getenv("SCRAPER_MAX_SESSIONS_PER_TENANT", "5"))
+
+# Tenant of the current request (set by the app's middleware). Session ids are caller-chosen labels,
+# so they are namespaced by tenant: two tenants using "default" never share a browser.
+current_tenant: contextvars.ContextVar[str | None] = contextvars.ContextVar("scraper_tenant", default=None)
+_TENANT_SEPARATOR = "\x1f"
+
+
+def scoped_session_key(session_id: str) -> str:
+    tenant = current_tenant.get()
+    return f"{tenant}{_TENANT_SEPARATOR}{session_id}" if tenant else session_id
+
 
 BLOCKED_IP_RANGES = [
     ipaddress.ip_network("127.0.0.0/8"),
@@ -38,7 +53,25 @@ BLOCKED_IP_RANGES = [
     ipaddress.ip_network("fc00::/7"),
     ipaddress.ip_network("fe80::/10"),
     ipaddress.ip_network("ff00::/8"),
+    ipaddress.ip_network("::/128"),
+    ipaddress.ip_network("64:ff9b::/96"),
 ]
+
+BLOCKED_ADDRESS_ERROR = "Navigation to a disallowed address was blocked"
+# Schemes a committed page/frame may show without a network origin (chrome-error = failed/aborted load).
+_PAGE_SAFE_SCHEMES = ("about", "data", "blob", "chrome-error")
+
+
+def _ip_blocked(ip: Any) -> bool:
+    """True when *ip* (string or ip_address) is private/loopback/link-local/metadata. Fails closed."""
+    try:
+        addr = ip if not isinstance(ip, str) else ipaddress.ip_address(ip.strip("[]").split("%")[0])
+        mapped = getattr(addr, "ipv4_mapped", None)
+        if mapped is not None:
+            addr = mapped
+        return any(addr.version == net.version and addr in net for net in BLOCKED_IP_RANGES)
+    except Exception:
+        return True
 
 
 def _is_internal_ip(hostname: str) -> bool:
@@ -50,7 +83,7 @@ def _is_internal_ip(hostname: str) -> bool:
             addresses = list({ipaddress.ip_address(info[4][0]) for info in infos})
         if not addresses:
             return True
-        return any(any(ip in net for net in BLOCKED_IP_RANGES) for ip in addresses)
+        return any(_ip_blocked(ip) for ip in addresses)
     except Exception:
         return True
 
@@ -65,6 +98,114 @@ def _is_url_allowed(url: str) -> bool:
         return bool(parsed.hostname) and not _is_internal_ip(parsed.hostname)
     except Exception:
         return False
+
+
+async def find_blocked_page_url(page: Any) -> str | None:
+    """Return the first URL among the page and all of its frames that is not allowed, else None.
+
+    Redirect hops are not seen by route() handlers, so the committed URLs are checked after the fact.
+    """
+    loop = asyncio.get_event_loop()
+    verdicts: dict[str, bool] = {}
+    urls = [page.url]
+    try:
+        urls.extend(frame.url for frame in page.frames)
+    except Exception:
+        pass
+    for url in urls:
+        if not url or urlparse(url).scheme in _PAGE_SAFE_SCHEMES:
+            continue
+        if url not in verdicts:
+            verdicts[url] = await loop.run_in_executor(None, _is_url_allowed, url)
+        if not verdicts[url]:
+            return url
+    return None
+
+
+class NetworkGuard:
+    """Closes any page that talks to a private/link-local/metadata address.
+
+    route() is not invoked for redirect hops and Chromium resolves DNS on its own, so the guard
+    inspects what actually happened: every redirect hop's URL and every response's remote IP
+    (``response.server_addr()``). Works on a Page or a BrowserContext.
+    """
+
+    def __init__(self) -> None:
+        self._tasks: set[asyncio.Future] = set()
+        self._violations: WeakKeyDictionary[Any, str] = WeakKeyDictionary()
+
+    def attach(self, target: Any) -> None:
+        target.on("request", self._on_request)
+        target.on("response", self._on_response)
+
+    def _spawn(self, coro: Any) -> None:
+        task = asyncio.ensure_future(coro)
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+
+    def _on_request(self, request: Any) -> None:
+        if request.redirected_from is not None:
+            self._spawn(self._check_request(request))
+
+    def _on_response(self, response: Any) -> None:
+        self._spawn(self._check_response(response))
+
+    async def _check_request(self, request: Any) -> None:
+        allowed = await asyncio.get_event_loop().run_in_executor(None, _is_url_allowed, request.url)
+        if not allowed:
+            await self._violation(request, "redirect to a disallowed URL")
+
+    async def _check_response(self, response: Any) -> None:
+        try:
+            addr = await response.server_addr()
+        except Exception:
+            return
+        ip = (addr or {}).get("ipAddress")
+        if ip and _ip_blocked(ip):
+            await self._violation(response.request, f"response served from disallowed address {ip}")
+
+    async def _violation(self, request: Any, reason: str) -> None:
+        try:
+            page = request.frame.page
+        except Exception:
+            return
+        logger.warning(f"SSRF guard: closing page ({reason})")
+        try:
+            self._violations[page] = BLOCKED_ADDRESS_ERROR
+        except TypeError:
+            pass
+        try:
+            await page.close()
+        except Exception:
+            pass
+
+    async def drain(self) -> None:
+        """Wait for in-flight checks so a verdict is not raced by the caller returning content."""
+        pending = [t for t in self._tasks if t is not asyncio.current_task()]
+        if pending:
+            await asyncio.wait(pending, timeout=5)
+
+    def violation_for(self, page: Any) -> str | None:
+        try:
+            return self._violations.get(page)
+        except TypeError:
+            return None
+
+
+async def page_block_reason(page: Any, guard: "NetworkGuard | None" = None) -> str | None:
+    """Reason the page must not be read from (guard violation or a disallowed page/frame URL), else None."""
+    if guard is not None:
+        await guard.drain()
+        if reason := guard.violation_for(page):
+            return reason
+    try:
+        if page.is_closed():
+            return None
+    except Exception:
+        pass
+    if await find_blocked_page_url(page):
+        return BLOCKED_ADDRESS_ERROR
+    return None
 
 
 @dataclass
@@ -195,24 +336,34 @@ class BrowserSession:
         self.page_states: WeakValueDictionary[int, PageState] = WeakValueDictionary()
         self._page_state_store: dict[int, PageState] = {}  # Strong refs
         self.current_page_id: str | None = None
+        self.guard = NetworkGuard()
+        self.tenant: str | None = None
         self.created_at = datetime.now()
         self.last_activity = datetime.now()
 
     @classmethod
     async def get_or_create(cls, session_id: str) -> "BrowserSession":
         """Get existing session or create new one"""
+        tenant = current_tenant.get()
+        key = scoped_session_key(session_id)
         async with cls._lock:
-            if session_id not in cls._instances:
+            if key not in cls._instances:
                 await cls._cleanup_idle_locked()
                 if len(cls._instances) >= MAX_SESSIONS:
                     raise RuntimeError(f"Browser session capacity reached ({MAX_SESSIONS})")
+                if tenant and sum(1 for s in cls._instances.values() if s.tenant == tenant) >= MAX_SESSIONS_PER_TENANT:
+                    raise RuntimeError(
+                        f"Browser session limit reached for this tenant ({MAX_SESSIONS_PER_TENANT}); "
+                        "close an existing session first"
+                    )
                 session = cls(session_id)
+                session.tenant = tenant
                 await session._initialize()
-                cls._instances[session_id] = session
+                cls._instances[key] = session
                 logger.info(f"Created new browser session: {session_id}")
             else:
-                cls._instances[session_id].last_activity = datetime.now()
-            return cls._instances[session_id]
+                cls._instances[key].last_activity = datetime.now()
+            return cls._instances[key]
 
     @classmethod
     async def _cleanup_idle_locked(cls):
@@ -235,11 +386,12 @@ class BrowserSession:
     @classmethod
     async def close_session(cls, session_id: str):
         """Close and remove a session"""
+        key = scoped_session_key(session_id)
         async with cls._lock:
-            if session_id in cls._instances:
-                session = cls._instances[session_id]
+            if key in cls._instances:
+                session = cls._instances[key]
                 await session._cleanup()
-                del cls._instances[session_id]
+                del cls._instances[key]
                 logger.info(f"Closed browser session: {session_id}")
 
     @classmethod
@@ -269,6 +421,7 @@ class BrowserSession:
             user_agent="Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
         )
         await self.context.route("**/*", self._guard_route)
+        self.guard.attach(self.context)
         self.context.on("page", self._on_context_page)
 
     async def _guard_route(self, route):

@@ -14,17 +14,20 @@ import logging
 import uuid
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from src.core.database import get_async_db
 from src.middleware.agent_api_auth import HandoffAccess, require_handoff_read, require_handoff_write
+from src.middleware.auth_middleware import authenticate_tenant_token, extract_token
+from src.models import AccountRole
 from src.models.agent import Agent
 from src.models.conversation import Conversation
 from src.models.message import Message, MessageRole, MessageStatus
+from src.services.auth_service import AuthService
 
 logger = logging.getLogger(__name__)
 
@@ -49,12 +52,49 @@ class HandoffAssignBody(BaseModel):
 # ---------------------------------------------------------------------------
 
 
-def _scoped_conversations(access: HandoffAccess):
+async def _non_admin_account_id(access: HandoffAccess, authorization: str | None, db: AsyncSession) -> uuid.UUID | None:
+    """
+    The account a logged-in caller is limited to, or None when unrestricted.
+
+    API keys are already scoped to their agent and handoff permissions; tenant owners/admins see every
+    conversation. Other members only reach conversations of agents they created (and, for reading,
+    their own conversations) - the same rule as the dashboard conversation endpoints.
+    """
+    if access.permissions is not None:
+        return None
+    account, _ = await authenticate_tenant_token(extract_token(authorization), db)
+    if await AuthService.check_permission(db, account.id, access.tenant_id, AccountRole.ADMIN):
+        return None
+    return account.id
+
+
+async def _read_account_limit(
+    access: HandoffAccess = Depends(require_handoff_read),
+    authorization: str | None = Header(None),
+    db: AsyncSession = Depends(get_async_db),
+) -> uuid.UUID | None:
+    return await _non_admin_account_id(access, authorization, db)
+
+
+async def _write_account_limit(
+    access: HandoffAccess = Depends(require_handoff_write),
+    authorization: str | None = Header(None),
+    db: AsyncSession = Depends(get_async_db),
+) -> uuid.UUID | None:
+    return await _non_admin_account_id(access, authorization, db)
+
+
+def _scoped_conversations(access: HandoffAccess, account_id: uuid.UUID | None = None, *, write: bool = False):
     query = (
         select(Conversation).join(Agent, Agent.id == Conversation.agent_id).where(Agent.tenant_id == access.tenant_id)
     )
     if access.agent_id is not None:
         query = query.where(Agent.id == access.agent_id)
+    if account_id is not None:
+        if write:
+            query = query.where(Agent.created_by == account_id)
+        else:
+            query = query.where(or_(Agent.created_by == account_id, Conversation.account_id == account_id))
     return query
 
 
@@ -64,8 +104,10 @@ async def _get_conversation_for_access(
     db: AsyncSession,
     *,
     with_messages: bool = False,
+    account_id: uuid.UUID | None = None,
+    write: bool = False,
 ) -> Conversation:
-    query = _scoped_conversations(access).where(Conversation.id == conversation_id)
+    query = _scoped_conversations(access, account_id, write=write).where(Conversation.id == conversation_id)
     if with_messages:
         query = query.options(selectinload(Conversation.messages))
     result = await db.execute(query)
@@ -108,11 +150,11 @@ def _serialize_conversation(c: Conversation, messages: list[Message] | None = No
     return data
 
 
-async def _broadcast(event_type: str, payload: dict) -> None:
+async def _broadcast(tenant_id: uuid.UUID, event_type: str, payload: dict) -> None:
     try:
         from src.core.websocket import connection_manager
 
-        await connection_manager.broadcast({"type": event_type, "data": payload})
+        await connection_manager.broadcast({"type": event_type, "data": payload}, tenant_id=tenant_id)
     except Exception as exc:
         logger.warning("WebSocket broadcast failed (%s): %s", event_type, exc)
 
@@ -129,6 +171,7 @@ async def list_handoffs(
     page_size: int = Query(20, ge=1, le=100),
     access: HandoffAccess = Depends(require_handoff_read),
     db: AsyncSession = Depends(get_async_db),
+    account_id: uuid.UUID | None = Depends(_read_account_limit),
 ):
     """
     List handoffs for the tenant.
@@ -138,7 +181,7 @@ async def list_handoffs(
         page:      page number (default: 1)
         page_size: results per page (default: 20, max: 100)
     """
-    base_q = _scoped_conversations(access)
+    base_q = _scoped_conversations(access, account_id)
 
     if handoff_status != "all":
         base_q = base_q.filter(Conversation.handoff_status == handoff_status)
@@ -179,11 +222,12 @@ async def get_handoff_detail(
     conversation_id: uuid.UUID,
     access: HandoffAccess = Depends(require_handoff_read),
     db: AsyncSession = Depends(get_async_db),
+    account_id: uuid.UUID | None = Depends(_read_account_limit),
 ):
     """
     Get full detail for a single handoff conversation, including all messages.
     """
-    conv = await _get_conversation_for_access(conversation_id, access, db, with_messages=True)
+    conv = await _get_conversation_for_access(conversation_id, access, db, with_messages=True, account_id=account_id)
 
     if conv.handoff_status == "none":
         raise HTTPException(
@@ -202,12 +246,13 @@ async def get_conversation_messages(
     page_size: int = Query(50, ge=1, le=200),
     access: HandoffAccess = Depends(require_handoff_read),
     db: AsyncSession = Depends(get_async_db),
+    account_id: uuid.UUID | None = Depends(_read_account_limit),
 ):
     """
     Get paginated message history for any conversation (not just handoffs).
     Useful for operators reviewing the full chat before responding.
     """
-    conv = await _get_conversation_for_access(conversation_id, access, db)
+    conv = await _get_conversation_for_access(conversation_id, access, db, account_id=account_id)
 
     count_result = await db.execute(select(func.count()).where(Message.conversation_id == conv.id))
     total = count_result.scalar_one()
@@ -241,13 +286,14 @@ async def handoff_reply(
     body: HandoffReplyBody,
     access: HandoffAccess = Depends(require_handoff_write),
     db: AsyncSession = Depends(get_async_db),
+    account_id: uuid.UUID | None = Depends(_write_account_limit),
 ):
     """
     Send an operator message into a handed-off conversation.
     The message is persisted and broadcast via WebSocket so the widget / Flutter
     client receives it in real time.
     """
-    conv = await _get_conversation_for_access(conversation_id, access, db)
+    conv = await _get_conversation_for_access(conversation_id, access, db, account_id=account_id, write=True)
 
     if conv.handoff_status != "active":
         raise HTTPException(
@@ -268,6 +314,7 @@ async def handoff_reply(
     await db.refresh(msg)
 
     await _broadcast(
+        access.tenant_id,
         "operator_message",
         {
             "conversation_id": str(conversation_id),
@@ -286,12 +333,13 @@ async def handoff_resolve(
     conversation_id: uuid.UUID,
     access: HandoffAccess = Depends(require_handoff_write),
     db: AsyncSession = Depends(get_async_db),
+    account_id: uuid.UUID | None = Depends(_write_account_limit),
 ):
     """
     Resolve an active handoff — marks it resolved and resumes AI handling.
     A system message is added so the customer sees the transition.
     """
-    conv = await _get_conversation_for_access(conversation_id, access, db)
+    conv = await _get_conversation_for_access(conversation_id, access, db, account_id=account_id, write=True)
 
     if conv.handoff_status not in ("active", "resolved"):
         raise HTTPException(
@@ -314,6 +362,7 @@ async def handoff_resolve(
     await db.refresh(resume_msg)
 
     await _broadcast(
+        access.tenant_id,
         "handoff_resolved",
         {
             "conversation_id": str(conversation_id),
@@ -329,13 +378,14 @@ async def handoff_reopen(
     conversation_id: uuid.UUID,
     access: HandoffAccess = Depends(require_handoff_write),
     db: AsyncSession = Depends(get_async_db),
+    account_id: uuid.UUID | None = Depends(_write_account_limit),
 ):
     """
     Reopen a resolved handoff back to active.
     Useful when a customer replies after resolution and the operator wants to
     take back control before letting the AI respond.
     """
-    conv = await _get_conversation_for_access(conversation_id, access, db)
+    conv = await _get_conversation_for_access(conversation_id, access, db, account_id=account_id, write=True)
 
     if conv.handoff_status != "resolved":
         raise HTTPException(
@@ -361,6 +411,7 @@ async def handoff_reopen(
     await db.refresh(reopen_msg)
 
     await _broadcast(
+        access.tenant_id,
         "handoff_reopened",
         {
             "conversation_id": str(conversation_id),
@@ -377,12 +428,13 @@ async def handoff_assign(
     body: HandoffAssignBody,
     access: HandoffAccess = Depends(require_handoff_write),
     db: AsyncSession = Depends(get_async_db),
+    account_id: uuid.UUID | None = Depends(_write_account_limit),
 ):
     """
     Assign a handoff conversation to a specific operator.
     Stores operator info in the conversation metadata and broadcasts the assignment.
     """
-    conv = await _get_conversation_for_access(conversation_id, access, db)
+    conv = await _get_conversation_for_access(conversation_id, access, db, account_id=account_id, write=True)
 
     if conv.handoff_status != "active":
         raise HTTPException(
@@ -409,6 +461,7 @@ async def handoff_assign(
     await db.refresh(assign_msg)
 
     await _broadcast(
+        access.tenant_id,
         "handoff_assigned",
         {
             "conversation_id": str(conversation_id),

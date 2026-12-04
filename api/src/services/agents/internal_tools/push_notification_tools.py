@@ -47,14 +47,20 @@ async def internal_send_push_notification(
         if not runtime_context:
             return {"success": False, "error": "Runtime context is required"}
 
-        if isinstance(runtime_context, dict):
-            widget_id = runtime_context.get("widget_id")
-            _tenant_id = runtime_context.get("tenant_id")
-            db = runtime_context.get("db_session")
-        else:
-            widget_id = getattr(runtime_context, "widget_id", None)
-            _tenant_id = getattr(runtime_context, "tenant_id", None)
-            db = getattr(runtime_context, "db_session", None)
+        def _ctx(key: str) -> Any:
+            if isinstance(runtime_context, dict):
+                return runtime_context.get(key)
+            return getattr(runtime_context, key, None)
+
+        widget_id = _ctx("widget_id")
+        tenant_id = _ctx("tenant_id")
+        db = _ctx("db_session")
+        authenticated = bool(_ctx("user_id"))
+        # The conversation's own app subscriber, set by the widget channel (never by the model).
+        own_subscriber = _ctx("widget_user_id")
+
+        if not tenant_id:
+            return {"success": False, "error": "tenant_id not available in runtime context"}
 
         if not widget_id:
             return {
@@ -67,15 +73,29 @@ async def internal_send_push_notification(
         if not title or not body:
             return {"success": False, "error": "title and body are required"}
 
+        # Only an authenticated tenant user may pick a topic, another user or a broadcast.
+        # Anonymous widget/channel conversations can only notify their own subscriber.
+        if not authenticated:
+            if not own_subscriber:
+                return {"success": False, "error": "No push subscriber is linked to this conversation"}
+            if topic or (user_id and str(user_id) != str(own_subscriber)):
+                return {"success": False, "error": "This conversation can only notify its own subscriber"}
+            topic = None
+            user_id = str(own_subscriber)
+
         from uuid import UUID
 
         from sqlalchemy import select
 
         from src.models.agent_widget import AgentWidget
-        from src.utils.encryption import decrypt_value
+        from src.services.agents.security import decrypt_value
 
         # Load widget and FCM server key
-        widget_result = await db.execute(select(AgentWidget).where(AgentWidget.id == UUID(str(widget_id))))
+        widget_result = await db.execute(
+            select(AgentWidget).where(
+                AgentWidget.id == UUID(str(widget_id)), AgentWidget.tenant_id == UUID(str(tenant_id))
+            )
+        )
         widget = widget_result.scalar_one_or_none()
         if not widget:
             return {"success": False, "error": "Widget not found"}

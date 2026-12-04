@@ -108,6 +108,29 @@ BLOCKED_PATH_PATTERNS = [
 ]
 
 
+GIT_METADATA_ERROR = "Access denied: paths inside a .git directory cannot be modified by file tools"
+
+
+def _git_metadata_path_error(*paths: Any) -> str | None:
+    """
+    Refuse write/move targets with a ``.git`` path component (local and remote sessions).
+
+    Writing .git/config or .git/hooks/* turns the next git command into code execution.
+    """
+    for path in paths:
+        if not isinstance(path, str) or not path or "\x00" in path:
+            return "Invalid path: must be a non-empty string"
+        candidates = [path]
+        try:
+            candidates.append(os.path.realpath(path))  # local symlink into .git
+        except (OSError, ValueError):
+            pass
+        for candidate in candidates:
+            if any(part.rstrip(" .").lower() == ".git" for part in re.split(r"[\\/]+", candidate)):
+                return GIT_METADATA_ERROR
+    return None
+
+
 def _get_workspace_path(config: dict[str, Any] | None) -> str | None:
     """Get the workspace path from config or RuntimeContext (including Celery task fallback)."""
     from src.services.agents.workspace_manager import get_workspace_path_from_config
@@ -802,6 +825,9 @@ async def internal_write_file(
     Returns:
         Dictionary indicating success or error
     """
+    if git_error := _git_metadata_path_error(file_path):
+        return {"error": git_error}
+
     # Route to remote compute session when configured
     from src.services.compute.resolver import get_compute_session_from_config
 
@@ -853,6 +879,9 @@ async def internal_edit_file(
     Returns:
         Dictionary indicating success or error
     """
+    if git_error := _git_metadata_path_error(file_path):
+        return {"error": git_error}
+
     # Route to remote compute session when configured
     from src.services.compute.resolver import get_compute_session_from_config
 
@@ -1010,6 +1039,9 @@ async def internal_move_file(
     Returns:
         Dictionary indicating success or error
     """
+    if git_error := _git_metadata_path_error(source_path, destination_path):
+        return {"error": git_error}
+
     # Route to remote compute session when configured
     from src.services.compute.resolver import get_compute_session_from_config
 
@@ -1022,7 +1054,7 @@ async def internal_move_file(
         if dest_dir:
             await _cs.create_dir(dest_dir)
 
-        mv_result = await _cs.exec_command(["mv", source_path, destination_path])
+        mv_result = await _cs.exec_command(["mv", "--", source_path, destination_path])
         if not mv_result.get("success"):
             return {"error": mv_result.get("error") or f"Failed to move {source_path} to {destination_path}"}
 
@@ -1042,6 +1074,15 @@ async def internal_move_file(
 
         if not os.path.exists(source_path):
             return {"error": f"Source path not found: {source_path}"}
+
+        # A rename must not turn a file into a type internal_write_file would refuse to create.
+        dest_ext = Path(destination_path).suffix.lower()
+        if (
+            os.path.isfile(source_path)
+            and dest_ext != Path(source_path).suffix.lower()
+            and dest_ext not in ALL_ALLOWED_EXTENSIONS
+        ):
+            return {"error": f"Destination path error: File extension '{dest_ext}' not allowed"}
 
         # Create destination directory if needed
         dest_dir = os.path.dirname(destination_path)
@@ -1069,6 +1110,9 @@ async def internal_create_directory(directory_path: str, config: dict[str, Any] 
     Returns:
         Dictionary indicating success or error
     """
+    if git_error := _git_metadata_path_error(directory_path):
+        return {"error": git_error}
+
     # Route to remote compute session when configured
     from src.services.compute.resolver import get_compute_session_from_config
 
@@ -1616,6 +1660,9 @@ async def internal_notebook_edit(
     is_remote = _cs is not None and _cs.is_remote
 
     try:
+        if git_error := _git_metadata_path_error(notebook_path):
+            return {"error": git_error}
+
         # Validate .ipynb extension
         if not notebook_path.lower().endswith(".ipynb"):
             return {"error": "File must have .ipynb extension"}

@@ -1055,7 +1055,7 @@ packages:
       path: "../synkora_chat"
       relative: true
     source: path
-    version: "1.15.5"
+    version: "1.16.1"
   term_glyph:
     dependency: transitive
     description:

@@ -14,7 +14,8 @@ from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.database import get_async_db
-from src.middleware.auth_middleware import get_current_account, get_current_tenant_id
+from src.middleware.auth_middleware import get_current_account, get_current_tenant_id, require_role
+from src.models import AccountRole
 from src.models.agent import Agent
 from src.models.conversation import Conversation
 from src.models.message import Message
@@ -29,6 +30,7 @@ from src.schemas.autonomous_agent import (
     AutonomousStatusSchema,
     parse_schedule,
 )
+from src.services.auth_service import AuthService
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -48,6 +50,14 @@ async def _get_agent(agent_slug: str, tenant_id: UUID, db: AsyncSession) -> Agen
     if not agent:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Agent not found")
     return agent
+
+
+async def _require_admin_or_creator(agent: Agent, account, tenant_id: UUID, db: AsyncSession) -> None:
+    """Runs and approvals are for the agent's creator or a tenant admin."""
+    if agent.created_by == account.id:
+        return
+    if not await AuthService.check_permission(db, account.id, tenant_id, AccountRole.ADMIN):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Insufficient permissions")
 
 
 async def _get_task(agent_id: UUID, tenant_id: UUID, db: AsyncSession) -> ScheduledTask | None:
@@ -152,6 +162,7 @@ async def create_autonomous_config(
     tenant_id: UUID = Depends(get_current_tenant_id),
     account=Depends(get_current_account),
     db: AsyncSession = Depends(get_async_db),
+    _: None = Depends(require_role(AccountRole.ADMIN)),
 ):
     """Enable autonomous mode for an agent."""
     agent = await _get_agent(agent_slug, tenant_id, db)
@@ -212,6 +223,7 @@ async def update_autonomous_config(
     body: AutonomousConfigUpdate,
     tenant_id: UUID = Depends(get_current_tenant_id),
     db: AsyncSession = Depends(get_async_db),
+    _: None = Depends(require_role(AccountRole.ADMIN)),
 ):
     """Update goal, schedule, max_steps, or active state."""
     agent = await _get_agent(agent_slug, tenant_id, db)
@@ -276,6 +288,7 @@ async def delete_autonomous_config(
     agent_slug: str,
     tenant_id: UUID = Depends(get_current_tenant_id),
     db: AsyncSession = Depends(get_async_db),
+    _: None = Depends(require_role(AccountRole.ADMIN)),
 ):
     """Delete autonomous schedule and set autonomous_enabled=False."""
     agent = await _get_agent(agent_slug, tenant_id, db)
@@ -297,9 +310,11 @@ async def trigger_autonomous_run(
     agent_slug: str,
     tenant_id: UUID = Depends(get_current_tenant_id),
     db: AsyncSession = Depends(get_async_db),
+    account=Depends(get_current_account),
 ):
     """Enqueue an immediate autonomous run."""
     agent = await _get_agent(agent_slug, tenant_id, db)
+    await _require_admin_or_creator(agent, account, tenant_id, db)
     task = await _get_task(agent.id, tenant_id, db)
     if not task:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Autonomous config not found")
@@ -407,12 +422,14 @@ async def respond_to_approval(
     body: ApprovalRespondBody,
     tenant_id: UUID = Depends(get_current_tenant_id),
     db: AsyncSession = Depends(get_async_db),
+    account=Depends(get_current_account),
 ):
     """Respond to a pending approval request from the dashboard."""
     from src.models.agent_approval import AgentApprovalRequest
     from src.services.human_approval_service import HumanApprovalService
 
     agent = await _get_agent(agent_slug, tenant_id, db)
+    await _require_admin_or_creator(agent, account, tenant_id, db)
 
     # Verify approval belongs to this agent and tenant
     result = await db.execute(
@@ -446,6 +463,7 @@ async def clear_autonomous_memory(
     agent_slug: str,
     tenant_id: UUID = Depends(get_current_tenant_id),
     db: AsyncSession = Depends(get_async_db),
+    _: None = Depends(require_role(AccountRole.ADMIN)),
 ):
     """Delete all messages in the autonomous memory conversation and reset summary."""
     agent = await _get_agent(agent_slug, tenant_id, db)

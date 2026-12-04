@@ -179,9 +179,17 @@ async def list_agent_knowledge_bases(
         )
         agent_kbs = result.scalars().all()
 
+        # SECURITY: viewers of another tenant's public agent only see which KBs are attached,
+        # not their configuration or retrieval settings.
+        is_owner = agent.tenant_id == tenant_id
+
         kb_list = []
         for agent_kb in agent_kbs:
             kb = agent_kb.knowledge_base
+            if not is_owner:
+                if agent_kb.is_active:
+                    kb_list.append({"id": kb.id, "name": kb.name, "description": kb.description, "is_active": True})
+                continue
             kb_list.append(
                 {
                     "id": kb.id,

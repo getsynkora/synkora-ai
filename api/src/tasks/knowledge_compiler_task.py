@@ -12,6 +12,7 @@ from collections.abc import Coroutine
 from typing import Any
 
 from src.celery_app import celery_app
+from src.services.knowledge_base.collection_names import kb_collection_name
 
 logger = logging.getLogger(__name__)
 
@@ -243,9 +244,7 @@ async def _embed_wiki_documents(kb_id: int, tenant_id: str) -> None:
         vector_db_config = kb.get_vector_db_config_decrypted()
         vector_db = VectorDBProviderFactory.create(provider_type=kb.vector_db_provider, config=vector_db_config)
         vector_db.connect()
-        collection_name = (
-            kb.vector_db_config.get("index_name") or kb.vector_db_config.get("collection_name") or f"kb-{kb.id}"
-        )
+        collection_name = kb_collection_name(kb)
         namespace = str(kb.id)
 
         text_processor = TextProcessor()

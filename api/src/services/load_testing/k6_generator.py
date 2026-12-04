@@ -13,6 +13,35 @@ from src.models.test_scenario import TestScenario
 logger = logging.getLogger(__name__)
 
 
+# Link-local / cloud metadata / unspecified / multicast: never a legitimate load-test target.
+_ALWAYS_BLOCKED_IP_RANGES = (
+    "0.0.0.0/8",
+    "169.254.0.0/16",
+    "100.100.100.200/32",
+    "224.0.0.0/4",
+    "fe80::/10",
+    "fd00:ec2::/32",
+    "ff00::/8",
+)
+# Loopback, RFC1918, CGNAT, reserved, and IPv6 forms that embed IPv4 addresses.
+_PRIVATE_IP_RANGES = (
+    "127.0.0.0/8",
+    "10.0.0.0/8",
+    "172.16.0.0/12",
+    "192.168.0.0/16",
+    "100.64.0.0/10",
+    "192.0.0.0/24",
+    "198.18.0.0/15",
+    "240.0.0.0/4",
+    "::1/128",
+    "fc00::/7",
+    "::ffff:0:0/96",
+    "64:ff9b::/96",
+    "2002::/16",
+    "2001::/32",
+)
+
+
 class K6ScriptGenerator:
     """
     Generates K6 load test scripts from LoadTest configuration.
@@ -58,6 +87,17 @@ import { check, sleep } from 'k6';
 import { Counter, Rate, Trend, Gauge } from 'k6/metrics';
 import { randomItem, randomIntBetween } from 'https://jslib.k6.io/k6-utils/1.2.0/index.js';"""
 
+    @staticmethod
+    def _blacklisted_ip_ranges() -> list[str]:
+        """CIDR ranges k6 must never connect to. Private ranges are allowed only when the deployment
+        allows private network targets (ALLOW_PRIVATE_NETWORK_TARGETS); metadata/link-local never."""
+        from src.services.security.url_validator import private_network_targets_allowed
+
+        ranges = list(_ALWAYS_BLOCKED_IP_RANGES)
+        if not private_network_targets_allowed():
+            ranges += _PRIVATE_IP_RANGES
+        return ranges
+
     def _generate_options(self) -> str:
         """Generate K6 options configuration."""
         load_config = self.load_test.load_config or {}
@@ -93,20 +133,30 @@ import { randomItem, randomIntBetween } from 'https://jslib.k6.io/k6-utils/1.2.0
 export const options = {{
   scenarios: {{
     load_test: {{
-      executor: '{executor}',
+      executor: {json.dumps(executor)},
       startVUs: 0,
       stages: {stages_js},
       gracefulRampDown: '30s',
     }},
   }},
   thresholds: {thresholds_js},
-  maxVUs: {max_vus},
+  maxVUs: {json.dumps(max_vus)},
+  // SECURITY: the validated target must not bounce requests (and their API key) elsewhere,
+  // and k6 itself refuses to connect to internal addresses (covers DNS rebinding too).
+  maxRedirects: 0,
+  blacklistIPs: {json.dumps(self._blacklisted_ip_ranges())},
   summaryTrendStats: ['avg', 'min', 'med', 'max', 'p(50)', 'p(90)', 'p(95)', 'p(99)'],
 }};"""
 
     def _generate_constants(self) -> str:
         """Generate constant definitions."""
         target_url = self.load_test.target_url
+        # Re-validate at run time (DNS may have changed since the test was saved).
+        from src.services.security.url_validator import validate_url
+
+        is_valid, error = validate_url(target_url, allowed_schemes=["http", "https"], block_private_ips=True)
+        if not is_valid:
+            raise ValueError(f"Load test target_url is not allowed: {error}")
         auth_config = self.load_test.get_auth_config()
         # Build headers
         headers = {"Content-Type": "application/json"}
@@ -134,10 +184,10 @@ export const options = {{
         think_time_max = load_config.get("think_time_max_ms", 3000)
 
         return f"""// Constants
-const TARGET_URL = '{target_url}';
+const TARGET_URL = {json.dumps(target_url)};
 const HEADERS = {headers_js};
-const THINK_TIME_MIN_MS = {think_time_min};
-const THINK_TIME_MAX_MS = {think_time_max};"""
+const THINK_TIME_MIN_MS = {json.dumps(think_time_min)};
+const THINK_TIME_MAX_MS = {json.dumps(think_time_max)};"""
 
     def _generate_helpers(self) -> str:
         """Generate helper functions."""

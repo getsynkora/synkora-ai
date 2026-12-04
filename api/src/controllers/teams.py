@@ -376,7 +376,8 @@ class PasswordResetLinkResponse(BaseModel):
 
     account_id: str
     account_email: str
-    reset_link: str
+    # SECURITY: the link is emailed to the member and never returned to the admin
+    reset_link: str | None = None
     expires_at: str
     message: str
 
@@ -384,7 +385,7 @@ class PasswordResetLinkResponse(BaseModel):
 @router.post(
     "/members/{account_id}/reset-password-link",
     response_model=PasswordResetLinkResponse,
-    summary="Generate a one-time password reset link for a team member (admin only)",
+    summary="Email a one-time password reset link to a team member (admin only)",
 )
 async def generate_member_reset_link(
     account_id: str,
@@ -393,10 +394,11 @@ async def generate_member_reset_link(
     tenant_id: uuid.UUID = Depends(get_current_tenant_id),
 ):
     """
-    Generate a one-time password reset link for a team member.
+    Email a one-time password reset link to a team member.
 
-    The link is returned to the calling admin — it is NOT emailed automatically.
-    The admin is responsible for sending it to the user through a secure channel.
+    SECURITY: the link is sent only to the member's own email address and is never
+    returned to the calling admin, so an admin cannot take over a member's account.
+    Platform admin accounts cannot be reset this way.
 
     Requires OWNER or ADMIN role.
     """
@@ -452,6 +454,12 @@ async def generate_member_reset_link(
     if not target_account:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Account not found.")
 
+    if str(target_account.is_platform_admin).lower() == "true":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Password resets for platform administrators cannot be triggered by a workspace admin.",
+        )
+
     # Generate reset token using the same mechanism as forgot-password
     reset_token = AuthService.generate_reset_token()
     expires_at = datetime.now(UTC) + timedelta(hours=1)
@@ -471,7 +479,16 @@ async def generate_member_reset_link(
     except Exception:
         base_url = _settings.app_base_url or _settings.api_base_url
 
-    reset_link = f"{base_url}/reset-password?token={reset_token}"
+    from src.tasks.email_tasks import send_password_reset_email_task
+
+    try:
+        send_password_reset_email_task.delay(email=target_account.email, reset_token=reset_token, base_url=base_url)
+    except Exception as exc:
+        logger.error(f"Failed to queue admin-triggered password reset email for {target_uuid}: {exc}")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Could not send the password reset email. Please try again later.",
+        ) from exc
 
     # Audit log — records the admin action for compliance
     try:
@@ -491,19 +508,14 @@ async def generate_member_reset_link(
         logger.warning(f"Failed to write admin_generated_password_reset_link audit log: {audit_exc}")
 
     logger.info(
-        f"Admin {current_account.id} generated password reset link for account {target_uuid} in tenant {tenant_id}"
+        f"Admin {current_account.id} sent a password reset email to account {target_uuid} in tenant {tenant_id}"
     )
 
     return PasswordResetLinkResponse(
         account_id=str(target_uuid),
         account_email=target_account.email,
-        reset_link=reset_link,
         expires_at=expires_at.isoformat(),
-        message=(
-            "A one-time password reset link has been generated. "
-            "Send it to the user through a secure channel. "
-            "It expires in 1 hour."
-        ),
+        message="A one-time password reset link has been emailed to the member. It expires in 1 hour.",
     )
 
 
@@ -573,6 +585,28 @@ async def update_domain_settings(
         tenant = result.scalar_one_or_none()
         if not tenant:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Tenant not found")
+
+        # SECURITY: auto-join hands every future sign-up on the domain to this workspace, so the
+        # claim requires (a) a domain that is not a public mailbox provider and (b) the configuring
+        # owner's own VERIFIED email on that domain. AuthService.auto_assign_domain_tenant
+        # re-checks both at join time, so the claim lapses if no such owner remains.
+        if domain_data.domain and domain_data.auto_assign_domain_users:
+            from src.services.auth_service import is_public_email_domain, verified_email_on_domain
+
+            claimed_domain = domain_data.domain.lower()
+            if is_public_email_domain(claimed_domain):
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Public email providers (such as gmail.com or outlook.com) cannot be used for auto-assignment.",
+                )
+            if not verified_email_on_domain(current_account, claimed_domain):
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=(
+                        "To auto-assign users by domain, your own account email must be a verified address "
+                        "on that domain."
+                    ),
+                )
 
         # Check if domain is already used by another tenant
         if domain_data.domain:

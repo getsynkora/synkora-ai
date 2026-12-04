@@ -9,13 +9,53 @@ Phase 2 (future): Knowledge bases, data sources
 Phase 3 (future): Integrations, MCP servers, billing
 """
 
+import functools
 import logging
 from typing import Any
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from sqlalchemy import select
 
 logger = logging.getLogger(__name__)
+
+
+async def _tenant_admin_error(runtime_context: Any) -> str | None:
+    """Return why the caller may not change platform configuration, or None if they are a tenant admin/owner.
+
+    The platform tools act with the tenant's authority, so they require a signed-in account that holds
+    ADMIN or OWNER in this tenant (anonymous, widget, public-API and channel callers have no user_id).
+    """
+    if not runtime_context or not getattr(runtime_context, "tenant_id", None):
+        return "No tenant context available"
+    user_id = getattr(runtime_context, "user_id", None)
+    db = getattr(runtime_context, "db_session", None)
+    if not user_id or db is None:
+        return "Platform changes require a signed-in workspace admin."
+    try:
+        from src.models import AccountRole
+        from src.services.auth_service import AuthService
+
+        allowed = await AuthService.check_permission(
+            db, UUID(str(user_id)), UUID(str(runtime_context.tenant_id)), AccountRole.ADMIN
+        )
+    except Exception:
+        logger.warning("Platform tool role check failed", exc_info=True)
+        allowed = False
+    return None if allowed else "Platform changes require the workspace Admin or Owner role."
+
+
+def _require_tenant_admin(func):
+    """Guard a create/update/delete platform tool behind the tenant ADMIN/OWNER role."""
+
+    @functools.wraps(func)
+    async def wrapper(*args, **kwargs):
+        error = await _tenant_admin_error(kwargs.get("runtime_context"))
+        if error:
+            return {"success": False, "error": error, "message": error}
+        return await func(*args, **kwargs)
+
+    return wrapper
+
 
 IMAGE_GENERATION_CATEGORY = "image_generation"
 
@@ -546,6 +586,7 @@ async def platform_check_integration(provider: str, runtime_context: Any = None)
         return {"error": str(e), "connected": False}
 
 
+@_require_tenant_admin
 async def platform_create_agent(
     name: str,
     description: str,
@@ -1081,6 +1122,7 @@ TOOL_CATEGORY_TO_PATTERNS: dict[str, list[str]] = {
 }
 
 
+@_require_tenant_admin
 async def platform_update_agent(
     agent_name: str,
     description: str | None = None,
@@ -1385,6 +1427,7 @@ async def platform_list_database_connections(
         return {"success": False, "message": str(e)}
 
 
+@_require_tenant_admin
 async def platform_attach_database_connections(
     agent_name: str,
     connection_ids: list[str] | None = None,
@@ -1557,6 +1600,7 @@ async def platform_list_knowledge_bases(
         return {"success": False, "message": str(e)}
 
 
+@_require_tenant_admin
 async def platform_create_knowledge_base(
     name: str,
     description: str | None = None,
@@ -1603,6 +1647,16 @@ async def platform_create_knowledge_base(
         except ValueError:
             return {"success": False, "message": f"Invalid chunking strategy: {chunking_strategy}"}
 
+        from src.services.knowledge_base.vector_db_config_guard import (
+            VectorDBConfigError,
+            validate_vector_db_config,
+        )
+
+        try:
+            await validate_vector_db_config(db, vector_db_config)
+        except VectorDBConfigError as e:
+            return {"success": False, "message": str(e)}
+
         kb = KnowledgeBase(
             name=name,
             description=description,
@@ -1643,6 +1697,7 @@ async def platform_create_knowledge_base(
         return {"success": False, "message": str(e)}
 
 
+@_require_tenant_admin
 async def platform_attach_knowledge_base(
     agent_name: str,
     knowledge_base_id: int,
@@ -1775,6 +1830,7 @@ async def platform_list_mcp_servers(
         return {"success": False, "message": str(e)}
 
 
+@_require_tenant_admin
 async def platform_create_mcp_server(
     name: str,
     description: str,
@@ -1801,13 +1857,18 @@ async def platform_create_mcp_server(
         db = runtime_context.db_session
         normalized_transport = transport_type.strip().lower()
 
-        if normalized_transport not in {"http", "stdio"}:
-            return {"success": False, "message": "Transport type must be 'http' or 'stdio'"}
-        if normalized_transport == "http" and not url:
-            return {"success": False, "message": "URL is required for HTTP transport"}
-        if normalized_transport == "stdio" and not command:
-            return {"success": False, "message": "Command is required for stdio transport"}
+        # Same policy as the MCP servers API: HTTP only, and the URL must pass the SSRF checks.
+        from fastapi import HTTPException
 
+        from src.controllers.mcp_servers import _validate_transport
+
+        try:
+            _validate_transport(normalized_transport, url)
+        except HTTPException as exc:
+            return {"success": False, "message": str(exc.detail)}
+
+        # Sensitive fields are set via the model properties after construction (as the API does)
+        # so Fernet encryption is applied before the first db.add().
         server = MCPServer(
             tenant_id=runtime_context.tenant_id,
             name=name,
@@ -1816,15 +1877,15 @@ async def platform_create_mcp_server(
             transport_type=normalized_transport,
             command=command,
             args=args,
-            env_vars=env_vars,
             server_type=server_type,
             auth_type=auth_type,
-            auth_config=auth_config,
-            headers=headers,
             capabilities=capabilities,
             server_metadata=server_metadata or {},
             status="ACTIVE",
         )
+        server.auth_config = auth_config
+        server.env_vars = env_vars
+        server.headers = headers
 
         db.add(server)
         await db.commit()
@@ -1847,6 +1908,7 @@ async def platform_create_mcp_server(
         return {"success": False, "message": str(e)}
 
 
+@_require_tenant_admin
 async def platform_attach_mcp_server(
     agent_name: str,
     mcp_server_id: str,
@@ -1982,6 +2044,7 @@ async def platform_get_agent_autonomous(
         return {"success": False, "message": str(e)}
 
 
+@_require_tenant_admin
 async def platform_set_agent_autonomous(
     agent_name: str,
     goal: str,
@@ -2086,6 +2149,7 @@ async def platform_set_agent_autonomous(
         return {"success": False, "message": str(e)}
 
 
+@_require_tenant_admin
 async def platform_disable_agent_autonomous(
     agent_name: str,
     delete_task: bool = True,
@@ -2198,6 +2262,7 @@ async def platform_list_sub_agents(
         return {"success": False, "message": str(e)}
 
 
+@_require_tenant_admin
 async def platform_add_sub_agent(
     parent_agent_name: str,
     sub_agent_name: str,
@@ -2279,6 +2344,7 @@ async def platform_add_sub_agent(
         return {"success": False, "message": str(e)}
 
 
+@_require_tenant_admin
 async def platform_remove_sub_agent(
     parent_agent_name: str,
     sub_agent_name: str,
@@ -2475,6 +2541,7 @@ async def _resolve_target_agent(db: Any, agent_name: str, tenant_id: Any) -> Any
     return None
 
 
+@_require_tenant_admin
 async def platform_create_slack_bot(
     agent_name: str,
     bot_name: str,
@@ -2557,6 +2624,7 @@ async def platform_create_slack_bot(
         return {"success": False, "message": str(e)}
 
 
+@_require_tenant_admin
 async def platform_create_telegram_bot(
     agent_name: str,
     bot_name: str,
@@ -2699,6 +2767,7 @@ async def platform_list_agent_channels(
         return {"error": str(e)}
 
 
+@_require_tenant_admin
 async def platform_delete_agent_channel(
     channel: str,
     bot_id: str,

@@ -141,6 +141,10 @@ class OIDCSSOService:
         Falls back gracefully through common alternative claim names when the
         configured claim is absent.
         """
+        # SECURITY: never trust an address the IdP itself reports as unverified
+        verified = userinfo.get("email_verified")
+        if verified is False or (isinstance(verified, str) and verified.strip().lower() == "false"):
+            raise ValueError("The identity provider reports this email address as unverified")
         email = userinfo.get(self.config.email_claim) or userinfo.get("email")
         name = userinfo.get(self.config.name_claim) or userinfo.get("name") or userinfo.get("given_name", "")
         if not email:
@@ -159,53 +163,16 @@ class OIDCSSOService:
         name: str,
     ):
         """
-        Return an existing Account for the given email, or create one via JIT.
+        Return the Account allowed to sign in to this tenant, creating one via JIT if enabled.
 
-        Follows the same pattern as SAMLService.get_or_create_account.
+        SECURITY: existing accounts must already be members of the tenant; JIT never
+        attaches an existing account to the IdP's tenant (see sso.provisioning).
 
         Raises:
-            ValueError: If account doesn't exist and auto_provision is disabled.
+            ValueError: If sign-in must be refused.
         """
-        from sqlalchemy import select
+        from .provisioning import resolve_sso_account
 
-        from src.models.tenant import Account, AccountRole, AccountStatus, TenantAccountJoin
-
-        # Look up existing account by email
-        result = await db.execute(select(Account).where(Account.email == email.lower()))
-        account = result.scalar_one_or_none()
-
-        if account is None:
-            if not self.config.auto_provision:
-                raise ValueError(f"Account {email!r} not found and auto-provisioning is disabled for this tenant")
-            account = Account(
-                email=email.lower(),
-                name=name,
-                password_hash="",  # No password for OIDC-only accounts
-                status=AccountStatus.ACTIVE,
-            )
-            db.add(account)
-            await db.flush()
-            logger.info("OIDC JIT: created account %s for tenant %s", account.id, tenant_id)
-
-        # Ensure membership in the target tenant
-        result = await db.execute(
-            select(TenantAccountJoin).where(
-                TenantAccountJoin.account_id == account.id,
-                TenantAccountJoin.tenant_id == tenant_id,
-            )
+        return await resolve_sso_account(
+            db, tenant_id, email, name, jit=bool(self.config.auto_provision), provider="OIDC"
         )
-        membership = result.scalar_one_or_none()
-
-        if membership is None:
-            if not self.config.auto_provision:
-                raise ValueError(f"Account {email!r} is not a member of this tenant and auto-provisioning is disabled")
-            membership = TenantAccountJoin(
-                tenant_id=tenant_id,
-                account_id=account.id,
-                role=AccountRole.NORMAL,
-            )
-            db.add(membership)
-            logger.info("OIDC JIT: added account %s to tenant %s as NORMAL", account.id, tenant_id)
-
-        await db.flush()
-        return account

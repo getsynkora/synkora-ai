@@ -80,6 +80,9 @@ export default function ProfilePage() {
     website: '',
     bio: '',
   });
+  const [currentPassword, setCurrentPassword] = useState('');
+  const emailChanged =
+    !!profile && formData.email.trim().toLowerCase() !== (profile.email || '').trim().toLowerCase();
 
   // ── Active Sessions state ─────────────────────────────────────────────────
   const [sessions, setSessions] = useState<Session[]>([]);
@@ -103,6 +106,12 @@ export default function ProfilePage() {
   useEffect(() => {
     fetchSessions();
   }, [fetchSessions]);
+
+  // Sign-in sends users here when their workspace requires 2FA and they have not set it up yet
+  const [mfaSetupNotice, setMfaSetupNotice] = useState(false);
+  useEffect(() => {
+    setMfaSetupNotice(new URLSearchParams(window.location.search).get('mfa_setup') === 'required');
+  }, []);
 
   const handleRevokeSession = async (sessionId: string) => {
     // Optimistic removal
@@ -158,9 +167,24 @@ export default function ProfilePage() {
   const handleSave = async () => {
     setIsSaving(true);
     try {
-      await updateProfile(formData);
+      const updated = await updateProfile(
+        emailChanged ? { ...formData, current_password: currentPassword } : formData
+      );
+      if (!updated) {
+        toast.error(
+          emailChanged
+            ? 'Could not update your profile. Check your current password and try again. If you sign in with Google, sign out and back in first; accounts signed in with SSO cannot change their email here.'
+            : 'Failed to update profile'
+        );
+        return;
+      }
       setIsEditing(false);
-      toast.success('Profile updated successfully');
+      setCurrentPassword('');
+      toast.success(
+        emailChanged
+          ? 'Almost done: open the confirmation link we sent to your new address. Your email only changes after you confirm it.'
+          : 'Profile updated successfully'
+      );
     } catch {
       toast.error('Failed to update profile');
     } finally {
@@ -181,6 +205,7 @@ export default function ProfilePage() {
         bio: profile.bio || '',
       });
     }
+    setCurrentPassword('');
     setIsEditing(false);
   };
 
@@ -211,6 +236,16 @@ export default function ProfilePage() {
           <h1 className="text-2xl md:text-3xl font-extrabold text-ink tracking-tight">Profile Settings</h1>
           <p className="mt-1 text-sm text-ink-soft">Manage your personal information and preferences</p>
         </div>
+
+        {mfaSetupNotice && !profile?.two_factor_enabled && (
+          <div role="alert" className="mb-6 flex items-start gap-3 rounded-xl border border-blush bg-blush-wash px-4 py-3 text-sm text-danger">
+            <AlertTriangle className="mt-0.5 h-4 w-4 flex-shrink-0" />
+            <span>
+              Your organization requires two-factor authentication. Set up 2FA for your account to continue
+              &mdash; until then the rest of the workspace is unavailable.
+            </span>
+          </div>
+        )}
 
         {/* Main Content */}
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
@@ -332,6 +367,33 @@ export default function ProfilePage() {
                           placeholder="your.email@example.com"
                         />
                       </div>
+                      {isEditing && emailChanged && (
+                        <div className="mt-2">
+                          <label htmlFor="current-password" className="block text-xs font-medium text-ink-soft mb-1.5">
+                            Current password, to confirm the new email
+                          </label>
+                          <input
+                            id="current-password"
+                            type="password"
+                            autoComplete="current-password"
+                            value={currentPassword}
+                            onChange={(e) => setCurrentPassword(e.target.value)}
+                            className="w-full px-3 py-2 text-sm border border-taupe rounded-lg focus:ring-2 focus:ring-ink focus:border-ink transition-colors"
+                          />
+                          <p className="mt-1 text-xs text-ink-mute">
+                            We will send a confirmation link to the new address. Your email only changes after you
+                            open that link (valid for 24 hours). Accounts that sign in with Google can leave the
+                            password empty, but must have signed in within the last 10 minutes.
+                          </p>
+                        </div>
+                      )}
+                      {!emailChanged && profile?.pending_email && (
+                        <p className="mt-2 text-xs text-ink-mute">
+                          Waiting for confirmation of <span className="font-medium">{profile.pending_email}</span>.
+                          Open the link we sent to that address to finish the change; until then your email stays{' '}
+                          {profile.email}.
+                        </p>
+                      )}
                     </div>
 
                     <div>

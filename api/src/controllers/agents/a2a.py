@@ -72,6 +72,12 @@ async def _authenticate_a2a(request: Request, agent: Agent) -> None:
     await AgentApiAuthMiddleware.authenticate_request(request, required_permission="a2a")
 
 
+def _check_key_agent(api_key_record: Any, agent: Agent) -> None:
+    """An agent-scoped API key may only reach the agent it was issued for."""
+    if api_key_record.agent_id and api_key_record.agent_id != agent.id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="API key not authorized for this agent")
+
+
 def _jsonrpc_error(req_id: Any, code: int, message: str) -> dict:
     return {"jsonrpc": "2.0", "id": req_id, "error": {"code": code, "message": message}}
 
@@ -112,6 +118,7 @@ async def get_agent_card(
         api_key_record = request.state.api_key
         caller_tenant_id: uuid.UUID = api_key_record.tenant_id
         agent = await _get_agent(agent_id, db, tenant_id=caller_tenant_id)
+        _check_key_agent(api_key_record, agent)
         await _check_a2a_enabled(agent)
 
     base_url = await get_app_base_url(db, agent.tenant_id)
@@ -163,6 +170,7 @@ async def a2a_dispatch(
     caller_tenant_id: uuid.UUID = api_key_record.tenant_id
 
     agent = await _get_agent(agent_id, db, tenant_id=caller_tenant_id)
+    _check_key_agent(api_key_record, agent)
     await _check_a2a_enabled(agent)
 
     try:

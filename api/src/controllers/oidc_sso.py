@@ -19,7 +19,7 @@ import secrets
 import uuid
 from urllib.parse import quote, urlparse
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel as PydanticModel
 from sqlalchemy import select
@@ -367,6 +367,7 @@ async def oidc_login(
 
 @router.get("/callback")
 async def oidc_callback(
+    request: Request,
     code: str = Query(..., description="Authorization code from IdP"),
     state: str = Query(..., description="CSRF state token"),
     db: AsyncSession = Depends(get_async_db),
@@ -455,9 +456,20 @@ async def oidc_callback(
                 detail=str(exc),
             ) from exc
 
-        # 5. Commit JIT changes, then create session
+        # 5. Commit JIT changes, apply tenant policies (IP allowlist), then create session.
+        # force_saml does not apply to IdP sign-in; MFA is the IdP's responsibility here.
         await db.commit()
-        session_data = await SessionService.create_session(db, account, tenant_uuid)
+        from src.services.auth_service import enforce_login_policies
+        from src.utils.ip_utils import get_client_ip
+
+        client_ip = get_client_ip(
+            request.client.host if request.client else "",
+            request.headers.get("x-forwarded-for"),
+            request.headers.get("x-real-ip"),
+        )
+        await enforce_login_policies(db, account, client_ip, tenant_id=tenant_uuid, sso_tenant_id=tenant_uuid)
+        # SECURITY: the session is PINNED to this tenant — its IdP only vouches for this workspace
+        session_data = await SessionService.create_session(db, account, tenant_uuid, sso_tenant_id=tenant_uuid)
         await db.commit()
 
         # 6. Redirect to frontend — pass access token in fragment so it stays JS-only
@@ -485,6 +497,9 @@ async def oidc_callback(
         logger.error("OIDC SSO callback: unexpected error: %s", exc, exc_info=True)
         fallback = (state_data or {}).get("redirect_url", f"{frontend_base}/signin")
         return RedirectResponse(
-            url=f"{fallback}?login=error&message={quote('SSO sign-in failed. Please try again.', safe='')}",
+            url=(
+                f"{fallback}{'&' if '?' in fallback else '?'}login=error"
+                f"&message={quote('SSO sign-in failed. Please try again.', safe='')}"
+            ),
             status_code=status.HTTP_302_FOUND,
         )

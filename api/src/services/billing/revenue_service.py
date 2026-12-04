@@ -101,23 +101,26 @@ class RevenueService:
         if total_amount < Decimal("50.00"):
             return {"success": False, "message": f"Minimum payout amount is $50.00. Current balance: ${total_amount}"}
 
+        # SECURITY: revenue is only ever marked PAID after Stripe confirmed a payout. Without a
+        # connected account nothing can be transferred, so nothing is marked.
+        if not stripe_account_id:
+            return {"success": False, "message": "No Stripe connected account: nothing was paid out"}
+
         try:
-            payout_reference = f"PAYOUT-{uuid4()}"
+            stripe_service = await StripeService.create(self.db)
+            payout_result = await stripe_service.create_payout(
+                account_id=stripe_account_id,
+                amount_cents=int(total_amount * 100),  # Convert to cents
+            )
 
-            # Process Stripe payout if account ID provided
-            if stripe_account_id:
-                stripe_service = await StripeService.create(self.db)
-                payout_result = await stripe_service.create_payout(
-                    account_id=stripe_account_id,
-                    amount_cents=int(total_amount * 100),  # Convert to cents
-                )
-
-                if not payout_result.get("success"):
-                    return {"success": False, "message": f"Stripe payout failed: {payout_result.get('error')}"}
-
-                # Use Stripe transfer ID if available
-                if payout_result.get("id"):
-                    payout_reference = payout_result.get("id")
+            # create_payout returns {"payout_id", "status", "arrival_date"} and raises on Stripe errors
+            payout_reference = (payout_result or {}).get("payout_id")
+            payout_status = str((payout_result or {}).get("status") or "").lower()
+            if not payout_reference or payout_status in ("failed", "canceled"):
+                return {
+                    "success": False,
+                    "message": f"Stripe payout failed: {payout_status or 'no payout was created'}",
+                }
 
             # Mark all revenues as paid
             payout_date = datetime.now(UTC)

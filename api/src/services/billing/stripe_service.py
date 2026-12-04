@@ -110,6 +110,18 @@ class StripeService:
             return credentials.get("webhook_secret")
         return None
 
+    async def _get_agent_subscriptions_webhook_secret(self) -> str | None:
+        """Signing secret for the /api/webhooks/stripe/agent-subscriptions endpoint.
+
+        Stripe issues one secret per endpoint, so a dedicated
+        credentials.agent_subscriptions_webhook_secret is preferred, falling back to credentials.webhook_secret.
+        """
+        config = await self.integration_config_service.get_active_config(None, "payment", "stripe")
+        if config:
+            credentials = self.integration_config_service._decrypt_config(config.config_data).get("credentials", {})
+            return credentials.get("agent_subscriptions_webhook_secret") or credentials.get("webhook_secret")
+        return None
+
     async def _ensure_stripe_configured(self):
         """Ensure Stripe is properly configured before operations"""
         stripe_key = await self._get_stripe_secret_key()
@@ -726,13 +738,19 @@ class StripeService:
             tenant_id = UUID(metadata.get("tenant_id"))
 
             # Update topup status
-            result = await self.db.execute(select(CreditTopup).filter(CreditTopup.id == UUID(topup_id)))
+            # Lock the topup row so concurrent / duplicate deliveries (e.g. checkout.session.completed and
+            # payment_intent.succeeded for the same purchase) cannot both add credits.
+            result = await self.db.execute(
+                select(CreditTopup).filter(CreditTopup.id == UUID(topup_id)).with_for_update()
+            )
             topup = result.scalar_one_or_none()
 
-            if topup:
+            if topup and topup.status == TopupStatus.COMPLETED:
+                logger.info(f"Credit topup {topup_id} already completed; skipping duplicate webhook")
+            elif topup:
+                # Marked COMPLETED in the same transaction add_credits commits.
                 topup.status = TopupStatus.COMPLETED
                 topup.completed_at = datetime.now(UTC)
-                await self.db.commit()
 
                 # Add credits to tenant
                 await self.credit_service.add_credits(
@@ -745,9 +763,10 @@ class StripeService:
         elif event_type == "agent_access":
             session_id = session.get("id")
             try:
-                raw_token, guest_email = await AgentUserSubscriptionService.fulfill_guest_subscription(
-                    session_id, self.db
-                )
+                fulfilled = await AgentUserSubscriptionService.fulfill_guest_subscription(session_id, self.db)
+                if fulfilled is None:  # already fulfilled (retried / duplicate delivery)
+                    return True
+                raw_token, guest_email = fulfilled
                 # Store token in Redis for frontend retrieval (one-time read, 10 min TTL)
                 try:
                     redis = get_redis_async()
@@ -879,13 +898,19 @@ class StripeService:
             tenant_id = UUID(metadata.get("tenant_id"))
 
             # Update topup status
-            result = await self.db.execute(select(CreditTopup).filter(CreditTopup.id == UUID(topup_id)))
+            # Lock the topup row so concurrent / duplicate deliveries (e.g. checkout.session.completed and
+            # payment_intent.succeeded for the same purchase) cannot both add credits.
+            result = await self.db.execute(
+                select(CreditTopup).filter(CreditTopup.id == UUID(topup_id)).with_for_update()
+            )
             topup = result.scalar_one_or_none()
 
-            if topup:
+            if topup and topup.status == TopupStatus.COMPLETED:
+                logger.info(f"Credit topup {topup_id} already completed; skipping duplicate webhook")
+            elif topup:
+                # Marked COMPLETED in the same transaction add_credits commits.
                 topup.status = TopupStatus.COMPLETED
                 topup.completed_at = datetime.now(UTC)
-                await self.db.commit()
 
                 # Add credits to tenant
                 await self.credit_service.add_credits(

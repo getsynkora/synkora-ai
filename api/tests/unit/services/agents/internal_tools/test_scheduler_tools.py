@@ -6,7 +6,7 @@ scheduled tasks with both interval-based and cron-based scheduling.
 """
 
 from unittest.mock import AsyncMock, MagicMock, patch
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -317,6 +317,7 @@ class TestInternalDeleteScheduledTask:
 
         mock_db = AsyncMock(spec=AsyncSession)
         task_id = str(uuid4())
+        tenant_id = str(uuid4())
 
         mock_scheduler_service = MagicMock()
         mock_scheduler_service.delete_task = AsyncMock(return_value=None)
@@ -328,11 +329,29 @@ class TestInternalDeleteScheduledTask:
             result = await internal_delete_scheduled_task(
                 db=mock_db,
                 task_id=task_id,
+                tenant_id=tenant_id,
             )
 
             assert result["success"] is True
             assert "deleted successfully" in result["message"]
-            mock_scheduler_service.delete_task.assert_called_once()
+            mock_scheduler_service.delete_task.assert_called_once_with(UUID(task_id), UUID(tenant_id))
+
+    @pytest.mark.asyncio
+    async def test_refuses_without_tenant_context(self):
+        from src.services.agents.internal_tools.scheduler_tools import internal_delete_scheduled_task
+
+        mock_scheduler_service = MagicMock()
+        mock_scheduler_service.delete_task = AsyncMock(return_value=None)
+
+        with patch(
+            "src.services.agents.internal_tools.scheduler_tools.SchedulerService",
+            return_value=mock_scheduler_service,
+        ):
+            result = await internal_delete_scheduled_task(db=AsyncMock(spec=AsyncSession), task_id=str(uuid4()))
+
+        assert result["success"] is False
+        assert "Tenant context is required" in result["error"]
+        mock_scheduler_service.delete_task.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_handles_exception(self):
@@ -350,6 +369,7 @@ class TestInternalDeleteScheduledTask:
             result = await internal_delete_scheduled_task(
                 db=mock_db,
                 task_id=str(uuid4()),
+                tenant_id=str(uuid4()),
             )
 
             assert result["success"] is False
@@ -380,6 +400,7 @@ class TestInternalToggleScheduledTask:
             result = await internal_toggle_scheduled_task(
                 db=mock_db,
                 task_id=str(task_id),
+                tenant_id=str(uuid4()),
             )
 
             assert result["success"] is True
@@ -407,6 +428,7 @@ class TestInternalToggleScheduledTask:
             result = await internal_toggle_scheduled_task(
                 db=mock_db,
                 task_id=str(task_id),
+                tenant_id=str(uuid4()),
             )
 
             assert result["success"] is True
@@ -429,6 +451,7 @@ class TestInternalToggleScheduledTask:
             result = await internal_toggle_scheduled_task(
                 db=mock_db,
                 task_id=str(uuid4()),
+                tenant_id=str(uuid4()),
             )
 
             assert result["success"] is False

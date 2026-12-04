@@ -17,7 +17,7 @@ from __future__ import annotations
 import logging
 import uuid
 
-from fastapi import APIRouter, Depends, Form, HTTPException, status
+from fastapi import APIRouter, Depends, Form, HTTPException, Request, status
 from fastapi.responses import RedirectResponse, Response
 from pydantic import BaseModel as PydanticModel
 from sqlalchemy import select
@@ -173,6 +173,7 @@ async def saml_login(
 
 @saml_router.post("/console/api/auth/saml/{tenant_id}/acs")
 async def saml_acs(
+    request: Request,
     tenant_id: str,
     SAMLResponse: str = Form(...),
     RelayState: str | None = Form(default=None),
@@ -215,8 +216,21 @@ async def saml_acs(
     # 4. Commit the JIT changes before creating the session
     await db.commit()
 
-    # 5. Create a session (mirrors the standard login flow)
-    session_data = await SessionService.create_session(db, account, tid)
+    # SECURITY: apply this tenant's policies (IP allowlist) before issuing a session.
+    # force_saml is satisfied by this flow; MFA is the IdP's responsibility for SSO sign-in.
+    from src.services.auth_service import enforce_login_policies
+    from src.utils.ip_utils import get_client_ip
+
+    client_ip = get_client_ip(
+        request.client.host if request.client else "",
+        request.headers.get("x-forwarded-for"),
+        request.headers.get("x-real-ip"),
+    )
+    await enforce_login_policies(db, account, client_ip, tenant_id=tid, sso_tenant_id=tid)
+
+    # 5. Create a session PINNED to this tenant: the IdP is controlled by this tenant's admins,
+    # so its assertion is no proof of identity for the account's other workspaces.
+    session_data = await SessionService.create_session(db, account, tid, sso_tenant_id=tid)
     await db.commit()
 
     # 6. Determine frontend redirect destination

@@ -6,6 +6,8 @@
 export interface Profile {
   id: string;
   email: string;
+  /** New address awaiting confirmation; `email` changes only once its emailed link is opened */
+  pending_email?: string | null;
   name: string;
   avatar_url?: string;
   phone?: string;
@@ -41,6 +43,9 @@ export interface UpdateProfileRequest {
   job_title?: string;
   location?: string;
   website?: string;
+  email?: string;
+  /** Required by the API when the email changes on an account with a password */
+  current_password?: string;
 }
 
 export interface UpdatePasswordRequest {

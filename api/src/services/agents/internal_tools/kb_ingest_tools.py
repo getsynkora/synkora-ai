@@ -14,6 +14,43 @@ from typing import Any
 logger = logging.getLogger(__name__)
 
 
+async def _load_scoped_kb(db, knowledge_base_id: Any, config: dict[str, Any] | None):
+    """Load a KB only if it belongs to the runtime tenant and is attached to the calling agent.
+
+    knowledge_base_id comes from LLM arguments, so it must never be trusted on its own.
+    Returns (kb, error_message).
+    """
+    from sqlalchemy import select
+
+    from src.models.agent_knowledge_base import AgentKnowledgeBase
+    from src.models.knowledge_base import KnowledgeBase
+
+    runtime_context = (config or {}).get("_runtime_context")
+    tenant_id = getattr(runtime_context, "tenant_id", None)
+    agent_id = getattr(runtime_context, "agent_id", None)
+    if not tenant_id or not agent_id:
+        return None, "Knowledge base ingestion requires an agent runtime context"
+
+    try:
+        kb_id = int(knowledge_base_id)
+    except (TypeError, ValueError):
+        return None, f"Invalid knowledge base id: {knowledge_base_id}"
+
+    result = await db.execute(
+        select(KnowledgeBase)
+        .join(AgentKnowledgeBase, AgentKnowledgeBase.knowledge_base_id == KnowledgeBase.id)
+        .filter(
+            KnowledgeBase.id == kb_id,
+            KnowledgeBase.tenant_id == tenant_id,
+            AgentKnowledgeBase.agent_id == agent_id,
+        )
+    )
+    kb = result.scalars().first()
+    if not kb:
+        return None, f"Knowledge base {knowledge_base_id} not found or not attached to this agent"
+    return kb, None
+
+
 async def internal_kb_crawl_url(
     url: str,
     knowledge_base_id: int,
@@ -53,14 +90,12 @@ async def internal_kb_crawl_url(
 
         from src.core.database import get_async_session_factory
         from src.models.data_source import DataSource, DataSourceStatus, DataSourceType
-        from src.models.knowledge_base import KnowledgeBase
         from src.tasks.kb_tasks import crawl_and_process_kb
 
         async with get_async_session_factory()() as db:
-            result = await db.execute(select(KnowledgeBase).filter(KnowledgeBase.id == knowledge_base_id))
-            kb = result.scalar_one_or_none()
+            kb, kb_error = await _load_scoped_kb(db, knowledge_base_id, config)
             if not kb:
-                return {"success": False, "error": f"Knowledge base {knowledge_base_id} not found"}
+                return {"success": False, "error": kb_error}
 
             # Get or create web data source for this KB
             result = await db.execute(
@@ -144,14 +179,12 @@ async def internal_kb_add_text(
 
         from src.core.database import get_async_session_factory
         from src.models.data_source import DataSource, DataSourceStatus, DataSourceType
-        from src.models.knowledge_base import KnowledgeBase
         from src.tasks.kb_tasks import process_kb_documents
 
         async with get_async_session_factory()() as db:
-            result = await db.execute(select(KnowledgeBase).filter(KnowledgeBase.id == knowledge_base_id))
-            kb = result.scalar_one_or_none()
+            kb, kb_error = await _load_scoped_kb(db, knowledge_base_id, config)
             if not kb:
-                return {"success": False, "error": f"Knowledge base {knowledge_base_id} not found"}
+                return {"success": False, "error": kb_error}
 
             # Get or create manual data source for this KB
             result = await db.execute(

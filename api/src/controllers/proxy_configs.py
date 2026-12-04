@@ -8,7 +8,8 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.database import get_async_db
-from src.middleware.auth_middleware import get_current_tenant_id
+from src.middleware.auth_middleware import get_current_tenant_id, require_role
+from src.models import AccountRole
 from src.models.proxy_config import ProxyConfig, ProxyProvider
 from src.schemas.load_testing import (
     CreateProxyConfigRequest,
@@ -29,6 +30,7 @@ async def create_proxy_config(
     request: CreateProxyConfigRequest,
     tenant_id: UUID = Depends(get_current_tenant_id),
     db: AsyncSession = Depends(get_async_db),
+    _: None = Depends(require_role(AccountRole.ADMIN)),
 ):
     """Create a new proxy configuration with API key."""
     try:
@@ -135,6 +137,7 @@ async def update_proxy_config(
     request: UpdateProxyConfigRequest,
     tenant_id: UUID = Depends(get_current_tenant_id),
     db: AsyncSession = Depends(get_async_db),
+    _: None = Depends(require_role(AccountRole.ADMIN)),
 ):
     """Update a proxy configuration."""
     try:
@@ -174,6 +177,7 @@ async def delete_proxy_config(
     config_id: UUID,
     tenant_id: UUID = Depends(get_current_tenant_id),
     db: AsyncSession = Depends(get_async_db),
+    _: None = Depends(require_role(AccountRole.ADMIN)),
 ):
     """Delete a proxy configuration."""
     try:
@@ -197,6 +201,7 @@ async def regenerate_api_key(
     config_id: UUID,
     tenant_id: UUID = Depends(get_current_tenant_id),
     db: AsyncSession = Depends(get_async_db),
+    _: None = Depends(require_role(AccountRole.ADMIN)),
 ):
     """Regenerate API key for a proxy configuration."""
     try:

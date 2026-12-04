@@ -7,8 +7,8 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..core.database import get_async_db
-from ..middleware.auth_middleware import get_current_account, get_current_tenant_id
-from ..models import Account
+from ..middleware.auth_middleware import get_current_account, get_current_tenant_id, require_role
+from ..models import Account, AccountRole
 from ..services.slack.slack_bot_manager import SlackBotManager
 
 router = APIRouter(prefix="/slack-bots", tags=["slack-bots"])
@@ -94,6 +94,7 @@ async def create_slack_bot(
     current_account: Account = Depends(get_current_account),
     tenant_id: UUID = Depends(get_current_tenant_id),
     db: AsyncSession = Depends(get_async_db),
+    _: None = Depends(require_role(AccountRole.ADMIN)),
 ):
     """Create a new Slack bot configuration."""
     manager = SlackBotManager(db)
@@ -210,6 +211,7 @@ async def update_slack_bot(
     current_account: Account = Depends(get_current_account),
     tenant_id: UUID = Depends(get_current_tenant_id),
     db: AsyncSession = Depends(get_async_db),
+    _: None = Depends(require_role(AccountRole.ADMIN)),
 ):
     """Update a Slack bot configuration."""
     manager = SlackBotManager(db)
@@ -257,6 +259,7 @@ async def delete_slack_bot(
     current_account: Account = Depends(get_current_account),
     tenant_id: UUID = Depends(get_current_tenant_id),
     db: AsyncSession = Depends(get_async_db),
+    _: None = Depends(require_role(AccountRole.ADMIN)),
 ):
     """Delete a Slack bot."""
     manager = SlackBotManager(db)

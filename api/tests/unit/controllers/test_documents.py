@@ -218,8 +218,8 @@ class TestStreamDocument:
             response = test_client.get("/api/documents/stream/document.pdf")
 
             assert response.status_code == status.HTTP_200_OK
-            assert "Cache-Control" in response.headers
-            assert "public" in response.headers["Cache-Control"]
+            # Tenant documents must not be stored by shared/browser caches.
+            assert response.headers["Cache-Control"] == "private, no-store"
 
     def test_stream_document_cors_headers(self, client):
         """Test that streaming includes CORS headers."""
@@ -236,7 +236,8 @@ class TestStreamDocument:
 
             assert response.status_code == status.HTTP_200_OK
             # CORS header should be present (value depends on env config)
-            assert "Access-Control-Allow-Origin" in response.headers
+            # No wildcard CORS on authenticated document bytes; the app-level CORS policy applies.
+            assert "Access-Control-Allow-Origin" not in response.headers
 
     def test_stream_document_access_denied(self, client):
         """Test streaming document that doesn't belong to tenant."""

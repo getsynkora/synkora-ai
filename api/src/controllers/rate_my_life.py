@@ -224,7 +224,7 @@ async def stream_life_audit(
     db: AsyncSession = Depends(get_async_db),
 ):
     """Start the life audit debate. Returns SSE stream via standard DebateExecutor."""
-    session = await _get_audit_session(db, audit_id, tenant_id)
+    session = await _get_audit_session(db, audit_id, tenant_id, current_account.id)
     if session.status not in ("pending", "error"):
         raise HTTPException(status_code=400, detail=f"Audit already {session.status}")
 
@@ -249,7 +249,7 @@ async def get_life_audit(
     db: AsyncSession = Depends(get_async_db),
 ):
     """Get a completed life audit with parsed scores."""
-    session = await _get_audit_session(db, audit_id, tenant_id)
+    session = await _get_audit_session(db, audit_id, tenant_id, current_account.id)
     return _build_audit_result(session)
 
 
@@ -532,11 +532,15 @@ def _build_audit_result(session: DebateSession) -> dict:
 # ── Helpers ──────────────────────────────────────────────────────────────────
 
 
-async def _get_audit_session(db: AsyncSession, audit_id: uuid.UUID, tenant_id: uuid.UUID) -> DebateSession:
+async def _get_audit_session(
+    db: AsyncSession, audit_id: uuid.UUID, tenant_id: uuid.UUID, account_id: uuid.UUID
+) -> DebateSession:
+    # A life audit is personal: only the account that created it can read or run it
     result = await db.execute(
         select(DebateSession).filter(
             DebateSession.id == audit_id,
             DebateSession.tenant_id == tenant_id,
+            DebateSession.created_by == account_id,
         )
     )
     session = result.scalar_one_or_none()

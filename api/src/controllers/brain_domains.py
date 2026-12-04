@@ -27,6 +27,21 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
+async def _require_tenant_kb(knowledge_base_id: int | None, tenant_id: UUID, db: AsyncSession) -> None:
+    """SECURITY: a domain may only point at a knowledge base of the caller's tenant."""
+    if knowledge_base_id is None:
+        return
+    from sqlalchemy import select
+
+    from src.models.knowledge_base import KnowledgeBase
+
+    result = await db.execute(
+        select(KnowledgeBase.id).where(KnowledgeBase.id == knowledge_base_id, KnowledgeBase.tenant_id == tenant_id)
+    )
+    if result.scalar_one_or_none() is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Knowledge base not found")
+
+
 @router.get("/brain/domains", response_model=list[BrainDomainResponse], tags=["company-brain"])
 async def list_brain_domains(
     tenant_id: UUID = Depends(get_current_tenant_id),
@@ -58,6 +73,7 @@ async def create_brain_domain(
     existing = await get_domain_by_slug(body.slug, tenant_id, db)
     if existing:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=f"Domain slug '{body.slug}' already exists")
+    await _require_tenant_kb(body.knowledge_base_id, tenant_id, db)
 
     return await create_domain(
         tenant_id=tenant_id,
@@ -97,6 +113,7 @@ async def update_brain_domain(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Domain not found")
 
     updates = body.model_dump(exclude_none=True)
+    await _require_tenant_kb(updates.get("knowledge_base_id"), tenant_id, db)
     return await update_domain(domain, updates, db)
 
 

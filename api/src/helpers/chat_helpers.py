@@ -9,6 +9,8 @@ import logging
 import uuid
 from typing import Any
 
+from src.services.security.output_sanitizer import wrap_untrusted
+
 logger = logging.getLogger(__name__)
 
 
@@ -219,7 +221,7 @@ def format_attachment_context(attachments: list[dict[str, Any]]) -> str:
         attachment_parts.append(f"Type: {file_type}\n")
 
         if extracted_text:
-            attachment_parts.append(f"Content:\n{extracted_text}\n")
+            attachment_parts.append(f"Content:\n{wrap_untrusted('context-document', extracted_text, file_name)}\n")
         else:
             attachment_parts.append(
                 "(Text extraction failed for this file. "

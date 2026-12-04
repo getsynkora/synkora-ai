@@ -9,16 +9,22 @@ The SSH connection is lazily established on the first operation and cached
 for the lifetime of the session object. Call ``close()`` when done.
 
 Security notes:
-  - ``known_hosts_content=None`` accepts any host key (development default).
-    Platform admins can set SSH known_hosts content in Platform Settings (DB) to
-    enable strict host-key verification in production.
+  - Host keys are verified. Platform admins can set SSH known_hosts content in Platform
+    Settings (DB) for strict verification; otherwise the session uses trust-on-first-use:
+    the key seen on the first successful connect is pinned (``pinned_host_key``, stored with
+    the agent's encrypted compute credentials) and every later connect must present it.
+  - The target is re-validated (no private/metadata/platform addresses) and the connection
+    is made to the validated IP, so DNS rebinding cannot redirect it.
   - Credentials (private key or password) are decrypted from the DB at
     session construction time and held in memory only for the session lifetime.
 """
 
+import asyncio
+import json
 import logging
 import os
 import shlex
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -41,6 +47,58 @@ def _ensure_asyncssh() -> None:
         raise RuntimeError("asyncssh is not installed. Install it with: pip install asyncssh>=2.14.0")
 
 
+_CREDENTIAL_ENVELOPE = "synkora_ssh_v1"
+
+
+def pack_ssh_credentials(credential: str | None, host_key: str | None) -> str:
+    """Bundle the SSH credential with the pinned host public key for encrypted storage."""
+    return json.dumps({_CREDENTIAL_ENVELOPE: True, "credential": credential, "host_key": host_key})
+
+
+def unpack_ssh_credentials(stored: str | None) -> tuple[str | None, str | None]:
+    """Return (credential, pinned_host_key) from a stored value; plain legacy values have no pin."""
+    if stored and stored.startswith("{"):
+        try:
+            data = json.loads(stored)
+        except ValueError:
+            data = None
+        if isinstance(data, dict) and data.get(_CREDENTIAL_ENVELOPE) is True:
+            return data.get("credential"), data.get("host_key") or None
+    return stored, None
+
+
+def _resolve_allowed_target(host: str, port: int) -> str:
+    """Resolve *host* once and return an IP that passed the outbound-target policy. Blocking (DNS)."""
+    from src.services.security.url_validator import check_network_target, resolve_hostname
+
+    hostname = (host or "").strip().strip("[]")
+    if check_network_target(hostname, port):
+        raise ConnectionError("Remote host is not allowed")
+    try:
+        import ipaddress
+
+        ipaddress.ip_address(hostname)
+        return hostname
+    except ValueError:
+        pass
+    ips = resolve_hostname(hostname)
+    if not ips or any(check_network_target(ip, port) for ip in ips):
+        raise ConnectionError("Remote host is not allowed")
+    return ips[0]
+
+
+def _connection_error_message(exc: BaseException) -> str:
+    """Generic, non-enumerating message for SSH failures (details are logged, never returned)."""
+    name = type(exc).__name__
+    if name in ("HostKeyNotVerifiable", "KeyExchangeFailed"):
+        return "SSH host key verification failed"
+    if name == "PermissionDenied":
+        return "SSH authentication failed"
+    if isinstance(exc, ConnectionError) and str(exc) in ("Remote host is not allowed", "Could not record SSH host key"):
+        return str(exc)
+    return "SSH connection failed"
+
+
 class RemoteSSHComputeSession:
     """
     SSH-based compute session for remote servers or containers.
@@ -60,6 +118,8 @@ class RemoteSSHComputeSession:
         timeout: int = 300,
         max_output_chars: int = 8000,
         known_hosts_content: str | None = None,
+        pinned_host_key: str | None = None,
+        on_host_key_trusted: Callable[[str], Awaitable[None]] | None = None,
     ) -> None:
         self._host = host
         self._port = port
@@ -70,6 +130,8 @@ class RemoteSSHComputeSession:
         self._timeout = timeout
         self._max_output_chars = max_output_chars
         self._known_hosts_content = known_hosts_content
+        self._pinned_host_key = pinned_host_key
+        self._on_host_key_trusted = on_host_key_trusted
         self._conn: Any = None  # asyncssh.SSHClientConnection
 
     @property
@@ -86,17 +148,27 @@ class RemoteSSHComputeSession:
         import asyncssh
 
         if self._conn is None or self._conn.is_closed():
-            # Parse known_hosts content stored in DB, or disable checking (dev default).
+            # Platform known_hosts wins; otherwise the pinned key; otherwise first use (key pinned below).
             known_hosts: Any = None
+            first_use = False
             if self._known_hosts_content:
                 known_hosts = asyncssh.import_known_hosts(self._known_hosts_content)
+            elif self._pinned_host_key:
+                known_hosts = ([asyncssh.import_public_key(self._pinned_host_key)], [], [])
+            else:
+                first_use = True
+
+            target_ip = await asyncio.get_event_loop().run_in_executor(
+                None, _resolve_allowed_target, self._host, self._port
+            )
 
             kwargs: dict[str, Any] = {
-                "host": self._host,
+                "host": target_ip,
                 "port": self._port,
                 "username": self._username,
                 "connect_timeout": 30,
                 "known_hosts": known_hosts,
+                "host_key_alias": self._host,
             }
 
             if self._auth_type == "key" and self._credentials:
@@ -106,7 +178,18 @@ class RemoteSSHComputeSession:
                 kwargs["password"] = self._credentials
                 kwargs["client_keys"] = []
 
-            self._conn = await asyncssh.connect(**kwargs)
+            conn = await asyncssh.connect(**kwargs)
+            if first_use:
+                try:
+                    host_key = conn.get_server_host_key().export_public_key("openssh").decode().strip()
+                    if self._on_host_key_trusted is not None:
+                        await self._on_host_key_trusted(host_key)
+                    self._pinned_host_key = host_key
+                except Exception as e:
+                    conn.close()
+                    logger.error(f"Could not pin SSH host key for {self._host}: {e}")
+                    raise ConnectionError("Could not record SSH host key") from e
+            self._conn = conn
             logger.info(f"SSH connection established to {self._username}@{self._host}:{self._port}")
 
         return self._conn
@@ -162,7 +245,7 @@ class RemoteSSHComputeSession:
             }
         except Exception as e:
             logger.error(f"SSH exec_command error on {self._host}: {e}")
-            return {"success": False, "output": "", "error": str(e), "return_code": -1}
+            return {"success": False, "output": "", "error": _connection_error_message(e), "return_code": -1}
 
     async def read_file(
         self,
@@ -205,7 +288,8 @@ class RemoteSSHComputeSession:
                 "error": "",
             }
         except Exception as e:
-            return {"success": False, "content": "", "total_lines": 0, "error": str(e)}
+            logger.error(f"SSH read_file error on {self._host}: {e}")
+            return {"success": False, "content": "", "total_lines": 0, "error": _connection_error_message(e)}
 
     async def write_file(self, path: str, content: str) -> dict[str, Any]:
         """Write content to a remote file using SFTP."""
@@ -220,7 +304,7 @@ class RemoteSSHComputeSession:
             return {"success": True, "error": ""}
         except Exception as e:
             logger.error(f"SSH write_file error on {self._host}: {e}")
-            return {"success": False, "error": str(e)}
+            return {"success": False, "error": _connection_error_message(e)}
 
     async def list_dir(self, path: str) -> dict[str, Any]:
         """List a remote directory using SFTP readdir."""

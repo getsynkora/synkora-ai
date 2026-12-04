@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.models.data_source import DataSource
 from src.models.document import Document
+from src.services.data_sources.config_secrets import config_secret
 from src.services.storage.s3_storage import S3StorageService
 
 from .base_connector import BaseConnector
@@ -46,7 +47,7 @@ class TelegramConnector(BaseConnector):
         try:
             # Get bot token from config
             config = self.data_source.config or {}
-            bot_token = config.get("bot_token")
+            bot_token = config_secret(config, "bot_token")
 
             if not bot_token:
                 # Try encrypted field

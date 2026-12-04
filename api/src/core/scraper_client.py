@@ -12,6 +12,18 @@ SCRAPER_SERVICE_URL = os.getenv("SCRAPER_SERVICE_URL", "http://synkora-scraper:5
 SCRAPER_API_KEY = os.getenv("SCRAPER_API_KEY")
 
 
+def _current_tenant_id() -> str | None:
+    """Tenant of the agent run making this call, when there is one."""
+    try:
+        from src.services.agents.runtime_context import get_runtime_context
+
+        context = get_runtime_context()
+    except Exception:
+        return None
+    tenant_id = getattr(context, "tenant_id", None)
+    return str(tenant_id) if tenant_id else None
+
+
 class ScraperServiceClient:
     """Thin async client wrapping the scraper microservice HTTP API."""
 
@@ -21,7 +33,12 @@ class ScraperServiceClient:
         self._client: httpx.AsyncClient | None = None
 
     def _headers(self) -> dict[str, str]:
-        return {"X-Scraper-Key": self._api_key} if self._api_key else {}
+        headers = {"X-Scraper-Key": self._api_key} if self._api_key else {}
+        # The scraper keeps each tenant's browser sessions apart (and caps them) by this header
+        tenant_id = _current_tenant_id()
+        if tenant_id:
+            headers["X-Tenant-Id"] = tenant_id
+        return headers
 
     def _get_client(self) -> httpx.AsyncClient:
         if self._client is None or self._client.is_closed:

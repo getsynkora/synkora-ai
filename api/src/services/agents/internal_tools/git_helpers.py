@@ -30,9 +30,40 @@ MAX_REMOTE_NAME_LENGTH = 100
 ALLOWED_URL_SCHEMES = {"https", "ssh", "git"}
 
 VALID_BRANCH_NAME_PATTERN = re.compile(r"^[a-zA-Z0-9._/-]+$")
+# Refs/branches that reach git argv: must start alphanumeric so they can never be read as an option.
+_GIT_REF_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]*$")
+_GIT_COMMIT_HASH_PATTERN = re.compile(r"^[0-9a-fA-F]{4,64}$")
+_GIT_REV_SUFFIX_PATTERN = re.compile(r"(?:[~^]\d{0,4})*$")
+_CONTROL_CHARS_PATTERN = re.compile(r"[\x00-\x1f\x7f]")
+LOCAL_EXECUTION_ERROR = "Isolated compute is required for command execution"
+
+# Config forced onto every git invocation (command line beats repo/global/system config), so a
+# repo-controlled .git/config or hook can't turn the next git command into code execution.
+GIT_SAFE_OPTIONS = (
+    "--no-optional-locks",
+    "-c",
+    "core.fsmonitor=",
+    "-c",
+    "core.hooksPath=/dev/null",
+    "-c",
+    "protocol.ext.allow=never",
+    "-c",
+    "http.followRedirects=initial",  # git's default: follows a renamed repository's first redirect only
+    "-c",
+    "submodule.recurse=false",
+    "-c",
+    "commit.gpgsign=false",
+    "-c",
+    "safe.bareRepository=explicit",
+)
 VALID_REMOTE_NAME_PATTERN = re.compile(r"^[a-zA-Z0-9._-]+$")
-SSH_URL_PATTERN = re.compile(r"^git@[\w.-]+:[\w.-]+/[\w.-]+(?:\.git)?$")
-HTTPS_URL_PATTERN = re.compile(r"^https://[\w.-]+/[\w.-]+/[\w.-]+(?:\.git)?$")
+# Hosts must start with an alphanumeric (no "-option" injection); nested paths allow GitLab subgroups.
+SSH_URL_PATTERN = re.compile(r"^git@[A-Za-z0-9][\w.-]*:[\w.-]+(?:/[\w.-]+)+(?:\.git)?$")
+HTTPS_URL_PATTERN = re.compile(r"^https://[A-Za-z0-9][\w.-]*(?::\d+)?(?:/[\w.-]+){2,}(?:\.git)?/?$")
+
+# Environment passed to local git processes: no inherited platform secrets, no prompts,
+# and only network transports we expect (no file://, ext::, git://).
+_GIT_ENV_PASSTHROUGH = ("PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "SSH_AUTH_SOCK")
 
 BLOCKED_PATTERNS = [
     r"[;&|`$]",  # Shell injection characters
@@ -156,6 +187,67 @@ def _validate_input(input_str: str, input_type: str) -> dict[str, Any]:
     return {"valid": True}
 
 
+def git_ref_error(value: Any, kind: str = "branch name") -> str | None:
+    """Return an error when *value* is not a safe branch/ref name (git check-ref-format rules, no options)."""
+    if not isinstance(value, str) or not value:
+        return f"Invalid {kind}: must be a non-empty string"
+    if len(value) > MAX_BRANCH_NAME_LENGTH:
+        return f"Invalid {kind}: exceeds maximum length ({MAX_BRANCH_NAME_LENGTH})"
+    if not _GIT_REF_PATTERN.match(value):
+        return f"Invalid {kind}: only letters, digits, '.', '_', '/' and '-' are allowed and it must start alphanumeric"
+    if ".." in value or "//" in value or value.endswith(("/", ".")):
+        return f"Invalid {kind}"
+    if any(part.startswith(".") or part.endswith(".lock") for part in value.split("/")):
+        return f"Invalid {kind}"
+    return None
+
+
+def git_remote_error(value: Any) -> str | None:
+    """Return an error when *value* is not a safe remote name."""
+    if not isinstance(value, str) or not value:
+        return "Invalid remote name: must be a non-empty string"
+    if len(value) > MAX_REMOTE_NAME_LENGTH or not VALID_REMOTE_NAME_PATTERN.match(value):
+        return "Invalid remote name"
+    if not value[0].isalnum() or ".." in value:
+        return "Invalid remote name"
+    return None
+
+
+def git_commitish_error(value: Any) -> str | None:
+    """Return an error when *value* is not a commit hash or a ref with optional ~N/^N suffixes."""
+    if not isinstance(value, str) or not value:
+        return "Invalid commit: must be a non-empty string"
+    if _GIT_COMMIT_HASH_PATTERN.match(value):
+        return None
+    base = _GIT_REV_SUFFIX_PATTERN.sub("", value)
+    if git_ref_error(base, "commit") is None:
+        return None
+    return "Invalid commit: expected a commit hash or ref name"
+
+
+def git_pathspec_error(value: Any) -> str | None:
+    """Return an error when *value* is not a plain relative path inside the repository."""
+    if not isinstance(value, str) or not value:
+        return "Invalid file path: must be a non-empty string"
+    if len(value) > 4096 or _CONTROL_CHARS_PATTERN.search(value):
+        return "Invalid file path"
+    if value.startswith(("-", "/", ":", "~")) or "\\" in value:
+        return "Invalid file path: must be a relative path inside the repository"
+    parts = value.split("/")
+    if ".." in parts or any(part.lower() == ".git" for part in parts):
+        return "Invalid file path: must be a relative path inside the repository"
+    return None
+
+
+def harden_git_command(command: list[str]) -> list[str]:
+    """Insert GIT_SAFE_OPTIONS after the git executable (no-op for other commands or if already present)."""
+    if not command or os.path.basename(command[0]) != "git":
+        return command
+    if tuple(command[1 : 1 + len(GIT_SAFE_OPTIONS)]) == GIT_SAFE_OPTIONS:
+        return command
+    return [command[0], *GIT_SAFE_OPTIONS, *command[1:]]
+
+
 # ---------------------------------------------------------------------------
 # Output sanitisation
 # ---------------------------------------------------------------------------
@@ -179,6 +271,24 @@ def _sanitize_output(output: str) -> str:
 # ---------------------------------------------------------------------------
 
 
+def _git_env() -> dict[str, str]:
+    """Minimal environment for local git subprocesses."""
+    env = {k: os.environ[k] for k in _GIT_ENV_PASSTHROUGH if k in os.environ}
+    env.update({k: v for k, v in os.environ.items() if k.startswith(("GIT_AUTHOR_", "GIT_COMMITTER_"))})
+    env["GIT_SSH_COMMAND"] = "ssh -o StrictHostKeyChecking=yes -o BatchMode=yes"
+    env["GIT_ALLOW_PROTOCOL"] = "https:ssh"
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    # Ignore system/global config; identity is supplied through the environment instead.
+    env["GIT_CONFIG_NOSYSTEM"] = "1"
+    env["GIT_CONFIG_GLOBAL"] = os.devnull
+    git_name = os.environ.get("GIT_AGENT_NAME", "AI Agent")
+    git_email = os.environ.get("GIT_AGENT_EMAIL", "agent@localhost")
+    for role in ("AUTHOR", "COMMITTER"):
+        env.setdefault(f"GIT_{role}_NAME", git_name)
+        env.setdefault(f"GIT_{role}_EMAIL", git_email)
+    return env
+
+
 def _run_git_command(command: list[str], working_directory: str | None = None, timeout: int = 300) -> dict[str, Any]:
     """
     Run a git command and return the result.
@@ -187,8 +297,8 @@ def _run_git_command(command: list[str], working_directory: str | None = None, t
         Dictionary with 'success', 'output', 'error', and 'return_code' keys.
     """
     try:
-        env = os.environ.copy()
-        env["GIT_SSH_COMMAND"] = "ssh -o StrictHostKeyChecking=yes -o BatchMode=yes"
+        env = _git_env()
+        command = harden_git_command(command)
 
         result = subprocess.run(
             command, cwd=working_directory, capture_output=True, text=True, timeout=timeout, check=False, env=env
@@ -217,6 +327,23 @@ def _run_git_command(command: list[str], working_directory: str | None = None, t
 # ---------------------------------------------------------------------------
 # URL helpers
 # ---------------------------------------------------------------------------
+
+
+def _remote_url_error(url: str) -> str | None:
+    """Syntax + SSRF check for a tenant/LLM-supplied remote URL. Blocking (DNS) — call off the event loop."""
+    from src.services.security.url_validator import validate_url
+
+    check = _validate_input(url, "repo_url")
+    if not check["valid"]:
+        return check["error"]
+    host = urlparse(url).hostname if url.startswith("https://") else url[4:].split(":", 1)[0]
+    is_valid, error = validate_url(f"https://{host}/", allowed_schemes=["https"], block_private_ips=True)
+    return None if is_valid else f"Repository host is not allowed: {error}"
+
+
+async def async_validate_remote_url(url: str) -> str | None:
+    """Return an error message when *url* is not an allowed public https:// or git@ remote."""
+    return await asyncio.get_event_loop().run_in_executor(None, _remote_url_error, url)
 
 
 def _convert_https_to_ssh(url: str) -> str:
@@ -263,15 +390,14 @@ async def async_run_git_command(
     config: dict[str, Any] | None = None,
     timeout: int = 300,
 ) -> dict[str, Any]:
-    """Run a git command, routing through the compute session when configured."""
+    """Run a git command on the isolated compute session. Never runs on the API/worker host."""
     from src.services.compute.resolver import get_compute_session_from_config
 
     _cs = await get_compute_session_from_config(config)
     if _cs is not None and _cs.is_remote:
-        return await _cs.exec_command(command=command, cwd=working_directory, timeout=timeout)
-    return await asyncio.get_event_loop().run_in_executor(
-        None, lambda: _run_git_command(command, working_directory, timeout)
-    )
+        return await _cs.exec_command(command=harden_git_command(command), cwd=working_directory, timeout=timeout)
+    # A tenant directory is not an OS execution boundary (same rule as internal_run_command).
+    return {"success": False, "output": "", "error": LOCAL_EXECUTION_ERROR, "return_code": -1}
 
 
 async def async_path_exists(path: str, config: dict[str, Any] | None = None) -> bool:
@@ -378,6 +504,8 @@ async def async_validate_repo_path(
     if _cs is not None and _cs.is_remote:
         if not workspace_path:
             return False, "No workspace path configured. Repository operations require a valid workspace."
+        if not isinstance(repo_path, str) or ".." in repo_path.split("/") or _CONTROL_CHARS_PATTERN.search(repo_path):
+            return False, "Invalid repository path"
         if not (repo_path.startswith(workspace_path + "/") or repo_path == workspace_path):
             return (
                 False,

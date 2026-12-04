@@ -42,7 +42,7 @@ async def internal_generate_dashboard(
                     "public"    -> direct public-endpoint URL if one is configured for this
                                     deployment, otherwise also a 7-day signed URL (S3's max).
         theme:      Only "light" is supported.
-        config:     Runtime config injected by adk_tools.py (contains tenant_id).
+        config:     Runtime config injected by adk_tools.py (its _runtime_context carries tenant_id).
 
     Returns:
         {"success": True, "url": ..., "visibility": ..., "expires_at": ...}
@@ -70,7 +70,18 @@ async def internal_generate_dashboard(
         return {"success": False, "error": f"Render failed: {exc}"}
 
     # --- Upload to S3 ---
-    tenant_id = (config or {}).get("tenant_id", "default")
+    # SECURITY: the tenant comes from the verified runtime context only — never from tool/LLM-supplied
+    # config, and never a shared "default" prefix.
+    runtime_context = (config or {}).get("_runtime_context")
+    raw_tenant = (
+        runtime_context.get("tenant_id")
+        if isinstance(runtime_context, dict)
+        else getattr(runtime_context, "tenant_id", None)
+    )
+    try:
+        tenant_id = str(uuid.UUID(str(raw_tenant)))
+    except (ValueError, TypeError):
+        return {"success": False, "error": "Runtime context incomplete (missing tenant_id)"}
     dashboard_id = uuid.uuid4().hex
     s3_key = f"dashboards/{tenant_id}/{dashboard_id}.html"
 

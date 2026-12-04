@@ -15,10 +15,13 @@ from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.models import (
+    Agent,
+    Conversation,
     EscalationPriority,
     EscalationStatus,
     HumanContact,
     HumanEscalation,
+    Project,
 )
 
 logger = logging.getLogger(__name__)
@@ -76,6 +79,8 @@ class HumanEscalationService:
         if not human:
             raise ValueError(f"Human contact not found or inactive: {to_human_id}")
 
+        await self._validate_tenant_references(tenant_id, project_id, from_agent_id, conversation_id)
+
         # Determine which channels to use
         notification_channels = {"slack": human.has_slack, "whatsapp": human.has_whatsapp, "email": human.has_email}
 
@@ -111,6 +116,27 @@ class HumanEscalationService:
             await self.notify_human(escalation.id, tenant_id)
 
         return escalation
+
+    async def _validate_tenant_references(
+        self, tenant_id: UUID, project_id: UUID, from_agent_id: UUID, conversation_id: UUID | None
+    ) -> None:
+        """The project, the agent and the conversation must all belong to the escalation's tenant."""
+        project = await self.db.scalar(
+            select(Project.id).where(Project.id == project_id, Project.tenant_id == tenant_id)
+        )
+        if project is None:
+            raise ValueError(f"Project not found: {project_id}")
+        agent = await self.db.scalar(select(Agent.id).where(Agent.id == from_agent_id, Agent.tenant_id == tenant_id))
+        if agent is None:
+            raise ValueError(f"Agent not found: {from_agent_id}")
+        if conversation_id is not None:
+            conversation = await self.db.scalar(
+                select(Conversation.id)
+                .join(Agent, Agent.id == Conversation.agent_id)
+                .where(Conversation.id == conversation_id, Agent.tenant_id == tenant_id)
+            )
+            if conversation is None:
+                raise ValueError(f"Conversation not found: {conversation_id}")
 
     async def notify_human(self, escalation_id: UUID, tenant_id: UUID) -> dict[str, Any]:
         """

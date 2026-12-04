@@ -56,6 +56,7 @@ class ClickHouseConnector:
         self,
         database_connection: DatabaseConnection,
         timeout: float = 30.0,
+        read_only: bool = False,
     ):
         """
         Initialise the connector.
@@ -63,9 +64,13 @@ class ClickHouseConnector:
         Args:
             database_connection: DatabaseConnection model instance.
             timeout: Query / connect timeout in seconds.
+            read_only: Send ``readonly=2`` with every execute_query so the server refuses writes and
+                DDL (agent / data-analysis queries). 2 rather than 1 because the HTTP driver sends its
+                own per-request settings, which readonly=1 can reject; both block writes identically.
         """
         self.database_connection = database_connection
         self.timeout = timeout
+        self.read_only = read_only
         self._client = None
 
     # ------------------------------------------------------------------
@@ -160,6 +165,18 @@ class ClickHouseConnector:
     # Query execution
     # ------------------------------------------------------------------
 
+    def _query_settings(self) -> dict[str, Any] | None:
+        """Per-query server settings: enforce read-only mode unless the user is already restricted."""
+        if not self.read_only:
+            return None
+        try:
+            current = self._client.client.server_settings.get("readonly")  # type: ignore[union-attr]
+            if current is not None and str(current.value) != "0":
+                return None  # profile is already readonly; the setting cannot (and need not) be changed
+        except Exception:
+            pass
+        return {"readonly": 2}
+
     async def execute_query(self, query: str, params: list[Any] | None = None) -> dict[str, Any]:
         """
         Execute a SQL query against ClickHouse.
@@ -186,7 +203,7 @@ class ClickHouseConnector:
             }
 
         try:
-            result = await self._client.query(query, parameters=params)
+            result = await self._client.query(query, parameters=params, settings=self._query_settings())
             column_names: list[str] = list(result.column_names)
             rows = [dict(zip(column_names, row, strict=False)) for row in result.result_rows]
 

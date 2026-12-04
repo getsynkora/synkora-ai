@@ -15,6 +15,8 @@ from urllib.parse import urlsplit, urlunsplit
 
 import httpx
 
+from src.services.security.public_http import pinned_client
+
 logger = logging.getLogger(__name__)
 
 DEFAULT_TIMEOUT = 60
@@ -145,13 +147,16 @@ async def call_remote_agent(
     from src.config import settings
 
     app_base = (settings.app_base_url or "").rstrip("/")
+    original_url = endpoint_url
     endpoint_url = _rewrite_app_base_to_internal(endpoint_url, app_base)
+    # Only the server-chosen internal API host may be private; tenant URLs must stay public.
+    private_hosts = {urlsplit(endpoint_url).hostname or ""} if endpoint_url != original_url else set()
 
     try:
         if protocol == "mcp":
-            return await _call_mcp(endpoint_url, message, conversation_id, headers, timeout_seconds)
+            return await _call_mcp(endpoint_url, message, conversation_id, headers, timeout_seconds, private_hosts)
         else:
-            return await _call_a2a(endpoint_url, message, conversation_id, headers, timeout_seconds)
+            return await _call_a2a(endpoint_url, message, conversation_id, headers, timeout_seconds, private_hosts)
     except httpx.TimeoutException:
         return {"success": False, "error": f"Request timed out after {timeout_seconds}s"}
     except Exception as exc:
@@ -165,6 +170,7 @@ async def _call_a2a(
     conversation_id: str | None,
     headers: dict,
     timeout: int,
+    private_hosts: set[str] | None = None,
 ) -> dict:
     """Call remote agent via A2A message/send."""
     import uuid
@@ -183,7 +189,8 @@ async def _call_a2a(
     if conversation_id:
         payload["params"]["contextId"] = conversation_id
 
-    async with httpx.AsyncClient(follow_redirects=False, timeout=timeout) as client:
+    # Pinned to the checked IP (no DNS rebinding), same origin only, no redirects.
+    async with pinned_client(endpoint_url, timeout=timeout, private_hosts=private_hosts) as client:
         response = await client.post(endpoint_url, json=payload, headers=headers)
 
     if response.status_code != 200:
@@ -228,6 +235,7 @@ async def _call_mcp(
     conversation_id: str | None,
     headers: dict,
     timeout: int,
+    private_hosts: set[str] | None = None,
 ) -> dict:
     """Call remote agent via MCP tools/call."""
     import uuid
@@ -253,7 +261,8 @@ async def _call_mcp(
         "params": {"name": "chat", "arguments": arguments},
     }
 
-    async with httpx.AsyncClient(follow_redirects=False, timeout=timeout) as client:
+    # Pinned to the checked IP (no DNS rebinding), same origin only, no redirects.
+    async with pinned_client(endpoint_url, timeout=timeout, private_hosts=private_hosts) as client:
         # Initialize session
         init_resp = await client.post(endpoint_url, json=init_payload, headers=headers)
         if init_resp.status_code != 200:

@@ -7,6 +7,7 @@ Provides CRUD endpoints for assigning and managing compute targets
 Routes are prefixed with /api/v1/agents/{agent_id}/compute.
 """
 
+import asyncio
 import logging
 import time
 import uuid
@@ -19,7 +20,8 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.database import get_async_db
-from src.middleware.auth_middleware import get_current_tenant_id
+from src.middleware.auth_middleware import get_current_tenant_id, require_role
+from src.models import AccountRole
 from src.models.agent import Agent
 from src.models.agent_compute import AgentCompute, ComputeStatus, ComputeType
 
@@ -46,6 +48,8 @@ class ComputeAssignRequest(PydanticModel):
     )
     remote_port: int | None = Field(
         default=22,
+        ge=1,
+        le=65535,
         description="SSH port (default 22)",
     )
     remote_user: str | None = Field(
@@ -89,7 +93,7 @@ class ComputeUpdateRequest(PydanticModel):
     """Body for PUT /agents/{id}/compute — all fields optional."""
 
     remote_host: str | None = None
-    remote_port: int | None = None
+    remote_port: int | None = Field(default=None, ge=1, le=65535)
     remote_user: str | None = None
     remote_auth_type: str | None = None
     remote_credentials: str | None = Field(
@@ -100,6 +104,10 @@ class ComputeUpdateRequest(PydanticModel):
     timeout_seconds: int | None = Field(default=None, ge=10, le=3600)
     max_output_chars: int | None = Field(default=None, ge=1000, le=100000)
     allowed_commands_override: list[str] | None = None
+    reset_host_key: bool | None = Field(
+        default=None,
+        description="Forget the pinned SSH host key (use after the server was legitimately re-keyed)",
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -126,7 +134,7 @@ async def get_compute(
             "message": "Agent uses an isolated platform workspace",
         }
 
-    return {**compute.to_dict(), "configured": True}
+    return _serialize(compute)
 
 
 @router.post("/{agent_id}/compute", status_code=status.HTTP_201_CREATED)
@@ -135,6 +143,7 @@ async def assign_compute(
     body: ComputeAssignRequest,
     tenant_id: uuid.UUID = Depends(get_current_tenant_id),
     db: AsyncSession = Depends(get_async_db),
+    _: None = Depends(require_role(AccountRole.ADMIN)),
 ):
     """
     Assign or replace the compute target for an agent.
@@ -161,6 +170,8 @@ async def assign_compute(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="remote_host is required when compute_type is 'remote_server'",
         )
+    if body.compute_type == ComputeType.REMOTE_SERVER.value:
+        await _validate_remote_target(body.remote_host, body.remote_port)
 
     # platform_managed requires no extra fields — the platform handles everything
     # based on the tenant's TenantComputeConfig (see /api/v1/tenant/compute-config)
@@ -195,7 +206,7 @@ async def assign_compute(
     await db.refresh(compute)
 
     logger.info(f"Compute assigned to agent {agent_id}: type={body.compute_type}")
-    return {**compute.to_dict(), "configured": True}
+    return _serialize(compute)
 
 
 @router.put("/{agent_id}/compute")
@@ -204,6 +215,7 @@ async def update_compute(
     body: ComputeUpdateRequest,
     tenant_id: uuid.UUID = Depends(get_current_tenant_id),
     db: AsyncSession = Depends(get_async_db),
+    _: None = Depends(require_role(AccountRole.ADMIN)),
 ):
     """Update compute configuration fields for an agent."""
     await _get_agent_or_404(agent_id, tenant_id, db)
@@ -218,18 +230,38 @@ async def update_compute(
 
     update_data = body.model_dump(exclude_none=True)
     credentials = update_data.pop("remote_credentials", None)
+    reset_host_key = bool(update_data.pop("reset_host_key", False))
+
+    new_host = update_data.get("remote_host", compute.remote_host)
+    new_port = update_data.get("remote_port", compute.remote_port)
+    target_changed = (new_host, new_port) != (compute.remote_host, compute.remote_port)
+    if compute.compute_type == ComputeType.REMOTE_SERVER.value and (target_changed or "remote_host" in update_data):
+        await _validate_remote_target(new_host, new_port)
 
     for field, value in update_data.items():
         setattr(compute, field, value)
 
-    if credentials:
-        compute.set_credentials(credentials)
+    # The pinned host key lives with the encrypted credentials: keep it across credential
+    # rotation, drop it when the target changes or a reset is requested.
+    from src.services.compute.remote_backend import pack_ssh_credentials, unpack_ssh_credentials
+
+    old_credential, pinned_host_key = unpack_ssh_credentials(compute.get_credentials())
+    if target_changed or reset_host_key:
+        pinned_host_key = None
+    if credentials or target_changed or reset_host_key:
+        new_credential = credentials or old_credential
+        if pinned_host_key:
+            compute.set_credentials(pack_ssh_credentials(new_credential, pinned_host_key))
+        elif new_credential:
+            compute.set_credentials(new_credential)
+        else:
+            compute.remote_credentials_encrypted = None
 
     compute.updated_at = datetime.now(UTC)
     await db.commit()
     await db.refresh(compute)
 
-    return {**compute.to_dict(), "configured": True}
+    return _serialize(compute)
 
 
 @router.delete("/{agent_id}/compute", status_code=status.HTTP_204_NO_CONTENT)
@@ -237,6 +269,7 @@ async def remove_compute(
     agent_id: uuid.UUID,
     tenant_id: uuid.UUID = Depends(get_current_tenant_id),
     db: AsyncSession = Depends(get_async_db),
+    _: None = Depends(require_role(AccountRole.ADMIN)),
 ):
     """
     Remove the compute assignment for an agent.
@@ -258,6 +291,7 @@ async def test_compute(
     agent_id: uuid.UUID,
     tenant_id: uuid.UUID = Depends(get_current_tenant_id),
     db: AsyncSession = Depends(get_async_db),
+    _: None = Depends(require_role(AccountRole.ADMIN)),
 ):
     """
     Test connectivity to the assigned compute target.
@@ -269,7 +303,11 @@ async def test_compute(
 
     from src.services.compute.resolver import build_compute_session_for_agent
 
-    session = await build_compute_session_for_agent(str(agent_id), db, tenant_id=tenant_id)
+    try:
+        session = await build_compute_session_for_agent(str(agent_id), db, tenant_id=tenant_id)
+    except Exception as e:
+        logger.warning(f"Compute test for agent {agent_id} could not build a session: {e}")
+        session = None
 
     if session is None:
         return {
@@ -281,9 +319,17 @@ async def test_compute(
         }
 
     t0 = time.monotonic()
-    result = await session.exec_command(["echo", "hello"])
+    try:
+        result = await session.exec_command(["echo", "hello"])
+    except Exception as e:
+        logger.warning(f"Compute test for agent {agent_id} failed: {e}")
+        result = {"success": False, "output": "", "error": ""}
+    finally:
+        await session.close()
     latency_ms = round((time.monotonic() - t0) * 1000)
-    await session.close()
+    if not result["success"]:
+        # Never echo transport errors: they turn this endpoint into a host/port probe.
+        logger.info(f"Compute test for agent {agent_id} failed: {result.get('error', '')!r}")
 
     # Persist connection status
     r = await db.execute(select(AgentCompute).where(AgentCompute.agent_id == agent_id))
@@ -295,21 +341,45 @@ async def test_compute(
             compute.error_message = None
         else:
             compute.status = ComputeStatus.ERROR
-            compute.error_message = result.get("error", "")[:500]
+            compute.error_message = "Connection failed"
         await db.commit()
 
     return {
         "success": result["success"],
         "message": "Connection successful" if result["success"] else "Connection failed",
-        "output": result.get("output", ""),
-        "error": result.get("error", ""),
-        "latency_ms": latency_ms,
+        "output": result.get("output", "") if result["success"] else "",
+        "error": "" if result["success"] else "Connection failed",
+        "latency_ms": latency_ms if result["success"] else 0,
     }
 
 
 # ---------------------------------------------------------------------------
 # Private helpers
 # ---------------------------------------------------------------------------
+
+
+def _serialize(compute: AgentCompute) -> dict:
+    """to_dict plus credential/pin flags derived from the encrypted credential envelope."""
+    from src.services.compute.remote_backend import unpack_ssh_credentials
+
+    data = {**compute.to_dict(), "configured": True}
+    try:
+        credential, host_key = unpack_ssh_credentials(compute.get_credentials())
+        data["has_credentials"] = bool(credential)
+        data["host_key_pinned"] = bool(host_key)
+    except Exception:
+        data["host_key_pinned"] = False
+    return data
+
+
+async def _validate_remote_target(host: str | None, port: int | None) -> None:
+    """Reject SSH targets on private/metadata/platform addresses without revealing what resolved."""
+    from src.services.security.url_validator import check_network_target
+
+    error = await asyncio.get_event_loop().run_in_executor(None, check_network_target, host or "", port or 22)
+    if error:
+        logger.warning(f"Rejected compute remote target {host!r}:{port}: {error}")
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="remote_host is not an allowed target")
 
 
 async def _get_agent_or_404(

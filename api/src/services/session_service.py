@@ -16,7 +16,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.config import settings
 from src.models import Account
-from src.services.auth_service import AuthService
+from src.services.auth_service import (
+    MFA_SETUP_CLAIM,
+    SSO_PINNED_SWITCH_MESSAGE,
+    SSO_TENANT_CLAIM,
+    AuthService,
+    enforce_login_policies,
+    select_login_tenant,
+)
 from src.services.security.token_blacklist import get_token_blacklist_service
 
 logger = logging.getLogger(__name__)
@@ -33,6 +40,8 @@ class SessionService:
         family_id: str | None = None,
         ip_address: str | None = None,
         user_agent: str | None = None,
+        sso_tenant_id: uuid.UUID | str | None = None,
+        mfa_setup_required: bool = False,
     ) -> dict:
         """
         Create a new session for an account.
@@ -44,10 +53,22 @@ class SessionService:
             family_id: Optional refresh token family ID for rotation
             ip_address: Optional client IP address for session metadata
             user_agent: Optional User-Agent string for session metadata
+            sso_tenant_id: Set when the session was opened by that tenant's SAML/OIDC IdP.
+                The session is then pinned to the tenant (no switching, no account-level actions).
+            mfa_setup_required: The session may only be used to set up two-factor authentication.
 
         Returns:
             Dict with access_token, refresh_token, and expiry info
         """
+        session_claims: dict = {}
+        if sso_tenant_id:
+            # SECURITY: an IdP is controlled by its tenant's admins, so it vouches for that tenant only
+            session_claims[SSO_TENANT_CLAIM] = str(sso_tenant_id)
+            tenant_id = uuid.UUID(str(sso_tenant_id))
+        if mfa_setup_required:
+            session_claims[MFA_SETUP_CLAIM] = True
+            tenant_id = None
+
         # Get account's role in tenant if tenant_id provided
         role = None
         if tenant_id:
@@ -69,10 +90,20 @@ class SessionService:
 
         # Generate tokens with version and family
         access_token = AuthService.generate_access_token(
-            account.id, tenant_id, role, token_version=token_version, auth_version=account.auth_version or 0
+            account.id,
+            tenant_id,
+            role,
+            token_version=token_version,
+            auth_version=account.auth_version or 0,
+            family_id=family_id,
+            session_claims=session_claims,
         )
         refresh_token = AuthService.generate_refresh_token(
-            account.id, family_id=family_id, token_version=token_version, auth_version=account.auth_version or 0
+            account.id,
+            family_id=family_id,
+            token_version=token_version,
+            auth_version=account.auth_version or 0,
+            session_claims=session_claims,
         )
 
         # Store refresh token in family for rotation tracking.
@@ -95,7 +126,7 @@ class SessionService:
             user_agent=user_agent,
         )
 
-        return {
+        session_data = {
             "access_token": access_token,
             "refresh_token": refresh_token,
             "token_type": "Bearer",
@@ -103,9 +134,17 @@ class SessionService:
             "account_id": str(account.id),
             "tenant_id": str(tenant_id) if tenant_id else None,
         }
+        if mfa_setup_required:
+            session_data["mfa_setup_required"] = True
+        return session_data
 
     @staticmethod
-    async def refresh_session(db: AsyncSession, refresh_token: str, tenant_id: uuid.UUID | None = None) -> dict:
+    async def refresh_session(
+        db: AsyncSession,
+        refresh_token: str,
+        tenant_id: uuid.UUID | None = None,
+        client_ip: str | None = None,
+    ) -> dict:
         """
         Refresh a session using a refresh token with rotation.
 
@@ -117,13 +156,20 @@ class SessionService:
             db: Async database session
             refresh_token: Refresh token string
             tenant_id: Optional tenant ID to preserve context (recommended)
+            client_ip: Client IP, for the target workspace's IP allowlist
+
+        The target workspace's login policies are re-evaluated on every refresh. An SSO-pinned
+        session always stays in its IdP's workspace, whatever ``tenant_id`` asks for.
 
         Returns:
             Dict with new access_token and refresh_token
 
         Raises:
             ValueError: If refresh token is invalid, expired, or reused
+            HTTPException: 403 when the workspace's login policies refuse the session
         """
+        from fastapi import HTTPException
+
         blacklist_service = get_token_blacklist_service()
 
         try:
@@ -191,26 +237,40 @@ class SessionService:
                             f"Session has exceeded the maximum lifetime of {max_age_hours} hours. Please log in again."
                         )
 
-            # Use provided tenant_id or try to extract from payload
-            if tenant_id is None and "tenant_id" in payload:
-                tenant_id = uuid.UUID(payload["tenant_id"])
+            from src.models import TenantAccountJoin
 
-            if tenant_id is None:
-                from src.models import TenantAccountJoin
-
-                stmt = select(TenantAccountJoin).filter_by(account_id=account_id)
+            sso_tenant_id = payload.get(SSO_TENANT_CLAIM)
+            mfa_setup_required = False
+            if sso_tenant_id:
+                # SECURITY: a session opened by a tenant's IdP never leaves that tenant
+                tenant_id = uuid.UUID(sso_tenant_id)
+                stmt = select(TenantAccountJoin.id).filter_by(account_id=account_id, tenant_id=tenant_id)
                 result = await db.execute(stmt)
-                membership = result.scalar_one_or_none()
-                if membership:
-                    tenant_id = membership.tenant_id
+                if result.scalar_one_or_none() is None:
+                    raise ValueError("You are no longer a member of this workspace. Please log in again.")
+                await enforce_login_policies(db, account, client_ip, tenant_id=tenant_id, sso_tenant_id=tenant_id)
+            else:
+                # SECURITY: only mint a tenant-scoped token for a workspace the account belongs to
+                # and whose login policies (force_saml, mfa_required, IP allowlist) accept it.
+                # A stale or foreign tenant_id falls back to another workspace of the account.
+                tenant_id, mfa_setup_required = await select_login_tenant(
+                    db, account, client_ip, preferred_tenant_id=tenant_id
+                )
 
             # Blacklist the old refresh token (single use)
             blacklist_service.blacklist_token(refresh_token, settings.jwt_refresh_token_expires)
 
             # Create new session with same family (rotation)
-            return await SessionService.create_session(db, account, tenant_id, family_id=family_id)
+            return await SessionService.create_session(
+                db,
+                account,
+                tenant_id,
+                family_id=family_id,
+                sso_tenant_id=sso_tenant_id,
+                mfa_setup_required=mfa_setup_required,
+            )
 
-        except ValueError:
+        except (ValueError, HTTPException):
             raise
         except jwt.ExpiredSignatureError:
             # Expected when a user's refresh token has naturally expired — not an error.
@@ -323,7 +383,14 @@ class SessionService:
             return None
 
     @staticmethod
-    async def switch_tenant(db: AsyncSession, account_id: uuid.UUID, tenant_id: uuid.UUID) -> dict:
+    async def switch_tenant(
+        db: AsyncSession,
+        account_id: uuid.UUID,
+        tenant_id: uuid.UUID,
+        family_id: str | None = None,
+        session_claims: dict | None = None,
+        client_ip: str | None = None,
+    ) -> dict:
         """
         Switch the active tenant for a session.
 
@@ -331,14 +398,22 @@ class SessionService:
             db: Async database session
             account_id: Account UUID
             tenant_id: New tenant UUID
+            session_claims: Decoded payload of the caller's current access token
+            client_ip: Client IP, for the target workspace's IP allowlist
 
         Returns:
             Dict with new access_token for the tenant
 
         Raises:
-            ValueError: If account doesn't have access to tenant
+            ValueError: If account doesn't have access to tenant, or the session is SSO-pinned elsewhere
+            HTTPException: 403 when the target workspace's login policies refuse the session
         """
         from src.models import TenantAccountJoin
+
+        # SECURITY: a session opened by tenant T's IdP is only trusted for T
+        sso_tenant_id = (session_claims or {}).get(SSO_TENANT_CLAIM)
+        if sso_tenant_id and str(sso_tenant_id) != str(tenant_id):
+            raise ValueError(SSO_PINNED_SWITCH_MESSAGE)
 
         # Verify account has access to tenant
         stmt = select(TenantAccountJoin).filter_by(account_id=account_id, tenant_id=tenant_id)
@@ -355,6 +430,9 @@ class SessionService:
         if not account or account.status != "ACTIVE":
             raise ValueError("Invalid or inactive account")
 
+        # SECURITY: the target workspace's own policies decide whether this session may enter it
+        await enforce_login_policies(db, account, client_ip, tenant_id=tenant_id, sso_tenant_id=sso_tenant_id)
+
         # Generate new access token with tenant context
         access_token = AuthService.generate_access_token(
             account.id,
@@ -362,6 +440,8 @@ class SessionService:
             membership.role,
             token_version=get_token_blacklist_service().get_account_token_version(account.id),
             auth_version=account.auth_version or 0,
+            family_id=family_id,
+            session_claims={SSO_TENANT_CLAIM: sso_tenant_id} if sso_tenant_id else None,
         )
 
         return {
@@ -371,6 +451,19 @@ class SessionService:
             "tenant_id": str(tenant_id),
             "role": membership.role.value,
         }
+
+    @staticmethod
+    def is_fresh_session(account_id: uuid.UUID, family_id: str | None, max_age_seconds: int = 600) -> bool:
+        """True when the session (refresh-token family) was opened by a sign-in in the last ``max_age_seconds``."""
+        if not family_id:
+            return False
+        try:
+            created_at = get_token_blacklist_service().get_session_created_at(account_id, family_id)
+        except Exception:
+            return False
+        if created_at is None:
+            return False
+        return 0 <= datetime.now(UTC).timestamp() - float(created_at) <= max_age_seconds
 
     @staticmethod
     async def get_active_sessions_count(db: AsyncSession, account_id: uuid.UUID) -> int:
