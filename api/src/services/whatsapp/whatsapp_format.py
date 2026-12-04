@@ -10,6 +10,10 @@ buttons, up to 10 as a list, otherwise as a numbered list. The user can tap an o
 "#2", "option 2", "٢", "2️⃣") or its name; the agent then receives the option's own text, so it never has to work
 out what "2" meant.
 
+An agent that needs the user's location ends its reply with <request_location/>: the reply is sent with a
+"Send location" button, and the location the user shares reaches the agent as text (see inbound_text). Where the
+button can't be shown, the user is told how to share a location instead.
+
 Agents write Markdown, which WhatsApp does not render: replies are rewritten into WhatsApp's own formatting first
 (see to_whatsapp)."""
 
@@ -31,9 +35,13 @@ OPTION_ID_PREFIX = "opt_"
 MAX_OPTIONS = 20
 MAX_OPTION_LENGTH = 100
 
+LOCATION_PROMPT = "Please share your location."
+LOCATION_HINT = "To share it: tap 📎 (or +) → Location → Send your current location."
+
 UNSUPPORTED_TEXT = "Sorry, I can only read text, photos and locations. Please type your message."
 
 _OPTIONS_RE = re.compile(r"<options>(.*?)</options>", re.IGNORECASE | re.DOTALL)
+_LOCATION_RE = re.compile(r"<\s*request_location\s*/?\s*>(?:\s*<\s*/\s*request_location\s*>)?", re.IGNORECASE)
 _ARABIC_DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹", "01234567890123456789")
 
 
@@ -243,14 +251,42 @@ def chunk_text(text: str, limit: int = TEXT_LIMIT) -> list[str]:
     return chunks
 
 
+def location_request_payload(body: str) -> dict[str, Any]:
+    """The `interactive` object asking the user to share their location, with WhatsApp's "Send location" button."""
+    return {"type": "location_request_message", "body": {"text": body}, "action": {"name": "send_location"}}
+
+
+def _location_request(text: str) -> tuple[list[dict[str, Any]], str]:
+    """The messages asking for the user's location after this text: (messages, the text not yet sent)."""
+    lead: list[str] = []
+    body = text.strip() or LOCATION_PROMPT
+    if len(body) > BODY_LIMIT:
+        lead, body = chunk_text(text), LOCATION_PROMPT
+    messages: list[dict[str, Any]] = [{"type": "text", "text": chunk} for chunk in lead]
+    fallback = f"{'' if lead else body}\n\n{LOCATION_HINT}".lstrip()
+    messages.append({"type": "interactive", "interactive": location_request_payload(body), "fallback": fallback})
+    return messages, ""
+
+
 def plan_reply(reply: str) -> tuple[list[dict[str, Any]], list[str]]:
     """The WhatsApp messages to send for one agent reply, and the options the user can answer by number.
 
     Each message is {"type": "text", "text": ...} or {"type": "interactive", "interactive": ..., "fallback": ...},
-    where fallback is the numbered text to send instead if Meta refuses the interactive message.
+    where fallback is the text to send instead if Meta refuses the interactive message.
     """
-    text, options = split_options(reply)
+    reply = reply or ""
+    wants_location = bool(_LOCATION_RE.search(reply))
+    text, options = split_options(_LOCATION_RE.sub("", reply))
     text = to_whatsapp(text)
+    if wants_location:
+        messages, _ = _location_request(text)
+        if options:  # choices offered as well (e.g. "Cancel"): sent after the location button
+            payload = interactive_payload(CHOOSE_PROMPT, options)
+            if payload is None:
+                messages.append({"type": "text", "text": numbered_text(CHOOSE_PROMPT, options)})
+            else:
+                messages.append({"type": "interactive", "interactive": payload, "fallback": numbered_text("", options)})
+        return messages, options
     if not options:
         return [{"type": "text", "text": chunk} for chunk in chunk_text(text)], []
     lead_chunks: list[str] = []

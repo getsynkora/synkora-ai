@@ -76,6 +76,49 @@ class TestPlanReply:
         assert " ".join(m["text"] for m in messages).split() == text.split()
 
 
+class TestLocationRequest:
+    def test_request_location_sends_the_send_location_button(self):
+        messages, options = fmt.plan_reply("Please share your location to unlock the scooter.<request_location/>")
+        assert options == []
+        assert len(messages) == 1
+        assert messages[0]["type"] == "interactive"
+        assert messages[0]["interactive"] == {
+            "type": "location_request_message",
+            "body": {"text": "Please share your location to unlock the scooter."},
+            "action": {"name": "send_location"},
+        }
+        assert fmt.LOCATION_HINT in messages[0]["fallback"]
+        assert "request_location" not in messages[0]["fallback"]
+
+    def test_tag_spellings_are_all_understood(self):
+        for tag in ("<request_location>", "<REQUEST_LOCATION />", "<request_location></request_location>"):
+            messages, _ = fmt.plan_reply(f"Where are you?{tag}")
+            assert messages[0]["interactive"]["type"] == "location_request_message"
+            assert messages[0]["interactive"]["body"]["text"] == "Where are you?"
+
+    def test_tag_alone_gets_a_default_prompt(self):
+        messages, _ = fmt.plan_reply("<request_location/>")
+        assert messages[0]["interactive"]["body"]["text"] == fmt.LOCATION_PROMPT
+
+    def test_markdown_is_converted_in_the_location_prompt(self):
+        messages, _ = fmt.plan_reply("Type the **code** and share your location.<request_location/>")
+        assert messages[0]["interactive"]["body"]["text"] == "Type the *code* and share your location."
+
+    def test_options_alongside_come_after_the_location_button(self):
+        messages, options = fmt.plan_reply("Share your location.<request_location/><options>Cancel|Menu</options>")
+        assert options == ["Cancel", "Menu"]
+        assert [m["interactive"]["type"] for m in messages] == ["location_request_message", "button"]
+
+    def test_long_text_goes_first_and_the_button_keeps_a_short_prompt(self):
+        messages, _ = fmt.plan_reply("Line\n" * 400 + "<request_location/>")
+        assert messages[-1]["interactive"]["body"]["text"] == fmt.LOCATION_PROMPT
+        assert all(m["type"] == "text" for m in messages[:-1])
+
+    def test_replies_without_the_tag_are_unchanged(self):
+        messages, _ = fmt.plan_reply("Hello")
+        assert messages == [{"type": "text", "text": "Hello"}]
+
+
 class TestChoices:
     OPTIONS = ["My Account", "New Order", "Order History"]
 
