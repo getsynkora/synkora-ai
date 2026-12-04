@@ -13,7 +13,8 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.database import get_async_db
-from src.middleware.auth_middleware import get_current_tenant_id
+from src.middleware.auth_middleware import get_current_tenant_id, require_role
+from src.models import AccountRole
 from src.models.voice_api_key import VoiceApiKey, VoiceProvider
 from src.models.voice_usage import VoiceUsage
 from src.services.agents.security import encrypt_value
@@ -369,6 +370,7 @@ async def save_api_key(
     request: SaveApiKeyRequest,
     tenant_id: uuid.UUID = Depends(get_current_tenant_id),
     db: AsyncSession = Depends(get_async_db),
+    _: None = Depends(require_role(AccountRole.ADMIN)),
 ):
     """
     Save an encrypted API key for a voice provider.
@@ -466,7 +468,10 @@ async def list_api_keys(
 
 @voice_router.delete("/api-keys/{key_id}", response_model=VoiceResponse)
 async def delete_api_key(
-    key_id: str, tenant_id: uuid.UUID = Depends(get_current_tenant_id), db: AsyncSession = Depends(get_async_db)
+    key_id: str,
+    tenant_id: uuid.UUID = Depends(get_current_tenant_id),
+    db: AsyncSession = Depends(get_async_db),
+    _: None = Depends(require_role(AccountRole.ADMIN)),
 ):
     """
     Delete an API key.

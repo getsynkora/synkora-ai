@@ -48,7 +48,9 @@ def export_account_data(
         request_id:  Caller-supplied request ID for correlation.
 
     Returns:
-        dict containing the exported data and metadata.
+        A reference to the stored export (storage key and record counts). The personal data itself is never
+        returned: a task's return value is kept in the Celery result backend, readable by anything that can
+        read the broker/result store.
     """
     db: Session = next(get_db())
 
@@ -208,7 +210,7 @@ def export_account_data(
             len(export["activity_logs"]),
         )
 
-        return export
+        return _store_export(export)
 
     except Exception as exc:
         logger.exception("DSAR export failed for account %s: %s", account_id, exc)
@@ -217,9 +219,42 @@ def export_account_data(
         db.close()
 
 
+def _store_export(export: dict[str, Any]) -> dict[str, Any]:
+    """Save the export to object storage and return only a reference to it (never the data)."""
+    import json
+
+    reference: dict[str, Any] = {
+        "request_id": export["request_id"],
+        "account_id": export["account_id"],
+        "tenant_id": export["tenant_id"],
+        "exported_at": export["exported_at"],
+        "storage_key": None,
+        "counts": {
+            "conversations": len(export["conversations"]),
+            "activity_logs": len(export["activity_logs"]),
+            "agents_owned": len(export["agents_owned"]),
+            "oauth_connections": len(export["oauth_connections"]),
+        },
+    }
+    key = f"gdpr-exports/{export['tenant_id']}/{export['account_id']}/{export['request_id']}.json"
+    from src.services.storage.s3_storage import get_s3_storage
+
+    get_s3_storage().upload_file(
+        json.dumps(export, default=str).encode("utf-8"),
+        key,
+        content_type="application/json",
+        metadata={"request_id": str(export["request_id"]), "kind": "gdpr-export"},
+    )
+    reference["storage_key"] = key
+    return reference
+
+
 # ---------------------------------------------------------------------------
 # Article 17 — hard-delete task (existing)
 # ---------------------------------------------------------------------------
+
+# Marker written over personal fields of audit rows that are not part of the signed chain.
+ERASED_MARKER = "[erased]"
 
 
 @celery_app.task(
@@ -373,20 +408,36 @@ def _do_erase(
 
     # ------------------------------------------------------------------
     # 3. ActivityLogs  (WHERE account_id = ?)
-    # GDPR compliance note: we anonymise rather than hard-delete so that the
-    # HMAC audit chain remains intact for forensic purposes. The personal data
-    # fields (account_id, metadata) are nulled out, removing all PII while
-    # preserving the chain structure required by the audit integrity check.
+    # Audit rows are RETAINED (GDPR Art. 17(3)(b)/(e): legal obligation, and the establishment or defence of
+    # legal claims). They are neither deleted nor stripped of attribution: otherwise a user could remove the
+    # record of what they did by asking to be erased.
+    #
+    # Every field of a signed (version 2) row — account_id, description, metadata, ip_address, user_agent — is
+    # covered by its HMAC and by the next row's prev_hash (see ActivityLog.compute_hash and
+    # services/audit_chain_service.verify_chain), so changing any of them breaks the tenant's chain. Signed
+    # rows are therefore left exactly as they are. They are pseudonymous after this task: account_id now
+    # points only at the anonymised Account row from step 7 (no name, email or other profile data).
+    #
+    # Legacy rows (written before the signed chain) carry no integrity guarantee, so their network identifiers
+    # are replaced with a fixed marker; account_id and the description of the action stay.
     # ------------------------------------------------------------------
-    log_count = (
+    from sqlalchemy import or_
+
+    signed_version = ActivityLog.activity_metadata["_audit"]["version"].astext
+    retained_count = db.query(ActivityLog).filter(ActivityLog.account_id == account_uuid).count()
+    legacy_count = (
         db.execute(
             sa_update(ActivityLog)
-            .where(ActivityLog.account_id == account_uuid)
-            .values(account_id=None, activity_metadata=None)
+            .where(
+                ActivityLog.account_id == account_uuid,
+                or_(ActivityLog.activity_metadata.is_(None), signed_version.is_(None), signed_version != "2"),
+            )
+            .values(ip_address=ERASED_MARKER, user_agent=ERASED_MARKER)
             .execution_options(synchronize_session=False)
         )
     ).rowcount
-    summary_parts.append(f"activity_logs_anonymised:{log_count}")
+    summary_parts.append(f"activity_logs_retained:{retained_count}")
+    summary_parts.append(f"activity_logs_legacy_pseudonymised:{legacy_count}")
 
     # ------------------------------------------------------------------
     # 4. OAuth tokens

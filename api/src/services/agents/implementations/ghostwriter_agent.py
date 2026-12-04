@@ -21,6 +21,7 @@ from src.services.agents.base_agent import BaseAgent
 from src.services.agents.config import AgentConfig
 from src.services.ghostwriter.writing_style_analyzer import WritingStyleAnalyzer
 from src.services.knowledge_base.rag_service import RAGService
+from src.services.security.output_sanitizer import RETRIEVED_CONTENT_NOTICE
 
 logger = logging.getLogger(__name__)
 
@@ -311,6 +312,7 @@ class GhostwriterAgent(BaseAgent):
                 "3. Uses the person's typical tone, vocabulary, and communication patterns",
                 "4. Incorporates relevant context where appropriate",
                 "5. Maintains the person's characteristic opening and closing styles",
+                RETRIEVED_CONTENT_NOTICE,
                 "",
                 f"Generate the {content_type} now:",
             ]

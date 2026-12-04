@@ -238,13 +238,17 @@ def register_scheduler_tools(registry):
     async def internal_delete_scheduled_task_wrapper(config: dict[str, Any] | None = None, **kwargs):
         runtime_context = config.get("_runtime_context") if config else None
         return await internal_delete_scheduled_task(
-            db=runtime_context.db_session if runtime_context else None, task_id=kwargs.get("task_id")
+            db=runtime_context.db_session if runtime_context else None,
+            task_id=kwargs.get("task_id"),
+            tenant_id=str(runtime_context.tenant_id) if runtime_context else None,
         )
 
     async def internal_toggle_scheduled_task_wrapper(config: dict[str, Any] | None = None, **kwargs):
         runtime_context = config.get("_runtime_context") if config else None
         return await internal_toggle_scheduled_task(
-            db=runtime_context.db_session if runtime_context else None, task_id=kwargs.get("task_id")
+            db=runtime_context.db_session if runtime_context else None,
+            task_id=kwargs.get("task_id"),
+            tenant_id=str(runtime_context.tenant_id) if runtime_context else None,
         )
 
     # Register scheduler tools

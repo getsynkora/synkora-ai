@@ -135,12 +135,16 @@ class StreamConsumer:
         search = get_search_backend()
         indexed = skipped = failed = 0
 
+        # SECURITY: only index into a KB owned by the tenant this batch is processed for —
+        # a data source of another tenant pointing at this kb_id must not write into it.
         async with create_celery_async_session()() as db:
-            kb_result = await db.execute(select(KnowledgeBase).where(KnowledgeBase.id == kb_id))
+            kb_result = await db.execute(
+                select(KnowledgeBase).where(KnowledgeBase.id == kb_id, KnowledgeBase.tenant_id == tenant_id)
+            )
             kb = kb_result.scalar_one_or_none()
 
         if kb is None:
-            logger.error("StreamConsumer: KnowledgeBase %s not found, dropping batch", kb_id)
+            logger.error("StreamConsumer: KnowledgeBase %s not found for tenant %s, dropping batch", kb_id, tenant_id)
             return {"indexed": 0, "skipped": 0, "failed": len(raw_docs)}
 
         # 1. Filter short / empty content

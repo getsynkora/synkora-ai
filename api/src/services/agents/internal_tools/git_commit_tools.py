@@ -15,6 +15,9 @@ from .git_helpers import (
     async_path_exists,
     async_run_git_command,
     async_validate_repo_path,
+    git_commitish_error,
+    git_pathspec_error,
+    git_ref_error,
 )
 
 logger = logging.getLogger(__name__)
@@ -105,11 +108,14 @@ async def internal_git_get_diff(
         if not await async_path_exists(repo_path, config):
             return {"success": False, "error": f"Repository path does not exist: {repo_path}"}
 
-        command = ["git", "diff"]
+        if file_path and (path_error := git_pathspec_error(file_path)):
+            return {"success": False, "error": path_error}
+
+        command = ["git", "diff", "--no-ext-diff", "--no-textconv"]
         if staged:
             command.append("--cached")
         if file_path:
-            command.append(file_path)
+            command.extend(["--", file_path])
 
         result = await async_run_git_command(command, repo_path, config)
         if not result["success"]:
@@ -152,9 +158,17 @@ async def internal_git_get_commit_history(
         if not await async_path_exists(repo_path, config):
             return {"success": False, "error": f"Repository path does not exist: {repo_path}"}
 
+        if branch and (ref_error := git_ref_error(branch)):
+            return {"success": False, "error": ref_error}
+        try:
+            max_commits = max(1, min(int(max_commits), 1000))
+        except (TypeError, ValueError):
+            return {"success": False, "error": "Invalid max_commits: must be an integer"}
+
         command = ["git", "log", f"--max-count={max_commits}", "--oneline", "--decorate"]
         if branch:
             command.append(branch)
+        command.append("--")
 
         result = await async_run_git_command(command, repo_path, config)
         if not result["success"]:
@@ -198,6 +212,11 @@ async def internal_git_commit_and_push(
         if not await async_path_exists(repo_path, config):
             return {"success": False, "error": f"Repository path does not exist: {repo_path}"}
 
+        if ref_error := git_ref_error(branch_name):
+            return {"success": False, "error": ref_error}
+        if not isinstance(commit_message, str) or not commit_message.strip():
+            return {"success": False, "error": "Invalid commit message: must be a non-empty string"}
+
         # Configure git user identity if not already set (required in container environments)
         git_email = os.getenv("GIT_AGENT_EMAIL", "agent@localhost")
         git_name = os.getenv("GIT_AGENT_NAME", "AI Agent")
@@ -205,12 +224,14 @@ async def internal_git_commit_and_push(
         await async_run_git_command(["git", "config", "user.name", git_name], repo_path, config)
 
         logger.info(f"Adding all changes in {repo_path}")
-        add_result = await async_run_git_command(["git", "add", "."], repo_path, config)
+        add_result = await async_run_git_command(["git", "add", "--", "."], repo_path, config)
         if not add_result["success"]:
             return {"success": False, "error": f"Failed to add files: {add_result['error']}"}
 
         logger.info(f"Committing changes with message: '{commit_message}'")
-        commit_result = await async_run_git_command(["git", "commit", "-m", commit_message], repo_path, config)
+        commit_result = await async_run_git_command(
+            ["git", "commit", "--no-verify", "-m", commit_message], repo_path, config
+        )
         if not commit_result["success"]:
             if "nothing to commit" in commit_result["output"].lower():
                 logger.info("No changes to commit")
@@ -219,7 +240,7 @@ async def internal_git_commit_and_push(
 
         logger.info(f"Pushing to origin/{branch_name}")
         push_result = await async_run_git_command(
-            ["git", "push", "--set-upstream", "origin", branch_name], repo_path, config
+            ["git", "push", "--no-verify", "--set-upstream", "origin", branch_name], repo_path, config
         )
         if not push_result["success"]:
             return {"success": False, "error": f"Failed to push: {push_result['error']}", "committed": True}
@@ -260,6 +281,9 @@ async def internal_git_cherry_pick(
         if not await async_path_exists(repo_path, config):
             return {"success": False, "error": f"Repository path does not exist: {repo_path}"}
 
+        if commit_error := git_commitish_error(commit_hash):
+            return {"success": False, "error": commit_error}
+
         result = await async_run_git_command(["git", "cherry-pick", commit_hash], repo_path, config)
         if not result["success"]:
             return {"success": False, "error": f"Failed to cherry-pick commit: {result['error']}"}
@@ -297,6 +321,9 @@ async def internal_git_revert_commit(
 
         if not await async_path_exists(repo_path, config):
             return {"success": False, "error": f"Repository path does not exist: {repo_path}"}
+
+        if commit_error := git_commitish_error(commit_hash):
+            return {"success": False, "error": commit_error}
 
         result = await async_run_git_command(["git", "revert", "--no-edit", commit_hash], repo_path, config)
         if not result["success"]:

@@ -1,12 +1,31 @@
 """SQL Server connector using aioodbc — native asyncio ODBC, no run_in_executor."""
 
 import logging
+import re
 from typing import Any
 
 from src.models.database_connection import DatabaseConnection
 from src.services.agents.security import decrypt_value
 
 logger = logging.getLogger(__name__)
+
+_ALLOWED_DRIVERS = frozenset({"ODBC Driver 17 for SQL Server", "ODBC Driver 18 for SQL Server", "FreeTDS"})
+_SERVER_RE = re.compile(r"[A-Za-z0-9_.:-]{1,253}(?:\\[A-Za-z0-9_$-]{1,64})?")
+_ODBC_FORBIDDEN = re.compile(r"[;{}=\x00-\x1f\x7f]")
+
+
+def _odbc_attr(name: str, value: str) -> str:
+    """A plain ODBC attribute value: no separators, braces or control characters."""
+    if _ODBC_FORBIDDEN.search(value):
+        raise ValueError(f"Invalid characters in SQL Server {name}")
+    return value
+
+
+def _odbc_braced(value: str) -> str:
+    """Brace-quote a value per ODBC rules ('}' doubled) so it cannot add connection-string attributes."""
+    if re.search(r"[\x00-\x1f\x7f]", value):
+        raise ValueError("Invalid control characters in SQL Server credentials")
+    return "{" + value.replace("}", "}}") + "}"
 
 
 class SQLServerConnector:
@@ -29,8 +48,16 @@ class SQLServerConnector:
         - connection_params.pool_maxsize            max pool connections (default 10)
     """
 
-    def __init__(self, database_connection: DatabaseConnection) -> None:
+    def __init__(self, database_connection: DatabaseConnection, read_only: bool = False) -> None:
+        """
+        Args:
+            database_connection: DatabaseConnection model instance.
+            read_only: Run execute_query inside a transaction that is always rolled back and refuse
+                batches that produce more than one result set (agent / data-analysis queries).
+                SQL Server has no read-only session mode, so the SQL guard is the primary control.
+        """
         self.database_connection = database_connection
+        self.read_only = read_only
         self._pool = None  # aioodbc.Pool
 
     # ------------------------------------------------------------------
@@ -40,20 +67,27 @@ class SQLServerConnector:
     def _build_dsn(self, password: str) -> str:
         """Build an ODBC connection string from the DatabaseConnection model."""
         conn_params = self.database_connection.connection_params or {}
-        driver = conn_params.get("driver", "ODBC Driver 18 for SQL Server")
-        server = self.database_connection.host or "localhost"
+        # Every value is tenant-supplied: allowlist the driver, coerce the boolean, and make sure no
+        # value can smuggle extra "key=value;" attributes into the ODBC string.
+        driver = conn_params.get("driver") or "ODBC Driver 18 for SQL Server"
+        if driver not in _ALLOWED_DRIVERS:
+            raise ValueError("Unsupported SQL Server ODBC driver")
+        server = str(self.database_connection.host or "localhost").strip()
+        if not _SERVER_RE.fullmatch(server):
+            raise ValueError("Invalid SQL Server host")
         port = int(self.database_connection.port or 1433)
-        database = self.database_connection.database_name or ""
-        username = self.database_connection.username or ""
+        database = _odbc_attr("database name", str(self.database_connection.database_name or ""))
+        username = _odbc_attr("username", str(self.database_connection.username or ""))
         trust_cert = conn_params.get("trust_server_certificate", "yes")
+        trust = "yes" if trust_cert is True or str(trust_cert).strip().lower() in ("yes", "true", "1") else "no"
 
         return (
             f"DRIVER={{{driver}}};"
             f"SERVER={server},{port};"
-            f"DATABASE={database};"
-            f"UID={username};"
-            f"PWD={password};"
-            f"TrustServerCertificate={trust_cert};"
+            f"DATABASE={_odbc_braced(database)};"
+            f"UID={_odbc_braced(username)};"
+            f"PWD={_odbc_braced(password)};"
+            f"TrustServerCertificate={trust};"
         )
 
     # ------------------------------------------------------------------
@@ -81,7 +115,8 @@ class SQLServerConnector:
                 dsn=dsn,
                 minsize=1,
                 maxsize=maxsize,
-                autocommit=True,
+                # Read-only use runs every query in a transaction that execute_query rolls back.
+                autocommit=not self.read_only,
             )
 
             logger.info(
@@ -136,13 +171,19 @@ class SQLServerConnector:
         try:
             async with self._pool.acquire() as conn:
                 async with conn.cursor() as cursor:
-                    if params:
-                        await cursor.execute(query, params)
-                    else:
-                        await cursor.execute(query)
+                    try:
+                        if params:
+                            await cursor.execute(query, params)
+                        else:
+                            await cursor.execute(query)
 
-                    rows_raw = await cursor.fetchall()
-                    columns = [desc[0] for desc in cursor.description] if cursor.description else []
+                        rows_raw = await cursor.fetchall()
+                        columns = [desc[0] for desc in cursor.description] if cursor.description else []
+                        if self.read_only and await cursor.nextset():
+                            raise ValueError("Only a single SQL statement is allowed")
+                    finally:
+                        if self.read_only:
+                            await conn.rollback()
                     rows = [dict(zip(columns, row, strict=False)) for row in rows_raw]
 
                     return {

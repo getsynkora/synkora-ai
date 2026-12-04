@@ -5,6 +5,8 @@ Handles login, registration, token refresh, and logout.
 """
 
 import logging
+import os
+import re
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
@@ -16,9 +18,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src.config import settings
 from src.core.database import get_async_db
 from src.middleware import get_current_account
+from src.middleware.auth_middleware import get_token_payload
 from src.models import Account
 from src.schemas.base import StrictModel
 from src.services import AuthService, SessionService
+from src.services.auth_service import SSO_TENANT_CLAIM, enforce_login_policies, select_login_tenant
 from src.services.i18n import DEFAULT_LANGUAGE, normalize_interface_language
 from src.services.security.origins import allowed_dashboard_origin, dashboard_origins
 from src.services.security.password_validator import PasswordValidator, check_hibp
@@ -115,7 +119,7 @@ async def login(request: Request, data: LoginRequest, db: AsyncSession = Depends
 
     # Authenticate user
     try:
-        account = await AuthService.authenticate(db, data.email, data.password)
+        account = await AuthService.authenticate(db, data.email, data.password, client_ip)
     except ValueError as e:
         # SECURITY: Account is locked due to too many failed attempts
         raise HTTPException(
@@ -149,105 +153,12 @@ async def login(request: Request, data: LoginRequest, db: AsyncSession = Depends
             detail="Invalid email or password",
         )
 
-    # SECURITY: Enforce SAML SSO — if any tenant this account belongs to has an
-    # active force_saml config, password-based login must be rejected regardless
-    # of credential validity.  This check runs before 2FA and before token
-    # issuance to prevent bypass.
-    try:
-        from src.models.saml_config import SAMLConfig
-        from src.models.tenant import TenantAccountJoin
-
-        saml_result = await db.execute(
-            select(SAMLConfig)
-            .join(TenantAccountJoin, TenantAccountJoin.tenant_id == SAMLConfig.tenant_id)
-            .filter(
-                TenantAccountJoin.account_id == account.id,
-                SAMLConfig.is_active.is_(True),
-                SAMLConfig.force_saml.is_(True),
-            )
-            .limit(1)
-        )
-        if saml_result.scalar_one_or_none() is not None:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail={
-                    "code": "saml_required",
-                    "message": "This organization requires SAML SSO. Please sign in via your identity provider.",
-                },
-            )
-    except HTTPException:
-        raise
-    except Exception:
-        logger.exception("Error checking SAML config during login for account %s", account.id)
-        raise HTTPException(status_code=503, detail="Authentication policy is temporarily unavailable")
-
-    # SECURITY: Admin-enforced 2FA — if any tenant this account belongs to has
-    # mfa_required=true, reject login if the account has no TOTP configured.
-    try:
-        from src.models.tenant import Tenant as _Tenant
-        from src.models.tenant import TenantAccountJoin as _TAJ
-
-        _mfa_result = await db.execute(
-            select(_Tenant)
-            .join(_TAJ, _TAJ.tenant_id == _Tenant.id)
-            .filter(
-                _TAJ.account_id == account.id,
-                _Tenant.mfa_required == "true",
-            )
-            .limit(1)
-        )
-        _mfa_tenant = _mfa_result.scalar_one_or_none()
-        if _mfa_tenant is not None:
-            _acct_2fa_enabled = getattr(account, "two_factor_enabled", False)
-            _acct_2fa_secret = getattr(account, "two_factor_secret", None)
-            if not (_acct_2fa_enabled and _acct_2fa_secret):
-                raise HTTPException(
-                    status_code=status.HTTP_403_FORBIDDEN,
-                    detail={
-                        "code": "mfa_setup_required",
-                        "message": "Your organization requires two-factor authentication. Please set up 2FA before logging in.",
-                    },
-                )
-    except HTTPException:
-        raise
-    except Exception:
-        logger.exception("Error checking tenant mfa_required during login for account %s", account.id)
-        raise HTTPException(status_code=503, detail="Authentication policy is temporarily unavailable")
-
-    # SECURITY: Enforce tenant-level console IP allowlist.
-    # If any tenant this account belongs to has a non-null console_ip_allowlist,
-    # the client IP must be covered by at least one entry in that list.
-    try:
-        from src.models.tenant import Tenant as _IPTenant
-        from src.models.tenant import TenantAccountJoin as _IJTAJ
-        from src.services.agent_api.api_key_service import AgentApiKeyService
-
-        _ip_result = await db.execute(
-            select(_IPTenant)
-            .join(_IJTAJ, _IJTAJ.tenant_id == _IPTenant.id)
-            .filter(
-                _IJTAJ.account_id == account.id,
-                _IPTenant.console_ip_allowlist.isnot(None),
-            )
-            .limit(1)
-        )
-        _ip_tenant = _ip_result.scalar_one_or_none()
-        if _ip_tenant is not None and _ip_tenant.console_ip_allowlist:
-            if not AgentApiKeyService._ip_matches_allowlist(client_ip, _ip_tenant.console_ip_allowlist):
-                logger.warning(
-                    "Login blocked by IP allowlist for tenant %s: client_ip=%s",
-                    _ip_tenant.id,
-                    client_ip,
-                )
-                raise HTTPException(
-                    status_code=status.HTTP_403_FORBIDDEN,
-                    detail="Access denied: your IP address is not allowed for this workspace",
-                )
-    except HTTPException:
-        raise
-    except Exception:
-        logger.exception("Error checking tenant console_ip_allowlist during login for account %s", account.id)
-        raise HTTPException(status_code=503, detail="Authentication policy is temporarily unavailable")
+    # SECURITY: Enforce tenant policies (force_saml, mfa_required, console IP allowlist)
+    # before 2FA and before token issuance to prevent bypass. Policies are evaluated per
+    # workspace: the session opens in the first workspace that accepts this sign-in, so one
+    # workspace's policy cannot lock the account out of its other workspaces. When the only
+    # obstacle is a missing 2FA setup, a session restricted to setting 2FA up is issued.
+    login_tenant_id, mfa_setup_required = await select_login_tenant(db, account, client_ip)
 
     # SECURITY: Check if 2FA is enabled AND configured for this account
     # Only require 2FA if both the flag is set AND the secret exists
@@ -258,29 +169,8 @@ async def login(request: Request, data: LoginRequest, db: AsyncSession = Depends
     if two_factor_enabled and two_factor_secret:
         # If 2FA token not provided, return partial response requiring 2FA
         if not data.two_factor_token:
-            # Generate a temporary token for 2FA flow (expires in 5 minutes)
-            import json
-            import secrets
-
-            temp_token = secrets.token_urlsafe(32)
-
-            # SECURITY: Store 2FA pending tokens in Redis - no fallback
-            from src.config.redis import get_redis_async
-
-            redis_client = get_redis_async()
-            if not redis_client:
-                logger.warning("SECURITY: Redis unavailable for 2FA token storage")
-                raise HTTPException(
-                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                    detail="Authentication service temporarily unavailable. Please try again later.",
-                )
-
-            # Store with 5 minute TTL
-            await redis_client.setex(
-                f"2fa_pending:{temp_token}",
-                300,  # 5 minutes TTL
-                json.dumps({"account_id": str(account.id)}),
-            )
+            # Generate a temporary token for 2FA flow (expires in 5 minutes, stored in Redis - no fallback)
+            temp_token = await AuthService.generate_2fa_temp_token(account.id)
 
             return JSONResponse(
                 status_code=status.HTTP_200_OK,
@@ -379,7 +269,11 @@ async def login(request: Request, data: LoginRequest, db: AsyncSession = Depends
             await redis_client.delete(attempts_key)
 
     # Get user's tenants
-    tenants = await AuthService.get_account_tenants(db, account.id)
+    try:
+        tenants = await AuthService.get_account_tenants(db, account.id)
+    except Exception:
+        logger.exception("Error listing workspaces for login of account %s", account.id)
+        raise HTTPException(status_code=503, detail="Authentication service temporarily unavailable") from None
 
     # SECURITY: Enforce 2FA for ADMIN/OWNER roles (opt-in via REQUIRE_2FA_FOR_ADMIN=true).
     # Disabled by default to avoid locking out fresh deployments and test environments.
@@ -397,10 +291,15 @@ async def login(request: Request, data: LoginRequest, db: AsyncSession = Depends
                 },
             )
 
-    # Create session with first tenant (or None if no tenants)
-    tenant_id = tenants[0]["tenant_id"] if tenants else None
+    # Create the session in the workspace whose policies accepted this sign-in (None if no tenants)
+    tenant_id = str(login_tenant_id) if login_tenant_id else None
     session_data = await SessionService.create_session(
-        db, account, tenant_id, ip_address=client_ip, user_agent=user_agent
+        db,
+        account,
+        login_tenant_id,
+        ip_address=client_ip,
+        user_agent=user_agent,
+        mfa_setup_required=mfa_setup_required,
     )
 
     # Audit: persist IP and user-agent to account record for audit trail.
@@ -466,7 +365,7 @@ async def login(request: Request, data: LoginRequest, db: AsyncSession = Depends
 
     # Audit: log successful login (best-effort — don't fail the response)
     try:
-        _tenant_id_for_log = tenants[0]["tenant_id"] if tenants else None
+        _tenant_id_for_log = tenant_id
         import uuid as _uuid
 
         ActivityLogService.queue_activity(
@@ -613,7 +512,14 @@ async def refresh(request: Request, data: RefreshRequest, db: AsyncSession = Dep
 
             tenant_id = uuid.UUID(data.tenant_id)
 
-        session_data = await SessionService.refresh_session(db, refresh_token, tenant_id)
+        from src.utils.ip_utils import get_client_ip
+
+        client_ip = get_client_ip(
+            request.client.host if request.client else "",
+            request.headers.get("x-forwarded-for"),
+            request.headers.get("x-real-ip"),
+        )
+        session_data = await SessionService.refresh_session(db, refresh_token, tenant_id, client_ip=client_ip)
 
         response_data = {
             "success": True,
@@ -653,6 +559,7 @@ async def logout(
     request: Request,
     current_account: Account = Depends(get_current_account),
     db: AsyncSession = Depends(get_async_db),
+    token_payload: dict = Depends(get_token_payload),
 ):
     """
     Logout endpoint.
@@ -666,7 +573,14 @@ async def logout(
         Success message
     """
     # Revoke session
-    await SessionService.revoke_session(db, current_account.id)
+    if token_payload.get(SSO_TENANT_CLAIM) and token_payload.get("fid"):
+        # SECURITY: an SSO-pinned session only ends itself, never the account's other sessions
+        auth_header = request.headers.get("Authorization", "")
+        if auth_header.startswith("Bearer "):
+            await SessionService.revoke_session(db, current_account.id, access_token=auth_header[7:])
+        await SessionService.revoke_session_by_family(current_account.id, token_payload["fid"])
+    else:
+        await SessionService.revoke_session(db, current_account.id)
 
     # Audit: log logout (best-effort — never fail the response)
     try:
@@ -786,15 +700,20 @@ async def get_current_user(
 
 @router.post("/switch-tenant")
 async def switch_tenant(
+    request: Request,
     data: SwitchTenantRequest,
     current_account: Account = Depends(get_current_account),
     db: AsyncSession = Depends(get_async_db),
+    token_payload: dict = Depends(get_token_payload),
 ):
     """
     Switch the active tenant for the current authenticated account.
 
     Returns a fresh access token scoped to the selected tenant. The existing
     refresh token remains valid and can continue to be used for rotation.
+
+    SECURITY: the target workspace's login policies (force_saml, mfa_required, IP allowlist)
+    are re-evaluated, and a session opened through a workspace's SSO cannot leave it.
     """
     try:
         tenant_id = uuid.UUID(data.tenant_id)
@@ -804,8 +723,26 @@ async def switch_tenant(
             detail="Invalid tenant ID format",
         ) from e
 
+    # Keep the session (refresh-token family) id on the new access token
+    family_id = token_payload.get("fid")
+
+    from src.utils.ip_utils import get_client_ip
+
+    client_ip = get_client_ip(
+        request.client.host if request.client else "",
+        request.headers.get("x-forwarded-for"),
+        request.headers.get("x-real-ip"),
+    )
+
     try:
-        session_data = await SessionService.switch_tenant(db, current_account.id, tenant_id)
+        session_data = await SessionService.switch_tenant(
+            db,
+            current_account.id,
+            tenant_id,
+            family_id=family_id,
+            session_claims=token_payload,
+            client_ip=client_ip,
+        )
         response = JSONResponse(
             content={
                 "success": True,
@@ -966,6 +903,29 @@ async def verify_email(data: VerifyEmailRequest, db: AsyncSession = Depends(get_
     }
 
 
+@router.post("/confirm-email-change")
+async def confirm_email_change(data: VerifyEmailRequest, db: AsyncSession = Depends(get_async_db)):
+    """
+    Confirm a requested email change with the token sent to the NEW address.
+
+    The account's email only changes here. (The /verify-email endpoint accepts the same
+    token, so the emailed link works with the existing verification page.)
+    """
+    account = await AuthService.confirm_email_change(db, data.token)
+
+    if isinstance(account, dict) and account.get("error") == "verification_link_expired":
+        raise HTTPException(status_code=status.HTTP_410_GONE, detail=account["message"])
+
+    if not account:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid confirmation token")
+
+    return {
+        "success": True,
+        "message": "Your email address has been changed",
+        "data": {"account": {"id": str(account.id), "email": account.email, "name": account.name}},
+    }
+
+
 @router.post("/resend-verification")
 async def resend_verification(data: ResendVerificationRequest, db: AsyncSession = Depends(get_async_db)):
     """
@@ -1025,19 +985,54 @@ class ExtensionTokenRequest(BaseModel):
 _EXTENSION_CODE_TTL = 600  # 10 minutes
 
 
+_EXTENSION_ID_RE = re.compile(r"^[a-p]{32}$")
+
+
+def _allowed_extension_ids() -> set[str]:
+    """Extension IDs allowed to receive auth codes (ALLOWED_EXTENSION_IDS, comma-separated)."""
+    raw = getattr(settings, "allowed_extension_ids", None) or os.getenv("ALLOWED_EXTENSION_IDS", "")
+    if isinstance(raw, list | tuple | set):
+        return {str(x).strip().lower() for x in raw if str(x).strip()}
+    return {x.strip().lower() for x in str(raw).split(",") if x.strip()}
+
+
 def _validate_redirect_uri(redirect_uri: str) -> None:
-    """Allow chrome-extension:// and chromiumapp.org (launchWebAuthFlow) redirect URIs."""
+    """Allow chrome-extension://<id>/ and https://<id>.chromiumapp.org/ (launchWebAuthFlow) for allowed IDs."""
     from urllib.parse import urlparse
 
-    if redirect_uri.startswith("chrome-extension://"):
-        return
     parsed = urlparse(redirect_uri)
-    if parsed.scheme == "https" and parsed.hostname and parsed.hostname.endswith(".chromiumapp.org"):
+    host = (parsed.hostname or "").lower()
+    extension_id = None
+    if parsed.scheme == "chrome-extension":
+        extension_id = host
+    elif parsed.scheme == "https" and host.endswith(".chromiumapp.org"):
+        extension_id = host[: -len(".chromiumapp.org")]
+
+    if (
+        not extension_id
+        or not _EXTENSION_ID_RE.match(extension_id)
+        or parsed.port is not None
+        or parsed.username
+        or parsed.password
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="redirect_uri must use chrome-extension:// or chromiumapp.org scheme",
+        )
+
+    allowed = _allowed_extension_ids()
+    if not allowed:
+        logger.warning(
+            "ALLOWED_EXTENSION_IDS is not configured; accepting extension %s. "
+            "Set it to the official extension ID(s) to restrict extension sign-in.",
+            extension_id,
+        )
         return
-    raise HTTPException(
-        status_code=status.HTTP_400_BAD_REQUEST,
-        detail="redirect_uri must use chrome-extension:// or chromiumapp.org scheme",
-    )
+    if extension_id not in allowed:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="This browser extension is not allowed to sign in",
+        )
 
 
 @router.get("/extension/authorize")
@@ -1048,6 +1043,7 @@ async def extension_authorize(
     code_challenge_method: str = "S256",
     account: Account = Depends(get_current_account),
     db: AsyncSession = Depends(get_async_db),
+    token_payload: dict = Depends(get_token_payload),
 ) -> dict:
     """
     PKCE authorization endpoint for the Chrome extension.
@@ -1099,6 +1095,8 @@ async def extension_authorize(
                 "account_id": str(account.id),
                 "code_challenge": code_challenge,
                 "redirect_uri": redirect_uri,
+                # SECURITY: an SSO-pinned dashboard session yields an equally pinned extension session
+                "sso_tid": token_payload.get(SSO_TENANT_CLAIM),
             }
         ),
     )
@@ -1109,6 +1107,7 @@ async def extension_authorize(
 
 @router.post("/extension/token")
 async def extension_token(
+    request: Request,
     data: ExtensionTokenRequest,
     db: AsyncSession = Depends(get_async_db),
 ) -> dict:
@@ -1175,13 +1174,30 @@ async def extension_token(
             detail="Account not found",
         )
 
-    # Resolve tenant — same pattern as the login endpoint
-    import uuid as _uuid
+    # SECURITY: apply the login policies of the workspace the extension session opens in
+    # (same per-workspace selection as the login endpoint). A code obtained from an
+    # SSO-pinned dashboard session yields a session pinned to the same workspace.
+    from src.utils.ip_utils import get_client_ip
 
-    tenants = await AuthService.get_account_tenants(db, account.id)
-    tenant_id = _uuid.UUID(tenants[0]["tenant_id"]) if tenants else None
+    client_ip = get_client_ip(
+        request.client.host if request.client else "",
+        request.headers.get("x-forwarded-for"),
+        request.headers.get("x-real-ip"),
+    )
+    if account.status != "ACTIVE":
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Account not found")
 
-    session_data = await SessionService.create_session(db, account, tenant_id)
+    sso_tenant_id = stored.get("sso_tid")
+    mfa_setup_required = False
+    if sso_tenant_id:
+        tenant_id = uuid.UUID(sso_tenant_id)
+        await enforce_login_policies(db, account, client_ip, tenant_id=tenant_id, sso_tenant_id=tenant_id)
+    else:
+        tenant_id, mfa_setup_required = await select_login_tenant(db, account, client_ip)
+
+    session_data = await SessionService.create_session(
+        db, account, tenant_id, sso_tenant_id=sso_tenant_id, mfa_setup_required=mfa_setup_required
+    )
 
     logger.info("Extension tokens issued for account %s (tenant %s)", account.id, tenant_id)
     return {

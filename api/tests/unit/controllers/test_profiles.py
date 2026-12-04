@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 
 from src.controllers.profiles import router
 from src.core.database import get_async_db
-from src.middleware.auth_middleware import get_current_account
+from src.middleware.auth_middleware import _decode_token, get_current_account
 
 
 @pytest.fixture
@@ -47,6 +47,8 @@ def client(mock_profile_service, mock_db_session):
     mock_account.id = uuid.uuid4()
     mock_account.email = "test@example.com"
     app.dependency_overrides[get_current_account] = lambda: mock_account
+    # No Authorization header in these tests: stand in for the decoded access token
+    app.dependency_overrides[_decode_token] = lambda: {}
 
     return TestClient(app), mock_account, mock_db_session, mock_profile_service
 
@@ -322,14 +324,40 @@ class TestDisableTwoFactor:
     """Tests for disabling two-factor authentication."""
 
     def test_disable_2fa_success(self, client):
-        """Test disabling 2FA."""
+        """Disabling 2FA works once the caller re-authenticates with the current password."""
+        from src.controllers import profiles
+        from src.services.auth_service import AuthService
+
         test_client, mock_account, mock_db, mock_service = client
+        profiles._2fa_attempts.clear()
+        mock_account.password_hash = AuthService.hash_password("correct horse battery")
+        mock_account.two_factor_enabled = True
+        mock_account.two_factor_secret = "JBSWY3DPEHPK3PXP"
 
         mock_profile = _create_mock_profile(mock_account.id, two_factor_enabled=False)
         mock_service.return_value.disable_two_factor.return_value = mock_profile
 
-        response = test_client.post("/profile/me/2fa/disable")
+        response = test_client.post("/profile/me/2fa/disable", json={"password": "correct horse battery"})
 
         assert response.status_code == status.HTTP_200_OK
         data = response.json()
         assert data["two_factor_enabled"] is False
+
+    def test_disable_2fa_requires_reauthentication(self, client):
+        """SECURITY: an access token alone cannot switch 2FA off."""
+        from src.controllers import profiles
+        from src.services.auth_service import AuthService
+
+        test_client, mock_account, mock_db, mock_service = client
+        profiles._2fa_attempts.clear()
+        mock_account.password_hash = AuthService.hash_password("correct horse battery")
+        mock_account.two_factor_enabled = True
+        mock_account.two_factor_secret = "JBSWY3DPEHPK3PXP"
+        mock_service.return_value.disable_two_factor = AsyncMock()
+
+        for kwargs in ({}, {"json": {}}, {"json": {"password": "not the password"}}):
+            response = test_client.post("/profile/me/2fa/disable", **kwargs)
+            assert response.status_code == status.HTTP_400_BAD_REQUEST
+
+        mock_service.return_value.disable_two_factor.assert_not_awaited()
+        profiles._2fa_attempts.clear()

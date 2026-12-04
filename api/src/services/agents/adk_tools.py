@@ -2436,13 +2436,39 @@ _ACTION_TOOL_NAMES: frozenset[str] = frozenset(
     {
         # Twitter / social
         "internal_twitter_post_tweet",
-        "internal_twitter_reply_to_tweet",
-        "internal_twitter_retweet",
         # Email
         "internal_send_email",
         "internal_send_bulk_emails",
         "internal_gmail_send_email",
-        "internal_gmail_send_reply",
+        "internal_gmail_send_draft",
+        "internal_gmail_reply",
+        "internal_gmail_forward",
+        "internal_gmail_delete_email",
+        "internal_gmail_bulk_delete",
+        "internal_gmail_empty_trash",
+        "internal_gmail_empty_spam",
+        # Shell
+        "internal_run_command",
+        # Browser actions that change remote state or route traffic
+        "internal_browser_autopilot",
+        "internal_browser_click",
+        "internal_browser_fill",
+        "internal_browser_fill_form",
+        "internal_browser_type",
+        "internal_browser_press",
+        "internal_browser_select",
+        "internal_browser_check",
+        "internal_browser_drag",
+        "internal_browser_upload_file",
+        "internal_browser_evaluate",
+        "internal_browser_handle_dialog",
+        "internal_browser_set_proxy",
+        "internal_browser_set_http_credentials",
+        "internal_browser_set_extra_headers",
+        "internal_browser_set_cookies",
+        "internal_browser_set_storage",
+        # Names the verb pattern below cannot see
+        "internal_github_request_reviewers",
         # Slack
         "internal_slack_send_message",
         "internal_slack_send_dm",
@@ -2450,14 +2476,14 @@ _ACTION_TOOL_NAMES: frozenset[str] = frozenset(
         "internal_slack_upload_file",
         # GitHub
         "internal_github_create_issue",
-        "internal_github_comment_on_issue",
+        "internal_github_post_issue_comment",
         "internal_github_create_pr",
         "internal_github_merge_pr",
         "internal_github_close_issue",
         # Jira
-        "internal_jira_create_issue",
-        "internal_jira_update_issue",
-        "internal_jira_add_comment",
+        "internal_create_jira_issue",
+        "internal_update_jira_issue",
+        "internal_add_jira_comment",
         # Zendesk
         "internal_create_zendesk_ticket",
         "internal_update_zendesk_ticket",
@@ -2468,8 +2494,6 @@ _ACTION_TOOL_NAMES: frozenset[str] = frozenset(
         "internal_add_zoho_crm_note",
         # Git
         "internal_git_commit_and_push",
-        # WhatsApp
-        "internal_whatsapp_send_message",
         # File writes
         "internal_write_file",
         "internal_edit_file",
@@ -2487,8 +2511,81 @@ _ACTION_TOOL_NAMES: frozenset[str] = frozenset(
         "internal_zoom_create_meeting",
         "internal_zoom_update_meeting",
         "internal_zoom_delete_meeting",
+        # Knowledge base ingestion (persists content that later lands in prompts)
+        "internal_kb_add_text",
+        "internal_kb_crawl_url",
+        # Scheduled tasks
+        "internal_create_scheduled_task",
+        "internal_create_cron_scheduled_task",
+        "internal_toggle_scheduled_task",
+        "internal_delete_scheduled_task",
+        # Agent delegation
+        "call_remote_agent",
+        "spawn_agent",
+        # 1Password writes and secret reveal
+        "internal_1password_create_item",
+        "internal_1password_update_item",
+        "internal_1password_delete_item",
+        "internal_1password_archive_item",
+        "internal_1password_get_item",
+        "internal_1password_read_secret",
+        "internal_1password_resolve_multiple",
+        # Slack admin
+        "internal_slack_create_channel",
+        # GitLab writes
+        "internal_gitlab_create_branch",
+        "internal_gitlab_create_file",
+        "internal_gitlab_update_file",
+        "internal_gitlab_delete_file",
+        "internal_gitlab_create_issue",
+        "internal_gitlab_update_issue",
+        "internal_gitlab_close_issue",
+        "internal_gitlab_reopen_issue",
+        "internal_gitlab_post_issue_comment",
+        "internal_gitlab_create_merge_request",
+        "internal_gitlab_update_mr",
+        "internal_gitlab_close_mr",
+        "internal_gitlab_reopen_mr",
+        "internal_gitlab_merge_mr",
+        "internal_gitlab_approve_mr",
+        "internal_gitlab_unapprove_mr",
+        "internal_gitlab_post_mr_comment",
+        "internal_gitlab_update_note",
     }
 )
+
+# Smart mode also gates any tool (built-in, custom or MCP) whose name carries a mutating verb,
+# so a newly registered write tool is gated without having to be added to the list above.
+_ACTION_NAME_TOKENS: frozenset[str] = frozenset(
+    {
+        "add", "append", "approve", "archive", "assign", "cancel", "close", "commit", "create", "delete",
+        "deploy", "disable", "edit", "empty", "enable", "execute", "forward", "insert", "invite", "join",
+        "lock", "merge", "move", "post", "publish", "push", "remove", "rename", "reopen", "reply", "retweet",
+        "revoke", "run", "send", "share", "spawn", "start", "submit", "toggle", "transition", "unapprove",
+        "unassign", "unlock", "update", "upload", "write",
+    }
+)  # fmt: skip
+# A read verb in the name wins over the pattern (e.g. internal_git_get_commit_history).
+_READ_NAME_TOKENS: frozenset[str] = frozenset({"get", "search", "read", "fetch", "find"})
+# Pattern false positives: session-only housekeeping, and "merge" used as a noun.
+_NON_ACTION_TOOL_NAMES: frozenset[str] = frozenset(
+    {"internal_browser_close_page", "internal_browser_close_session", "internal_gitlab_list_merge_requests"}
+)
+
+
+def is_action_tool(tool_name: str, tool_def: dict[str, Any] | None = None) -> bool:
+    """Whether smart approval mode must ask a human before running this tool."""
+    import re as _re
+
+    category = (tool_def or {}).get("tool_category")
+    if category == "action" or tool_name in _ACTION_TOOL_NAMES:
+        return True
+    if category == "read" or tool_name in _NON_ACTION_TOOL_NAMES:
+        return False
+    tokens = set(_re.split(r"[^a-z0-9]+", tool_name.lower()))
+    if tokens & _READ_NAME_TOKENS:
+        return False
+    return bool(tokens & _ACTION_NAME_TOKENS)
 
 
 async def _check_approval_gate(
@@ -2522,7 +2619,7 @@ async def _check_approval_gate(
     # Determine whether this specific tool should be gated
     needs_gate: bool
     if mode == "smart":
-        needs_gate = tool_def.get("tool_category") == "action" or tool_name in _ACTION_TOOL_NAMES
+        needs_gate = is_action_tool(tool_name, tool_def)
     else:  # explicit
         needs_gate = tool_name in approval_config.get("require_approval_tools", [])
 
@@ -2638,36 +2735,36 @@ async def web_search(query: str, num_results: int = 5, config: dict[str, Any] | 
 async def web_crawl(url: str, extract_links: bool = False, config: dict[str, Any] | None = None) -> dict[str, Any]:
     """Crawl a web page and extract content."""
     try:
-        import httpx
         from bs4 import BeautifulSoup
 
-        async with httpx.AsyncClient() as client:
-            response = await client.get(url, follow_redirects=True, timeout=10.0)
-            response.raise_for_status()
+        from src.services.security.public_http import fetch_public_url
 
-            soup = BeautifulSoup(response.text, "html.parser")
+        # SSRF-safe: validates the destination, pins DNS and re-validates every redirect hop.
+        response = await fetch_public_url(url, timeout=10.0)
+        response.raise_for_status()
+        soup = BeautifulSoup(response.text, "html.parser")
 
-            # Remove script and style elements
-            for script in soup(["script", "style"]):
-                script.decompose()
+        # Remove script and style elements
+        for script in soup(["script", "style"]):
+            script.decompose()
 
-            # Get text
-            text = soup.get_text()
-            lines = (line.strip() for line in text.splitlines())
-            chunks = (phrase.strip() for line in lines for phrase in line.split("  "))
-            text = "\n".join(chunk for chunk in chunks if chunk)
+        # Get text
+        text = soup.get_text()
+        lines = (line.strip() for line in text.splitlines())
+        chunks = (phrase.strip() for line in lines for phrase in line.split("  "))
+        text = "\n".join(chunk for chunk in chunks if chunk)
 
-            result = {
-                "url": url,
-                "title": soup.title.string if soup.title else None,
-                "content": text[:5000],  # Limit content length
-            }
+        result = {
+            "url": url,
+            "title": soup.title.string if soup.title else None,
+            "content": text[:5000],  # Limit content length
+        }
 
-            if extract_links:
-                links = [a.get("href") for a in soup.find_all("a", href=True)]
-                result["links"] = links[:50]  # Limit number of links
+        if extract_links:
+            links = [a.get("href") for a in soup.find_all("a", href=True)]
+            result["links"] = links[:50]  # Limit number of links
 
-            return result
+        return result
     except Exception as e:
         logger.error(f"Web crawl error: {e}")
         return {"error": str(e)}

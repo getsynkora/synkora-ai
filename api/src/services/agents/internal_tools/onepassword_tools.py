@@ -50,6 +50,25 @@ def _get_1password_app(runtime_context: Any) -> dict[str, Any] | None:
     return None
 
 
+_MASK = "********"
+_REVEAL_SETTING = "reveal_secret_values"
+
+
+def _reveal_allowed(runtime_context: Any, config: dict[str, Any] | None = None) -> bool:
+    """Secret values reach the model only when the agent's 1Password tool explicitly opts in."""
+    if isinstance(config, dict) and config.get(_REVEAL_SETTING) is True:
+        return True
+    app = _get_1password_app(runtime_context) or {}
+    app_config = app.get("config")
+    return isinstance(app_config, dict) and app_config.get(_REVEAL_SETTING) is True
+
+
+_MASKED_NOTE = (
+    "Secret values are masked. An admin must enable 'reveal_secret_values' on this agent's 1Password tool "
+    "to return them."
+)
+
+
 async def _get_1password_client(runtime_context: Any) -> "Client":
     """
     Get authenticated 1Password client for the current tenant.
@@ -131,6 +150,8 @@ async def internal_1password_read_secret(
         client = await _get_1password_client(runtime_context)
         secret = await client.secrets.resolve(reference)
 
+        if not _reveal_allowed(runtime_context, config):
+            return {"success": True, "value": _MASK, "masked": True, "reference": reference, "note": _MASKED_NOTE}
         return {
             "success": True,
             "value": secret,
@@ -251,13 +272,14 @@ async def internal_1password_get_item(
         item = await client.items.get(vault_id, item_id)
 
         # Extract fields
+        reveal = _reveal_allowed(runtime_context, config)
         fields = {}
         if hasattr(item, "fields") and item.fields:
             for field in item.fields:
                 field_id = field.id or field.title.lower().replace(" ", "_")
                 fields[field_id] = {
                     "title": field.title,
-                    "value": field.value,
+                    "value": field.value if reveal else _MASK,
                     "field_type": str(field.field_type) if hasattr(field, "field_type") else None,
                 }
 
@@ -543,13 +565,14 @@ async def internal_1password_resolve_multiple(
     try:
         client = await _get_1password_client(runtime_context)
 
+        reveal = _reveal_allowed(runtime_context, config)
         secrets = {}
         errors = []
 
         for ref in references:
             try:
                 secret = await client.secrets.resolve(ref)
-                secrets[ref] = secret
+                secrets[ref] = secret if reveal else _MASK
             except Exception as e:
                 errors.append({"reference": ref, "error": str(e)})
 
@@ -558,7 +581,8 @@ async def internal_1password_resolve_multiple(
             "secrets": secrets,
             "errors": errors if errors else None,
             "resolved_count": len(secrets),
-            "note": "Handle these secrets securely. Do not log or expose them.",
+            "masked": not reveal,
+            "note": "Handle these secrets securely. Do not log or expose them." if reveal else _MASKED_NOTE,
         }
     except Exception as e:
         logger.error(f"Failed to resolve 1Password secrets: {e}")

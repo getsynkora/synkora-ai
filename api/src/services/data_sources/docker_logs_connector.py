@@ -3,6 +3,7 @@
 import logging
 from datetime import datetime
 from typing import Any
+from urllib.parse import urlsplit
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -11,6 +12,40 @@ from src.models.data_source import DataSource
 from .base_connector import BaseConnector
 
 logger = logging.getLogger(__name__)
+
+_LOCAL_DOCKER_SOCKET = "unix:///var/run/docker.sock"
+_CONNECT_FAILED = "Could not connect to the Docker host"
+
+
+class DockerHostNotAllowed(ValueError):
+    """The configured Docker host is not a permitted target."""
+
+
+def docker_host_error(host: Any) -> str | None:
+    """Why a tenant-configured Docker host may not be used, or None if it may. Blocking (DNS).
+
+    The platform's own Docker socket (and any other local/ssh transport) is only reachable when
+    private network targets are allowed (single-tenant/dev). Remote hosts must be tcp://, http://
+    or https:// and pass the same network-target policy as other tenant-configured connections.
+    """
+    from src.services.security.url_validator import check_network_target, private_network_targets_allowed
+
+    host = host.strip() if isinstance(host, str) else host
+    if host is not None and not isinstance(host, str):
+        return "Docker host must be a string"
+    scheme = urlsplit(host).scheme.lower() if host and "://" in host else ""
+    if scheme not in {"tcp", "http", "https"}:
+        if private_network_targets_allowed() and (not host or scheme in {"unix", "npipe", "ssh"}):
+            return None
+        return "Docker host must be a tcp://, http:// or https:// address of a remote Docker daemon"
+    try:
+        parsed = urlsplit(host)
+        hostname, port = parsed.hostname, parsed.port
+    except ValueError:
+        return "Invalid Docker host"
+    if not hostname or parsed.username or parsed.password:
+        return "Invalid Docker host"
+    return check_network_target(hostname, port or (2376 if scheme == "https" else 2375))
 
 
 class DockerLogsConnector(BaseConnector):
@@ -24,9 +59,23 @@ class DockerLogsConnector(BaseConnector):
             db: Database session
         """
         super().__init__(data_source, db)
-        self.docker_host = self.config.get("host", "unix:///var/run/docker.sock")
+        self.docker_host = self.config.get("host") or _LOCAL_DOCKER_SOCKET
         self.container_ids = self.config.get("container_ids", [])
         self.container_names = self.config.get("container_names", [])
+
+    def _client(self):
+        """Docker client for the configured host; the host is policy-checked on every connect."""
+        import docker
+
+        error = docker_host_error(self.config.get("host"))
+        if error:
+            raise DockerHostNotAllowed(error)
+        return docker.DockerClient(base_url=self.docker_host)
+
+    @staticmethod
+    def _error_message(error: Exception) -> str:
+        """Never echo raw connection errors: they reveal internal hosts and ports."""
+        return str(error) if isinstance(error, DockerHostNotAllowed) else _CONNECT_FAILED
 
     async def test_connection(self) -> dict[str, Any]:
         """Test connection to Docker daemon.
@@ -45,7 +94,7 @@ class DockerLogsConnector(BaseConnector):
                     "details": {},
                 }
 
-            client = docker.DockerClient(base_url=self.docker_host)
+            client = self._client()
 
             # Test connection by getting Docker version
             version_info = client.version()
@@ -67,7 +116,8 @@ class DockerLogsConnector(BaseConnector):
 
         except Exception as e:
             logger.error(f"Docker connection test failed: {e}")
-            return {"success": False, "message": f"Connection failed: {str(e)}", "details": {"error": str(e)}}
+            message = self._error_message(e)
+            return {"success": False, "message": f"Connection failed: {message}", "details": {"error": message}}
 
     async def list_containers(self, all_containers: bool = True) -> dict[str, Any]:
         """List Docker containers.
@@ -81,7 +131,7 @@ class DockerLogsConnector(BaseConnector):
         try:
             import docker
 
-            client = docker.DockerClient(base_url=self.docker_host)
+            client = self._client()
             containers = client.containers.list(all=all_containers)
 
             container_list = []
@@ -104,7 +154,8 @@ class DockerLogsConnector(BaseConnector):
 
         except Exception as e:
             logger.error(f"Failed to list containers: {e}")
-            return {"success": False, "message": f"Failed to list containers: {str(e)}", "error": str(e)}
+            message = self._error_message(e)
+            return {"success": False, "message": f"Failed to list containers: {message}", "error": message}
 
     async def fetch_logs(
         self,
@@ -138,7 +189,7 @@ class DockerLogsConnector(BaseConnector):
                     "error": "Missing container identifier",
                 }
 
-            client = docker.DockerClient(base_url=self.docker_host)
+            client = self._client()
 
             # Get container
             if container_id:
@@ -190,7 +241,8 @@ class DockerLogsConnector(BaseConnector):
 
         except Exception as e:
             logger.error(f"Failed to fetch Docker logs: {e}")
-            return {"success": False, "message": f"Failed to fetch logs: {str(e)}", "error": str(e)}
+            message = self._error_message(e)
+            return {"success": False, "message": f"Failed to fetch logs: {message}", "error": message}
 
     async def fetch_all_configured_logs(self, since: datetime | None = None, tail: int = 1000) -> dict[str, Any]:
         """Fetch logs from all configured containers.
@@ -232,7 +284,8 @@ class DockerLogsConnector(BaseConnector):
 
         except Exception as e:
             logger.error(f"Failed to fetch all Docker logs: {e}")
-            return {"success": False, "message": f"Failed to fetch logs: {str(e)}", "error": str(e)}
+            message = self._error_message(e)
+            return {"success": False, "message": f"Failed to fetch logs: {message}", "error": message}
 
     async def sync(self, incremental: bool = True) -> dict[str, Any]:
         """Sync data from Docker logs (not typically used for analysis).

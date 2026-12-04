@@ -15,6 +15,7 @@ from src.models.agent import Agent
 from src.services.agents.base_agent import BaseAgent
 from src.services.agents.config import AgentConfig
 from src.services.knowledge_base.rag_service import RAGService
+from src.services.security.output_sanitizer import RETRIEVED_CONTENT_NOTICE
 
 logger = logging.getLogger(__name__)
 
@@ -135,7 +136,8 @@ class RAGAgent(BaseAgent):
                     "Please answer the user's query using the retrieved context above. "
                     "When referencing information from the context, cite the source number "
                     "(e.g., [Source 1]). If the context doesn't contain relevant information, "
-                    "you may use your general knowledge but clearly indicate that."
+                    "you may use your general knowledge but clearly indicate that. "
+                    f"{RETRIEVED_CONTENT_NOTICE}"
                 )
 
             # Generate response using multi-provider client

@@ -150,6 +150,7 @@ class S3StorageService:
         key: str,
         content_type: str | None = None,
         metadata: dict | None = None,
+        content_disposition: str | None = None,
     ) -> dict:
         """
         Upload a file to S3.
@@ -159,6 +160,7 @@ class S3StorageService:
             key: S3 object key (path)
             content_type: MIME type of the file
             metadata: Additional metadata to store with the file
+            content_disposition: Content-Disposition served with the object (e.g. "attachment")
 
         Returns:
             dict: Upload result with bucket, key, and URL
@@ -181,6 +183,8 @@ class S3StorageService:
             extra_args = {"ContentType": content_type}
             if metadata:
                 extra_args["Metadata"] = {k: str(v) for k, v in metadata.items()}
+            if content_disposition:
+                extra_args["ContentDisposition"] = content_disposition
 
             # Upload file
             self.s3_client.upload_fileobj(
@@ -528,10 +532,24 @@ class S3StorageService:
 
         return unquote(parsed.path[len(prefix) :])
 
-    async def download_if_own_url(self, url: str) -> bytes | None:
-        """Download bytes directly via the S3 client if `url` is our own storage, else None."""
+    async def download_if_own_url(self, url: str, tenant: str | None = None) -> bytes | None:
+        """Download bytes directly via the S3 client if `url` is our own storage, else None.
+
+        SECURITY: only objects inside the given tenant's storage scope are fetched; without
+        a verified tenant nothing is read from our bucket.
+        """
         key = self.extract_own_key_from_url(url)
         if key is None:
+            return None
+        if not tenant:
+            logger.warning("Refusing own-storage download without a verified tenant")
+            return None
+        from src.services.security.tenant_storage import tenant_object_key
+
+        try:
+            key = tenant_object_key(key, self.bucket_name, str(tenant))
+        except ValueError:
+            logger.warning("Refusing own-storage download outside tenant %s", tenant)
             return None
         return self.download_file(key)
 
@@ -643,6 +661,30 @@ class S3StorageService:
         except ClientError as e:
             logger.error(f"Failed to upload file to S3 via streaming: {e}")
             raise Exception(f"S3 streaming upload failed: {str(e)}")
+
+
+def kb_storage_key(ref: str | None, kb_id: int, tenant_id: object, bucket: str) -> str | None:
+    """Object key for `ref` (key or s3:// URI) if it belongs to this knowledge base or its tenant.
+
+    Accepted: the KB's own upload prefix `knowledge-bases/kb-{kb_id}/...` and the
+    tenant's scope (`tenants/{tenant}/...`, `data-uploads/{tenant}/...`). Anything else
+    (other KBs, other tenants, other buckets, external URLs) returns None.
+    """
+    from src.services.security.tenant_storage import tenant_object_key
+
+    if not isinstance(ref, str) or not ref:
+        return None
+    try:
+        # Validates syntax, bucket and tenant scope of explicitly scoped keys.
+        key = tenant_object_key(ref, bucket, str(tenant_id))
+    except (ValueError, TypeError):
+        return None
+    raw = ref[len(f"s3://{bucket}/") :] if ref.startswith("s3://") else ref
+    if raw.startswith(("tenants/", "data-uploads/")):
+        return key
+    if raw.startswith(f"knowledge-bases/kb-{kb_id}/"):
+        return raw
+    return None
 
 
 # Singleton instance for consistent S3 client configuration

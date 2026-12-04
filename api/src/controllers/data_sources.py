@@ -1,5 +1,6 @@
 """Data Source API endpoints."""
 
+import asyncio
 import logging
 from datetime import UTC, datetime
 from uuid import UUID
@@ -16,10 +17,17 @@ from src.models.data_source import DataSource, DataSourceStatus, DataSourceType,
 from src.models.knowledge_base import KnowledgeBase
 from src.models.tenant import Account, Tenant, TenantPlan, TenantStatus
 from src.services.data_sources.clickup_connector import ClickUpConnector
+from src.services.data_sources.config_secrets import (
+    ConfigSecretError,
+    encrypt_config_secrets,
+    mask_config,
+    merge_config_update,
+    strip_client_managed_keys,
+)
 from src.services.data_sources.confluence_connector import ConfluenceConnector
 from src.services.data_sources.databricks_connector import DatabricksConnector
 from src.services.data_sources.datadog_connector import DatadogConnector
-from src.services.data_sources.docker_logs_connector import DockerLogsConnector
+from src.services.data_sources.docker_logs_connector import DockerLogsConnector, docker_host_error
 from src.services.data_sources.github_connector import GitHubConnector
 from src.services.data_sources.gitlab_connector import GitLabConnector
 from src.services.data_sources.gmail_connector import GmailConnector
@@ -126,7 +134,7 @@ def build_data_source_response(ds: DataSource) -> DataSourceResponse:
         type=ds.type.value,
         knowledge_base_id=ds.knowledge_base_id,
         tenant_id=str(ds.tenant_id),
-        config=ds.config,
+        config=mask_config(ds.config),
         status=ds.status.value,
         sync_enabled=ds.sync_enabled,
         last_sync_at=ds.last_sync_at.isoformat() if ds.last_sync_at else None,
@@ -177,6 +185,14 @@ SYNCABLE_DATA_SOURCE_TYPES = frozenset(
 )
 
 
+# Token fields stored as `<field>_encrypted` for providers authenticated without an OAuth app.
+_DIRECT_AUTH_SECRET_FIELDS = {
+    DataSourceType.NOTION: ("internal_token",),
+    DataSourceType.CONFLUENCE: ("pat", "api_token"),
+    DataSourceType.LINEAR: ("api_key",),
+}
+
+
 def get_connector(data_source: DataSource, db: AsyncSession):
     """Get the appropriate connector for a data source."""
     if data_source.type == DataSourceType.SLACK:
@@ -210,6 +226,13 @@ def get_connector(data_source: DataSource, db: AsyncSession):
 
 
 # Endpoints
+async def _require_allowed_docker_host(config: dict) -> None:
+    """400 unless the Docker host is a permitted target (never the platform's own socket in production)."""
+    error = await asyncio.to_thread(docker_host_error, config.get("host"))
+    if error:
+        raise HTTPException(status_code=400, detail=error)
+
+
 @router.post("", response_model=DataSourceResponse, status_code=201)
 async def create_data_source(
     request: CreateDataSourceRequest,
@@ -219,15 +242,24 @@ async def create_data_source(
 ):
     """Create a new data source."""
     try:
-        # Verify knowledge base exists
-        result = await db.execute(select(KnowledgeBase).filter(KnowledgeBase.id == request.knowledge_base_id))
+        # SECURITY: the knowledge base must belong to the caller's tenant — otherwise a sync
+        # would write documents and vectors into another tenant's knowledge base.
+        result = await db.execute(
+            select(KnowledgeBase).filter(
+                KnowledgeBase.id == request.knowledge_base_id, KnowledgeBase.tenant_id == tenant_id
+            )
+        )
         kb = result.scalar_one_or_none()
 
         if not kb:
             raise HTTPException(status_code=404, detail="Knowledge base not found")
 
-        # Start with provided config
-        config = dict(request.config) if request.config else {}
+        # Start with provided config. Clients may never supply ciphertext (`*_encrypted`) or
+        # server-managed fields: a planted ciphertext would be decrypted and sent to their host.
+        config = strip_client_managed_keys(dict(request.config)) if request.config else {}
+
+        if request.type == DataSourceType.DOCKER_LOGS:
+            await _require_allowed_docker_host(config)
 
         # Verify OAuth app if provided
         if request.oauth_app_id:
@@ -371,6 +403,9 @@ async def create_data_source(
                     config["api_key_encrypted"] = encrypt_value(api_key)
                     direct_auth_configured = True
 
+        # Encrypt any remaining credential fields (signing secrets, bot/API tokens, ...)
+        config = encrypt_config_secrets(config)
+
         # Determine initial status
         initial_status = (
             DataSourceStatus.ACTIVE
@@ -495,7 +530,17 @@ async def update_data_source(
         if request.name is not None:
             ds.name = request.name
         if request.config is not None:
-            ds.config = request.config
+            try:
+                config = merge_config_update(ds.config, request.config)
+            except ConfigSecretError as e:
+                raise HTTPException(status_code=400, detail=str(e))
+            if ds.type == DataSourceType.DOCKER_LOGS:
+                await _require_allowed_docker_host(config)
+            # Direct-auth providers read their token from `<field>_encrypted`.
+            for field in _DIRECT_AUTH_SECRET_FIELDS.get(ds.type, ()):
+                if field in config:
+                    config[f"{field}_encrypted"] = config.pop(field)
+            ds.config = config
         if request.sync_enabled is not None:
             ds.sync_enabled = request.sync_enabled
 
@@ -726,6 +771,9 @@ async def test_connection(
 
         if not ds:
             raise HTTPException(status_code=404, detail="Data source not found")
+
+        if ds.type == DataSourceType.DOCKER_LOGS:
+            await _require_allowed_docker_host(ds.config or {})
 
         connector = get_connector(ds, db)
         test_result = await connector.test_connection()

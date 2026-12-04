@@ -13,6 +13,8 @@ from urllib.parse import urljoin, urlparse
 import httpx
 from bs4 import BeautifulSoup
 
+from src.services.security.public_http import fetch_public_url
+
 logger = logging.getLogger(__name__)
 
 _MAX_CONTENT_BYTES = 500_000
@@ -174,10 +176,10 @@ async def _extract_dominant_color(image_url: str) -> str | None:
     try:
         from PIL import Image
 
-        async with httpx.AsyncClient(timeout=10, follow_redirects=False) as client:
-            resp = await client.get(image_url)
-            if resp.status_code != 200:
-                return None
+        # og:image is controlled by the scraped page: public destinations only.
+        resp = await fetch_public_url(image_url, timeout=10)
+        if resp.status_code != 200:
+            return None
 
         img = Image.open(io.BytesIO(resp.content)).convert("RGB")
         img = img.resize((50, 50))  # Downsample for speed

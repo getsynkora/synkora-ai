@@ -7,7 +7,7 @@ Handles Twitter OAuth authorization and callback using OAuth 2.0 with PKCE.
 import logging
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import RedirectResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -27,6 +27,9 @@ from .base import (
     _get_or_create_tenant_clone,
     _safe_error_redirect,
     _safe_success_redirect,
+    bound_redirect,
+    oauth_browser_binding,
+    require_oauth_browser_binding,
 )
 
 logger = logging.getLogger(__name__)
@@ -36,6 +39,7 @@ router = APIRouter()
 
 @router.get("/twitter/authorize")
 async def twitter_authorize(
+    request: Request,
     oauth_app_id: int = Query(..., description="OAuth app ID to authorize"),
     redirect_url: str = Query(None, description="Frontend redirect URL after OAuth"),
     user_level: bool = Query(False, description="Store token at user level instead of app level"),
@@ -78,6 +82,7 @@ async def twitter_authorize(
 
         oauth = TwitterOAuth(client_id=client_id, client_secret=client_secret, redirect_uri=redirect_uri)
 
+        binding_nonce, binding = oauth_browser_binding(request)
         state = create_oauth_state(
             {
                 "oauth_app_id": oauth_app_id,
@@ -86,6 +91,7 @@ async def twitter_authorize(
                 "account_id": str(current_account.id),
                 "auth_version": current_account.auth_version or 0,
                 "tenant_id": str(tenant_id) if tenant_id else None,
+                "browser_binding": binding,
             }
         )
         if not state:
@@ -108,7 +114,7 @@ async def twitter_authorize(
         update_oauth_state(state, {"code_verifier": code_verifier})
 
         logger.info(f"Initiating Twitter OAuth for app {oauth_app_id} (user_level={user_level})")
-        return RedirectResponse(url=auth_url)
+        return bound_redirect(auth_url, binding_nonce)
 
     except HTTPException:
         raise
@@ -117,7 +123,7 @@ async def twitter_authorize(
         raise HTTPException(status_code=500, detail="Internal server error")
 
 
-@router.get("/twitter/callback")
+@router.get("/twitter/callback", dependencies=[Depends(require_oauth_browser_binding)])
 async def twitter_callback(
     code: str = Query(..., description="Authorization code from Twitter"),
     state: str = Query(..., description="State parameter for CSRF protection"),

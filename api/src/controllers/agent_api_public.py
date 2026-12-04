@@ -311,6 +311,7 @@ def _agent_events(prepared: _PreparedChat, language: str | None):
         db=None,
         tenant_id=prepared.tenant_id,
         language=language,
+        billing_prechecked=True,  # _prepare_chat ran _precheck_billing
     )
 
 

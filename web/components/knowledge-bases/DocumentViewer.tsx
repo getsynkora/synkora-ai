@@ -3,6 +3,7 @@
 import { useState, useEffect } from 'react'
 import { X, Download, Loader2, FileText, AlertCircle, ExternalLink, ChevronDown, ChevronUp } from 'lucide-react'
 import { apiClient } from '@/lib/api/client'
+import { safeHttpUrl } from '@/lib/utils/safe-url'
 
 interface Segment {
   id: string
@@ -78,11 +79,9 @@ export default function DocumentViewer({
   }
 
   const handleViewInNewTab = () => {
-    if (docDetails?.s3_url) {
-      window.open(docDetails.s3_url, '_blank')
-    } else if (docDetails?.source_url) {
-      window.open(docDetails.source_url, '_blank')
-    }
+    // Stored URLs are only opened if they are http(s) (never javascript:/data:)
+    const url = safeHttpUrl(docDetails?.s3_url) || safeHttpUrl(docDetails?.source_url)
+    if (url) window.open(url, '_blank', 'noopener,noreferrer')
   }
 
   const toggleChunk = (chunkId: string) => {
@@ -143,7 +142,7 @@ export default function DocumentViewer({
   const renderPreview = () => {
     if (!docDetails) return null
 
-    const fileUrl = docDetails.s3_url || docDetails.source_url
+    const fileUrl = safeHttpUrl(docDetails.s3_url) || safeHttpUrl(docDetails.source_url)
 
     // PDF Preview using iframe
     if (isPDF(docDetails.mime_type) && fileUrl) {
@@ -301,7 +300,7 @@ export default function DocumentViewer({
             </div>
           </div>
           <div className="flex items-center gap-2 ml-4">
-            {(docDetails.s3_url || docDetails.source_url) && (
+            {(safeHttpUrl(docDetails.s3_url) || safeHttpUrl(docDetails.source_url)) && (
               <button
                 onClick={handleViewInNewTab}
                 className="inline-flex items-center gap-2 rounded-[1rem] border border-black/10 bg-sand-deep px-3 py-2 text-sm font-semibold text-ink transition-colors hover:bg-line"

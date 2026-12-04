@@ -13,8 +13,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..config.redis import get_redis
 from ..core.database import get_async_db
-from ..middleware.auth_middleware import get_current_account
-from ..models import Account
+from ..middleware.auth_middleware import get_current_tenant_id, require_platform_admin, require_role
+from ..models.tenant import AccountRole
 from ..services.bot_worker.bot_deployment_service import BotDeploymentService
 from ..services.bot_worker.worker_registry import WorkerRegistry
 
@@ -97,7 +97,7 @@ class BotActionResponse(BaseModel):
 
 @router.get("", response_model=WorkerListResponse)
 async def list_workers(
-    current_account: Account = Depends(get_current_account),
+    _: None = Depends(require_platform_admin),
 ) -> WorkerListResponse:
     """List all registered bot workers.
 
@@ -118,7 +118,7 @@ async def list_workers(
 
 @router.get("/capacity", response_model=CapacityResponse)
 async def get_capacity(
-    current_account: Account = Depends(get_current_account),
+    _: None = Depends(require_platform_admin),
 ) -> CapacityResponse:
     """Get total worker pool capacity.
 
@@ -134,7 +134,7 @@ async def get_capacity(
 @router.get("/{worker_id}", response_model=WorkerStatusResponse)
 async def get_worker(
     worker_id: str,
-    current_account: Account = Depends(get_current_account),
+    _: None = Depends(require_platform_admin),
 ) -> WorkerStatusResponse:
     """Get status of a specific worker.
 
@@ -154,7 +154,7 @@ async def get_worker(
 @router.get("/{worker_id}/bots", response_model=WorkerBotsResponse)
 async def get_worker_bots(
     worker_id: str,
-    current_account: Account = Depends(get_current_account),
+    _: None = Depends(require_platform_admin),
 ) -> WorkerBotsResponse:
     """Get all bots assigned to a specific worker.
 
@@ -174,7 +174,7 @@ async def get_worker_bots(
 
 @router.post("/cleanup", response_model=dict[str, Any])
 async def cleanup_dead_workers(
-    current_account: Account = Depends(get_current_account),
+    _: None = Depends(require_platform_admin),
 ) -> dict[str, Any]:
     """Remove dead workers from the registry.
 
@@ -197,8 +197,9 @@ async def cleanup_dead_workers(
 @router.get("/bots/{bot_id}/status", response_model=BotStatusResponse)
 async def get_bot_deployment_status(
     bot_id: str,
-    current_account: Account = Depends(get_current_account),
+    tenant_id: UUID = Depends(get_current_tenant_id),
     db: AsyncSession = Depends(get_async_db),
+    _: None = Depends(require_role(AccountRole.ADMIN)),
 ) -> BotStatusResponse:
     """Get deployment status of a specific bot.
 
@@ -208,6 +209,13 @@ async def get_bot_deployment_status(
     redis_client = get_redis()
     service = BotDeploymentService(db, redis_client)
 
+    try:
+        bot_uuid = UUID(bot_id)
+    except ValueError:
+        raise HTTPException(status_code=404, detail="Bot not found") from None
+    if not await service.bot_belongs_to_tenant(bot_uuid, tenant_id):
+        raise HTTPException(status_code=404, detail="Bot not found")
+
     status = service.get_bot_status(bot_id)
     return BotStatusResponse(**status)
 
@@ -215,8 +223,9 @@ async def get_bot_deployment_status(
 @router.post("/slack/{bot_id}/activate", response_model=BotActionResponse)
 async def activate_slack_bot(
     bot_id: UUID,
-    current_account: Account = Depends(get_current_account),
+    tenant_id: UUID = Depends(get_current_tenant_id),
     db: AsyncSession = Depends(get_async_db),
+    _: None = Depends(require_role(AccountRole.ADMIN)),
 ) -> BotActionResponse:
     """Activate a Slack bot on the worker pool.
 
@@ -226,15 +235,16 @@ async def activate_slack_bot(
     redis_client = get_redis()
     service = BotDeploymentService(db, redis_client)
 
-    result = await service.activate_slack_bot(bot_id)
+    result = await service.activate_slack_bot(bot_id, tenant_id=tenant_id)
     return BotActionResponse(**result)
 
 
 @router.post("/slack/{bot_id}/deactivate", response_model=BotActionResponse)
 async def deactivate_slack_bot(
     bot_id: UUID,
-    current_account: Account = Depends(get_current_account),
+    tenant_id: UUID = Depends(get_current_tenant_id),
     db: AsyncSession = Depends(get_async_db),
+    _: None = Depends(require_role(AccountRole.ADMIN)),
 ) -> BotActionResponse:
     """Deactivate a Slack bot on the worker pool.
 
@@ -244,15 +254,16 @@ async def deactivate_slack_bot(
     redis_client = get_redis()
     service = BotDeploymentService(db, redis_client)
 
-    result = await service.deactivate_slack_bot(bot_id)
+    result = await service.deactivate_slack_bot(bot_id, tenant_id=tenant_id)
     return BotActionResponse(**result)
 
 
 @router.post("/telegram/{bot_id}/activate", response_model=BotActionResponse)
 async def activate_telegram_bot(
     bot_id: UUID,
-    current_account: Account = Depends(get_current_account),
+    tenant_id: UUID = Depends(get_current_tenant_id),
     db: AsyncSession = Depends(get_async_db),
+    _: None = Depends(require_role(AccountRole.ADMIN)),
 ) -> BotActionResponse:
     """Activate a Telegram bot on the worker pool.
 
@@ -262,15 +273,16 @@ async def activate_telegram_bot(
     redis_client = get_redis()
     service = BotDeploymentService(db, redis_client)
 
-    result = await service.activate_telegram_bot(bot_id)
+    result = await service.activate_telegram_bot(bot_id, tenant_id=tenant_id)
     return BotActionResponse(**result)
 
 
 @router.post("/telegram/{bot_id}/deactivate", response_model=BotActionResponse)
 async def deactivate_telegram_bot(
     bot_id: UUID,
-    current_account: Account = Depends(get_current_account),
+    tenant_id: UUID = Depends(get_current_tenant_id),
     db: AsyncSession = Depends(get_async_db),
+    _: None = Depends(require_role(AccountRole.ADMIN)),
 ) -> BotActionResponse:
     """Deactivate a Telegram bot on the worker pool.
 
@@ -280,15 +292,16 @@ async def deactivate_telegram_bot(
     redis_client = get_redis()
     service = BotDeploymentService(db, redis_client)
 
-    result = await service.deactivate_telegram_bot(bot_id)
+    result = await service.deactivate_telegram_bot(bot_id, tenant_id=tenant_id)
     return BotActionResponse(**result)
 
 
 @router.post("/slack/{bot_id}/restart", response_model=BotActionResponse)
 async def restart_slack_bot(
     bot_id: UUID,
-    current_account: Account = Depends(get_current_account),
+    tenant_id: UUID = Depends(get_current_tenant_id),
     db: AsyncSession = Depends(get_async_db),
+    _: None = Depends(require_role(AccountRole.ADMIN)),
 ) -> BotActionResponse:
     """Restart a Slack bot on the worker pool.
 
@@ -300,6 +313,9 @@ async def restart_slack_bot(
     redis_client = get_redis()
     service = BotDeploymentService(db, redis_client)
 
+    if not await service.bot_belongs_to_tenant(bot_id, tenant_id, BotType.SLACK):
+        raise HTTPException(status_code=404, detail="Bot not found")
+
     result = service.restart_bot(str(bot_id), BotType.SLACK)
     return BotActionResponse(**result)
 
@@ -307,8 +323,9 @@ async def restart_slack_bot(
 @router.post("/telegram/{bot_id}/restart", response_model=BotActionResponse)
 async def restart_telegram_bot(
     bot_id: UUID,
-    current_account: Account = Depends(get_current_account),
+    tenant_id: UUID = Depends(get_current_tenant_id),
     db: AsyncSession = Depends(get_async_db),
+    _: None = Depends(require_role(AccountRole.ADMIN)),
 ) -> BotActionResponse:
     """Restart a Telegram bot on the worker pool.
 
@@ -319,6 +336,9 @@ async def restart_telegram_bot(
 
     redis_client = get_redis()
     service = BotDeploymentService(db, redis_client)
+
+    if not await service.bot_belongs_to_tenant(bot_id, tenant_id, BotType.TELEGRAM):
+        raise HTTPException(status_code=404, detail="Bot not found")
 
     result = service.restart_bot(str(bot_id), BotType.TELEGRAM)
     return BotActionResponse(**result)

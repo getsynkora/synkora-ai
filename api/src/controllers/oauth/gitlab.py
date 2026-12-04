@@ -8,7 +8,7 @@ Supports self-hosted GitLab instances via base_url in config.
 import logging
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import RedirectResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -29,6 +29,9 @@ from .base import (
     _get_or_create_tenant_clone,
     _safe_error_redirect,
     _safe_success_redirect,
+    bound_redirect,
+    oauth_browser_binding,
+    require_oauth_browser_binding,
 )
 
 logger = logging.getLogger(__name__)
@@ -38,6 +41,7 @@ router = APIRouter()
 
 @router.get("/gitlab/authorize")
 async def gitlab_authorize(
+    request: Request,
     oauth_app_id: int = Query(..., description="OAuth app ID to authorize"),
     redirect_url: str = Query(None, description="Frontend redirect URL after OAuth"),
     user_level: bool = Query(False, description="Store token at user level instead of app level"),
@@ -94,6 +98,7 @@ async def gitlab_authorize(
         )
 
         # SECURITY: Generate state for CSRF protection (Redis-backed)
+        binding_nonce, binding = oauth_browser_binding(request)
         state = create_oauth_state(
             {
                 "oauth_app_id": oauth_app_id,
@@ -102,6 +107,7 @@ async def gitlab_authorize(
                 "account_id": str(current_account.id),
                 "auth_version": current_account.auth_version or 0,
                 "tenant_id": str(tenant_id) if tenant_id else None,
+                "browser_binding": binding,
             }
         )
         if not state:
@@ -112,7 +118,7 @@ async def gitlab_authorize(
         auth_url = oauth.get_authorization_url(state=state, scopes=scopes)
 
         logger.info(f"Initiating GitLab OAuth for app {oauth_app_id} (user_level={user_level})")
-        return RedirectResponse(url=auth_url)
+        return bound_redirect(auth_url, binding_nonce)
 
     except HTTPException:
         raise
@@ -121,7 +127,7 @@ async def gitlab_authorize(
         raise HTTPException(status_code=500, detail="Internal server error")
 
 
-@router.get("/gitlab/callback")
+@router.get("/gitlab/callback", dependencies=[Depends(require_oauth_browser_binding)])
 async def gitlab_callback(
     code: str = Query(..., description="Authorization code from GitLab"),
     state: str = Query(..., description="State parameter for CSRF protection"),

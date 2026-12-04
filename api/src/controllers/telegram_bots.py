@@ -11,8 +11,8 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.database import get_async_db
-from src.middleware.auth_middleware import get_current_account, get_current_tenant_id
-from src.models import Account
+from src.middleware.auth_middleware import get_current_account, get_current_tenant_id, require_role
+from src.models import Account, AccountRole
 from src.models.agent import Agent
 from src.models.telegram_bot import TelegramBot
 from src.services.telegram.telegram_bot_manager import TelegramBotManager
@@ -185,6 +185,7 @@ async def create_telegram_bot(
     db: AsyncSession = Depends(get_async_db),
     current_account: Account = Depends(get_current_account),
     tenant_id: UUID = Depends(get_current_tenant_id),
+    _: None = Depends(require_role(AccountRole.ADMIN)),
 ):
     """
     Create a new Telegram bot configuration.
@@ -295,6 +296,7 @@ async def update_telegram_bot(
     request: UpdateTelegramBotRequest,
     db: AsyncSession = Depends(get_async_db),
     tenant_id: UUID = Depends(get_current_tenant_id),
+    _: None = Depends(require_role(AccountRole.ADMIN)),
 ):
     """Update a Telegram bot configuration."""
     try:
@@ -329,7 +331,10 @@ async def update_telegram_bot(
 
 @router.delete("/{bot_id}")
 async def delete_telegram_bot(
-    bot_id: str, db: AsyncSession = Depends(get_async_db), tenant_id: UUID = Depends(get_current_tenant_id)
+    bot_id: str,
+    db: AsyncSession = Depends(get_async_db),
+    tenant_id: UUID = Depends(get_current_tenant_id),
+    _: None = Depends(require_role(AccountRole.ADMIN)),
 ):
     """Delete a Telegram bot (soft delete)."""
     try:

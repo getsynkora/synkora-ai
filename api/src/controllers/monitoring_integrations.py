@@ -8,7 +8,8 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.database import get_async_db
-from src.middleware.auth_middleware import get_current_tenant_id
+from src.middleware.auth_middleware import get_current_tenant_id, require_role
+from src.models import AccountRole
 from src.models.monitoring_integration import MonitoringIntegration, MonitoringProvider
 from src.schemas.load_testing import (
     CreateMonitoringIntegrationRequest,
@@ -29,6 +30,7 @@ async def create_monitoring_integration(
     request: CreateMonitoringIntegrationRequest,
     tenant_id: UUID = Depends(get_current_tenant_id),
     db: AsyncSession = Depends(get_async_db),
+    _: None = Depends(require_role(AccountRole.ADMIN)),
 ):
     """Create a new monitoring integration."""
     try:
@@ -133,6 +135,7 @@ async def update_monitoring_integration(
     request: UpdateMonitoringIntegrationRequest,
     tenant_id: UUID = Depends(get_current_tenant_id),
     db: AsyncSession = Depends(get_async_db),
+    _: None = Depends(require_role(AccountRole.ADMIN)),
 ):
     """Update a monitoring integration."""
     try:
@@ -167,6 +170,7 @@ async def delete_monitoring_integration(
     integration_id: UUID,
     tenant_id: UUID = Depends(get_current_tenant_id),
     db: AsyncSession = Depends(get_async_db),
+    _: None = Depends(require_role(AccountRole.ADMIN)),
 ):
     """Delete a monitoring integration."""
     try:

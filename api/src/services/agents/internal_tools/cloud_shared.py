@@ -12,6 +12,7 @@ from sqlalchemy import select
 from src.core.database import get_async_session_factory
 from src.models.agent_tool import AgentTool
 from src.models.oauth_app import OAuthApp
+from src.services.agents.credential_resolver import CredentialResolver
 from src.services.agents.security import decrypt_value
 
 
@@ -37,7 +38,9 @@ async def get_cloud_provider_config(runtime_context: Any, tool_name: str, provid
             )
 
         result = await db.execute(
-            select(OAuthApp).filter(
+            CredentialResolver(runtime_context)
+            .oauth_apps_query()
+            .filter(
                 OAuthApp.id == agent_tool.oauth_app_id,
                 OAuthApp.provider.ilike(provider),
                 OAuthApp.is_active,

@@ -15,6 +15,90 @@ from ...models.integration_config import IntegrationConfig
 
 logger = logging.getLogger(__name__)
 
+MASK_PREFIX = "********"
+_SECRET_KEY_MARKERS = (
+    "secret",  # client_secret, signing_secret, webhook_secret
+    "password",
+    "passwd",
+    "passphrase",
+    "smtp_pass",
+    "token",
+    "key",  # api_key, private_key
+    "private",
+    "credential",
+    "dsn",
+    "webhook_url",
+    "connection_string",
+    "authorization",
+)
+# "auth" alone is too broad as a substring (auth_type, author, oauth_provider).
+_SECRET_KEY_NAMES = frozenset({"auth", "basic_auth", "auth_header"})
+_SECRET_KEY_SUFFIXES = ("_auth", "_pass")
+# Values that are designed to be public (shipped to browsers) and safe to show unmasked
+_PUBLIC_KEYS = frozenset({"publishable_key", "client_side_token"})
+
+
+class MaskedSecretError(ValueError):
+    """A masked placeholder was submitted that does not correspond to a stored secret."""
+
+
+def _is_secret_key(key: str) -> bool:
+    lowered = key.lower()
+    if lowered in _PUBLIC_KEYS:
+        return False
+    return (
+        lowered in _SECRET_KEY_NAMES
+        or lowered.endswith(_SECRET_KEY_SUFFIXES)
+        or any(marker in lowered for marker in _SECRET_KEY_MARKERS)
+    )
+
+
+def _mask_value(value: Any) -> Any:
+    if not isinstance(value, str) or not value:
+        return value
+    return MASK_PREFIX + (value[-4:] if len(value) >= 12 else "")
+
+
+def mask_config_data(config_data: Any, in_secret: bool = False) -> Any:
+    """Return a copy of config_data with secret values masked for API responses.
+
+    Everything under a ``credentials`` dict, and any key whose name looks secret
+    (api_key, password, webhook_secret, ...), is masked.
+    """
+    if isinstance(config_data, dict):
+        return {
+            k: mask_config_data(v, in_secret or k == "credentials" or _is_secret_key(str(k)))
+            for k, v in config_data.items()
+        }
+    if isinstance(config_data, list):
+        return [mask_config_data(v, in_secret) for v in config_data]
+    return _mask_value(config_data) if in_secret else config_data
+
+
+def merge_masked_config_data(new_data: Any, existing_data: Any, _in_list: bool = False) -> Any:
+    """Restore existing secret values where the client sent back an unchanged masked value.
+
+    Recurses through dicts and lists (list items are matched by position), mirroring
+    mask_config_data. A masked placeholder is never stored: one that does not match the stored
+    value keeps the stored value, and one with nothing stored behind it (or a non-matching one
+    inside a list, where positions may have shifted) raises MaskedSecretError.
+    """
+    if isinstance(new_data, dict):
+        existing = existing_data if isinstance(existing_data, dict) else {}
+        return {k: merge_masked_config_data(v, existing.get(k), _in_list) for k, v in new_data.items()}
+    if isinstance(new_data, list):
+        existing = existing_data if isinstance(existing_data, list) else []
+        return [
+            merge_masked_config_data(v, existing[i] if i < len(existing) else None, True)
+            for i, v in enumerate(new_data)
+        ]
+    if isinstance(new_data, str) and new_data.startswith(MASK_PREFIX):
+        stored = isinstance(existing_data, str) and bool(existing_data)
+        if stored and (new_data == _mask_value(existing_data) or not _in_list):
+            return existing_data
+        raise MaskedSecretError("A masked secret was submitted without a stored value; enter the actual value")
+    return new_data
+
 
 class IntegrationConfigService:
     """Service for managing integration configurations with encryption support."""
@@ -278,6 +362,9 @@ class IntegrationConfigService:
                 other_config.is_default = False
 
         if config_data is not None:
+            # Clients receive masked secrets; an unchanged masked value means "keep existing"
+            existing = self._decrypt_config(config.config_data) if config.config_data else {}
+            config_data = merge_masked_config_data(config_data, existing)
             config.config_data = self._encrypt_config(config_data)
 
         if is_active is not None:

@@ -13,7 +13,7 @@ import logging
 import uuid
 from datetime import UTC, datetime, timedelta
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import RedirectResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -34,6 +34,9 @@ from .base import (
     _get_or_create_tenant_clone,
     _safe_error_redirect,
     _safe_success_redirect,
+    bound_redirect,
+    oauth_browser_binding,
+    require_oauth_browser_binding,
 )
 
 logger = logging.getLogger(__name__)
@@ -43,6 +46,7 @@ router = APIRouter()
 
 @router.get("/salesforce/authorize")
 async def salesforce_authorize(
+    request: Request,
     oauth_app_id: int = Query(...),
     redirect_url: str = Query(None),
     user_level: bool = Query(False),
@@ -73,6 +77,7 @@ async def salesforce_authorize(
             logger.error("Failed to decrypt Salesforce client secret: %s", e)
             raise HTTPException(status_code=500, detail="Failed to decrypt OAuth credentials")
 
+        binding_nonce, binding = oauth_browser_binding(request)
         state = create_oauth_state(
             {
                 "oauth_app_id": oauth_app_id,
@@ -82,6 +87,7 @@ async def salesforce_authorize(
                 "account_id": str(current_account.id),
                 "auth_version": current_account.auth_version or 0,
                 "tenant_id": str(tenant_id),
+                "browser_binding": binding,
             }
         )
         if not state:
@@ -101,7 +107,7 @@ async def salesforce_authorize(
             user_level,
             is_sandbox,
         )
-        return RedirectResponse(url=auth_url)
+        return bound_redirect(auth_url, binding_nonce)
 
     except HTTPException:
         raise
@@ -110,7 +116,7 @@ async def salesforce_authorize(
         raise HTTPException(status_code=500, detail="Internal server error")
 
 
-@router.get("/salesforce/callback")
+@router.get("/salesforce/callback", dependencies=[Depends(require_oauth_browser_binding)])
 async def salesforce_callback(
     code: str = Query(...),
     state: str = Query(...),

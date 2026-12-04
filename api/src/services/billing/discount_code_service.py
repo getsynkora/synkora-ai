@@ -96,28 +96,44 @@ class DiscountCodeService:
         base_credits: int,
         db: AsyncSession,
     ) -> int:
-        """Apply discount and increment used_count atomically. Returns discounted credit amount."""
+        """Apply the discount and count one use. Returns the discounted credit amount.
+
+        The code row is locked (FOR UPDATE) and re-checked under the lock. Nothing is committed here: the use
+        is part of the caller's transaction, so it is saved together with the purchase and rolled back with it
+        when the purchase fails.
+        """
         result = await db.execute(
-            select(AgentDiscountCode).where(AgentDiscountCode.id == discount_id).with_for_update()
+            select(AgentDiscountCode)
+            .where(AgentDiscountCode.id == discount_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
         )
         discount = result.scalar_one_or_none()
         if discount is None:
             raise ValueError("Discount code not found")
 
-        # Re-validate usage limit under lock
+        # Re-validate under the lock: it may have been deactivated, expired or used up since validate_code.
+        now = datetime.now(UTC)
+        if not discount.is_active:
+            raise ValueError("Discount code is no longer active")
+        if discount.valid_from and now < discount.valid_from:
+            raise ValueError("Discount code is not valid yet")
+        if discount.valid_until and now > discount.valid_until:
+            raise ValueError("Discount code has expired")
         if discount.max_uses is not None and discount.used_count >= discount.max_uses:
             raise ValueError("Discount code usage limit reached")
 
-        # Calculate discounted amount
+        # Calculate discounted amount (never above the base price, never below zero)
+        value = max(Decimal(0), Decimal(discount.discount_value))
         if discount.discount_type == DiscountType.PERCENTAGE:
-            reduction = int(base_credits * float(discount.discount_value) / 100)
+            reduction = int(base_credits * min(value, Decimal(100)) / 100)
         else:  # FLAT_CREDITS
-            reduction = int(discount.discount_value)
+            reduction = int(value)
 
         discounted = max(0, base_credits - reduction)
 
-        # Consume usage
+        # Consume usage in the caller's transaction
         discount.used_count += 1
-        await db.commit()
+        await db.flush()
 
         return discounted

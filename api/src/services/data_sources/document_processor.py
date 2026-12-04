@@ -11,10 +11,11 @@ from src.models.data_source import DataSource, DataSourceDocument
 from src.models.document import Document, DocumentStatus
 from src.models.knowledge_base import KnowledgeBase
 from src.services.document.image_extractor import ImageExtractor
+from src.services.knowledge_base.collection_names import kb_collection_name
 from src.services.knowledge_base.embedding_service import EmbeddingService
 from src.services.knowledge_base.providers.vector_db_factory import VectorDBProviderFactory
 from src.services.knowledge_base.text_processor import TextProcessor
-from src.services.storage.s3_storage import S3StorageService
+from src.services.storage.s3_storage import S3StorageService, kb_storage_key
 
 logger = logging.getLogger(__name__)
 
@@ -57,7 +58,19 @@ class DocumentProcessor:
             logger.error(f"Knowledge base {data_source.knowledge_base_id} not found")
             return {"success": False, "error": "Knowledge base not found", "documents_processed": 0}
 
+        # SECURITY: never write documents/vectors into a knowledge base of another tenant.
+        if str(kb.tenant_id) != str(data_source.tenant_id):
+            logger.error(
+                f"Data source {data_source.id} (tenant {data_source.tenant_id}) is linked to knowledge base "
+                f"{kb.id} of another tenant; skipping"
+            )
+            return {"success": False, "error": "Knowledge base not found", "documents_processed": 0}
+
         return await self._process_and_embed(data_source, kb, documents)
+
+    def _kb_key(self, ref: str | None, kb: KnowledgeBase) -> str | None:
+        """Storage key of `ref` if it is an object of this knowledge base or its tenant."""
+        return kb_storage_key(ref, kb.id, kb.tenant_id, self.s3_storage.bucket_name)
 
     async def _store_documents_only(self, data_source: DataSource, documents: list[dict[str, Any]]) -> dict[str, Any]:
         """Store documents without embedding."""
@@ -137,9 +150,7 @@ class DocumentProcessor:
 
             # Get collection/index name from vector_db_config
             # For Pinecone, this should be the index_name specified in the UI
-            collection_name = (
-                kb.vector_db_config.get("index_name") or kb.vector_db_config.get("collection_name") or f"kb-{kb.id}"
-            )
+            collection_name = kb_collection_name(kb)
             logger.info(f"Using collection/index name: '{collection_name}'")
             logger.info(f"Checking if collection '{collection_name}' exists...")
 
@@ -198,8 +209,8 @@ class DocumentProcessor:
 
                     await self.db.flush()  # Get the ID
 
-                    # Extract images if document has S3 URL and is a supported format
-                    if ds_doc.external_url and ds_doc.external_url.startswith("s3://"):
+                    # Extract images if document has S3 URL of this KB's uploads and is a supported format
+                    if self._kb_key(ds_doc.external_url, kb):
                         await self._extract_and_store_images(ds_doc, kb)
 
                     # Chunk the text using configured strategy
@@ -239,6 +250,13 @@ class DocumentProcessor:
                         or f"{data_source.name} - {doc['id']}"
                     )
 
+                    # SECURITY: only keep an s3_url that points at this KB's own storage objects;
+                    # it is later downloaded and presigned on behalf of the KB's users.
+                    owned_s3_url = doc_metadata.get("s3_url")
+                    if owned_s3_url and not self._kb_key(owned_s3_url, kb):
+                        logger.warning(f"Ignoring s3_url outside knowledge base {kb.id} for document {doc['id']}")
+                        owned_s3_url = None
+
                     # Upsert document: reuse stub created during upload if present.
                     # Use scalars().all() instead of scalar_one_or_none() to handle
                     # duplicates created by previous retries without crashing.
@@ -264,7 +282,7 @@ class DocumentProcessor:
                         kb_doc.has_images = doc_metadata.get("has_images", False)
                         kb_doc.image_count = doc_metadata.get("image_count", 0)
                         kb_doc.images = doc_metadata.get("images")
-                        kb_doc.s3_url = doc_metadata.get("s3_url") or kb_doc.s3_url
+                        kb_doc.s3_url = owned_s3_url or kb_doc.s3_url
                         kb_doc.file_size = doc_metadata.get("file_size") or kb_doc.file_size
                         kb_doc.mime_type = doc_metadata.get("mime_type") or kb_doc.mime_type
                         kb_doc.doc_metadata = doc_metadata
@@ -286,7 +304,7 @@ class DocumentProcessor:
                             has_images=doc_metadata.get("has_images", False),
                             image_count=doc_metadata.get("image_count", 0),
                             images=doc_metadata.get("images"),
-                            s3_url=doc_metadata.get("s3_url"),
+                            s3_url=owned_s3_url,
                             file_size=doc_metadata.get("file_size"),
                             mime_type=doc_metadata.get("mime_type"),
                             original_filename=doc_metadata.get("original_filename"),
@@ -492,7 +510,10 @@ class DocumentProcessor:
 
             # Download document from S3
             logger.info(f"Downloading document from S3: {ds_doc.external_url}")
-            file_content = await self.s3_storage.download_file_content(ds_doc.external_url)
+            key = self._kb_key(ds_doc.external_url, kb)
+            if not key:
+                return
+            file_content = await self.s3_storage.download_file_content(key)
 
             # Extract images
             logger.info(f"Extracting images from document {ds_doc.external_id}")

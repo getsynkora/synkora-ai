@@ -11,6 +11,15 @@ from fastapi.testclient import TestClient
 from src.controllers.slack_bots import router
 from src.core.database import get_async_db
 from src.middleware.auth_middleware import get_current_account, get_current_tenant_id
+from src.services.auth_service import AuthService
+
+
+@pytest.fixture(autouse=True)
+def admin_role(monkeypatch):
+    """Management routes are ADMIN-gated; callers here are tenant admins unless a test says otherwise."""
+    check = AsyncMock(return_value=True)
+    monkeypatch.setattr(AuthService, "check_permission", check)
+    return check
 
 
 @pytest.fixture
@@ -467,3 +476,19 @@ class TestGetSlackBotStatus:
         response = test_client.get(f"/slack-bots/{mock_bot.id}/status")
 
         assert response.status_code == status.HTTP_404_NOT_FOUND
+
+
+def test_non_admin_member_gets_403_on_gated_route(admin_role):
+    admin_role.return_value = False
+    app = FastAPI()
+    app.include_router(router)
+    db = AsyncMock()
+    app.dependency_overrides[get_async_db] = lambda: db
+    app.dependency_overrides[get_current_tenant_id] = lambda: uuid.uuid4()
+    app.dependency_overrides[get_current_account] = lambda: MagicMock(id=uuid.uuid4())
+
+    response = TestClient(app).delete(f"/slack-bots/{uuid.uuid4()}")
+
+    assert response.status_code == status.HTTP_403_FORBIDDEN
+    admin_role.assert_awaited_once()
+    db.commit.assert_not_awaited()

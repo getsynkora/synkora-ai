@@ -15,7 +15,8 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.database import get_async_db
-from src.middleware.auth_middleware import get_current_tenant_id
+from src.middleware.auth_middleware import get_current_tenant_id, require_role
+from src.models import AccountRole
 from src.models.agent import Agent
 from src.schemas.agent_lens import (
     AlertCreateBody,
@@ -368,6 +369,7 @@ async def create_lens_alert(
     body: AlertCreateBody,
     tenant_id: UUID = Depends(get_current_tenant_id),
     db: AsyncSession = Depends(get_async_db),
+    _: None = Depends(require_role(AccountRole.ADMIN)),
 ):
     """Create a new alert for this agent."""
     agent = await _get_agent(agent_slug, tenant_id, db)
@@ -385,6 +387,7 @@ async def update_lens_alert(
     body: AlertUpdateBody,
     tenant_id: UUID = Depends(get_current_tenant_id),
     db: AsyncSession = Depends(get_async_db),
+    _: None = Depends(require_role(AccountRole.ADMIN)),
 ):
     """Update an existing alert."""
     await _get_agent(agent_slug, tenant_id, db)
@@ -404,6 +407,7 @@ async def delete_lens_alert(
     alert_id: UUID,
     tenant_id: UUID = Depends(get_current_tenant_id),
     db: AsyncSession = Depends(get_async_db),
+    _: None = Depends(require_role(AccountRole.ADMIN)),
 ):
     """Delete an alert."""
     await _get_agent(agent_slug, tenant_id, db)

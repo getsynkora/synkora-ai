@@ -16,8 +16,8 @@ from sqlalchemy.orm import joinedload
 
 from ..core.database import get_async_db, get_async_session_factory
 from ..helpers.streaming_helpers import generate_sse_event
-from ..middleware.auth_middleware import get_current_account, get_current_tenant_id
-from ..models import Account
+from ..middleware.auth_middleware import get_current_account, get_current_tenant_id, require_role
+from ..models import Account, AccountRole
 from ..models.agent import Agent
 from ..models.agent_widget import AgentWidget
 from ..models.whatsapp_bot import WhatsAppBot
@@ -25,7 +25,12 @@ from ..services.agents.security import decrypt_value, encrypt_value
 from ..services.mcp.http_transport import validate_mcp_url
 from ..services.whatsapp import WhatsAppWebhookService, WhatsAppWebService
 from ..services.whatsapp.whatsapp_identity import identity_configured
-from ..services.whatsapp.whatsapp_webhook_service import signature_valid
+from ..services.whatsapp.whatsapp_webhook_service import (
+    platform_app_secret,
+    signature_valid,
+    unsigned_webhook_allowed,
+    warn_unsigned_once,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -163,6 +168,7 @@ async def create_whatsapp_bot(
     current_account: Account = Depends(get_current_account),
     tenant_id: uuid.UUID = Depends(get_current_tenant_id),
     db: AsyncSession = Depends(get_async_db),
+    _: None = Depends(require_role(AccountRole.ADMIN)),
 ):
     """Create a new WhatsApp bot for an agent."""
     try:
@@ -336,6 +342,7 @@ async def update_whatsapp_bot(
     request: UpdateWhatsAppBotRequest,
     tenant_id: uuid.UUID = Depends(get_current_tenant_id),
     db: AsyncSession = Depends(get_async_db),
+    _: None = Depends(require_role(AccountRole.ADMIN)),
 ):
     """Update a WhatsApp bot's configuration."""
     try:
@@ -391,7 +398,10 @@ async def update_whatsapp_bot(
 
 @whatsapp_router.delete("/whatsapp-bots/{bot_id}", response_model=WhatsAppBotResponse)
 async def delete_whatsapp_bot(
-    bot_id: str, tenant_id: uuid.UUID = Depends(get_current_tenant_id), db: AsyncSession = Depends(get_async_db)
+    bot_id: str,
+    tenant_id: uuid.UUID = Depends(get_current_tenant_id),
+    db: AsyncSession = Depends(get_async_db),
+    _: None = Depends(require_role(AccountRole.ADMIN)),
 ):
     """Delete a WhatsApp bot."""
     try:
@@ -429,7 +439,10 @@ async def delete_whatsapp_bot(
 
 @whatsapp_router.post("/whatsapp-bots/{bot_id}/unlink", response_model=WhatsAppBotResponse)
 async def unlink_whatsapp_device(
-    bot_id: str, tenant_id: uuid.UUID = Depends(get_current_tenant_id), db: AsyncSession = Depends(get_async_db)
+    bot_id: str,
+    tenant_id: uuid.UUID = Depends(get_current_tenant_id),
+    db: AsyncSession = Depends(get_async_db),
+    _: None = Depends(require_role(AccountRole.ADMIN)),
 ):
     """Unlink a device-link WhatsApp bot (clears session, stops the worker connection)."""
     try:
@@ -513,7 +526,7 @@ async def start_qr_session(
             )
 
         session_id = str(uuid.uuid4())
-        await WhatsAppWebService.start_session(session_id)
+        await WhatsAppWebService.start_session(session_id, tenant_id=str(tenant_id))
 
         return WhatsAppBotResponse(
             success=True,
@@ -596,9 +609,12 @@ async def save_qr_bot(
     request: SaveQRBotRequest,
     tenant_id: uuid.UUID = Depends(get_current_tenant_id),
     db: AsyncSession = Depends(get_async_db),
+    _: None = Depends(require_role(AccountRole.ADMIN)),
 ):
     """Persist a successfully-connected device-link bot to the database."""
     try:
+        if not WhatsAppWebService.session_belongs_to(session_id, tenant_id):
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="QR session not found")
         current_status = WhatsAppWebService.get_status(session_id)
         if current_status != "connected":
             raise HTTPException(
@@ -673,8 +689,10 @@ async def save_qr_bot(
 
 
 @whatsapp_router.delete("/whatsapp-bots/qr/{session_id}", response_model=WhatsAppBotResponse)
-async def cancel_qr_session(session_id: str, _tenant_id: uuid.UUID = Depends(get_current_tenant_id)):
+async def cancel_qr_session(session_id: str, tenant_id: uuid.UUID = Depends(get_current_tenant_id)):
     """Cancel an in-progress QR linking session."""
+    if not WhatsAppWebService.session_belongs_to(session_id, tenant_id):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="QR session not found")
     await WhatsAppWebService.stop_session(session_id)
     return WhatsAppBotResponse(success=True, message="QR session cancelled")
 
@@ -724,10 +742,10 @@ async def verify_whatsapp_webhook(
 _webhook_tasks: set[asyncio.Task] = set()
 
 
-async def _process_webhook_background(bot_id: uuid.UUID, payload: dict) -> None:
+async def _process_webhook_background(bot_id: uuid.UUID, payload: dict, signature_verified: bool = False) -> None:
     async with get_async_session_factory()() as db:
         try:
-            await WhatsAppWebhookService(db).handle_webhook(bot_id, payload)
+            await WhatsAppWebhookService(db).handle_webhook(bot_id, payload, signature_verified=signature_verified)
         except Exception as e:  # noqa: BLE001
             logger.error(f"WhatsApp webhook background processing failed: {e}", exc_info=True)
 
@@ -746,16 +764,38 @@ async def handle_whatsapp_webhook(bot_id: str, request: Request, db: AsyncSessio
 
     raw_body = await request.body()
     bot = await db.get(WhatsAppBot, bot_uuid)
+    # (Soft-deleted bots are ignored by the background handler.)
+    signature_header = request.headers.get("X-Hub-Signature-256")
+    signature_verified = False
     if bot is not None and bot.app_secret:
-        if not signature_valid(decrypt_value(bot.app_secret), raw_body, request.headers.get("X-Hub-Signature-256")):
+        # The bot's own Meta app secret: the only key that can sign for it. Fail closed.
+        if not signature_valid(decrypt_value(bot.app_secret), raw_body, signature_header):
             logger.warning(f"WhatsApp webhook for bot {bot_uuid} refused: invalid signature")
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Invalid signature")
-    elif bot is not None and identity_configured(bot):
-        # Sender identity without a signature check would let anyone write "from" any number. Refuse outright.
-        logger.error(f"WhatsApp webhook for bot {bot_uuid} refused: sender sign-in is on but no app secret is saved")
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Webhook signature check is not configured")
+        signature_verified = True
     elif bot is not None:
-        logger.warning(f"WhatsApp bot {bot_uuid} has no app secret, so its webhook calls are not signature-checked")
+        # No per-bot secret. The platform secret (WHATSAPP_APP_SECRET / META_APP_SECRET) vouches for bots on the
+        # platform's Meta app; a bot on the customer's own Meta app is signed with a secret we were never
+        # given, so a signature that does not match the platform one is treated as unsigned, not refused.
+        platform_secret = platform_app_secret()
+        if platform_secret and signature_valid(platform_secret, raw_body, signature_header):
+            signature_verified = True
+        elif identity_configured(bot):
+            # Sender identity without a signature check would let anyone write "from" any number. Refuse outright.
+            logger.error(
+                f"WhatsApp webhook for bot {bot_uuid} refused: sender sign-in is on but the call is not signed "
+                "with a secret we hold"
+            )
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN, detail="Webhook signature check is not configured"
+            )
+        else:
+            # Unsigned legacy path: keep answering, never as verified (no approvals, no sender identity; see the
+            # service), deduplicated by message id and rate-limited per bot.
+            warn_unsigned_once(bot_uuid)
+            if not await unsigned_webhook_allowed(bot_uuid):
+                logger.warning(f"WhatsApp webhook for bot {bot_uuid} refused: unsigned webhook rate limit")
+                raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail="Too many requests")
 
     try:
         payload = json.loads(raw_body or b"{}")
@@ -765,7 +805,9 @@ async def handle_whatsapp_webhook(bot_id: str, request: Request, db: AsyncSessio
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid payload")
 
     if bot is not None and bot.is_active:
-        task = asyncio.create_task(_process_webhook_background(bot_uuid, payload))
+        task = asyncio.create_task(
+            _process_webhook_background(bot_uuid, payload, signature_verified=signature_verified)
+        )
         _webhook_tasks.add(task)
         task.add_done_callback(_webhook_tasks.discard)
     return {"status": "ok"}

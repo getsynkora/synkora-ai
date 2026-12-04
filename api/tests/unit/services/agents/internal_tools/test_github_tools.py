@@ -1,3 +1,4 @@
+import socket
 import subprocess
 from unittest.mock import patch
 
@@ -476,6 +477,11 @@ class TestInternalGitHubTools:
                 "src.services.agents.internal_tools.git_repo_tools.async_validate_repo_path", return_value=(True, None)
             ),
             patch("os.path.exists", return_value=True),
+            # Remote host is SSRF-checked; resolve it to a public address without real DNS.
+            patch(
+                "src.services.security.url_validator.socket.getaddrinfo",
+                return_value=[(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("140.82.112.3", 443))],
+            ),
             patch("src.services.agents.internal_tools.git_repo_tools.async_run_git_command") as mock_run,
         ):
             # Remote doesn't exist, add it
@@ -483,15 +489,37 @@ class TestInternalGitHubTools:
                 {"success": False},  # get-url
                 {"success": True},  # add
             ]
-            result = await internal_git_add_remote(self.MOCK_REPO_PATH, "origin", "url")
+            result = await internal_git_add_remote(self.MOCK_REPO_PATH, "origin", "https://github.com/user/repo.git")
             assert result["success"] is True
 
             # Remote exists, match
             mock_run.side_effect = [
-                {"success": True, "output": "url"},  # get-url
+                {"success": True, "output": "https://github.com/user/repo.git"},  # get-url
             ]
-            result = await internal_git_add_remote(self.MOCK_REPO_PATH, "origin", "url")
+            result = await internal_git_add_remote(self.MOCK_REPO_PATH, "origin", "https://github.com/user/repo.git")
             assert result["success"] is True
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "remote_url",
+        ["https://127.0.0.1/repo.git", "https://169.254.169.254/latest", "ext::sh -c touch% /tmp/pwned", "file:///etc"],
+    )
+    async def test_internal_git_add_remote_rejects_unsafe_url(self, remote_url):
+        with (
+            patch(
+                "src.services.agents.internal_tools.git_repo_tools._get_workspace_path",
+                return_value=self.MOCK_WORKSPACE,
+            ),
+            patch(
+                "src.services.agents.internal_tools.git_repo_tools.async_validate_repo_path", return_value=(True, None)
+            ),
+            patch("os.path.exists", return_value=True),
+            patch("src.services.agents.internal_tools.git_repo_tools.async_run_git_command") as mock_run,
+        ):
+            result = await internal_git_add_remote(self.MOCK_REPO_PATH, "origin", remote_url)
+
+        assert result["success"] is False
+        mock_run.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_internal_git_cleanup_repo(self):

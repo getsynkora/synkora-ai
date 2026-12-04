@@ -125,6 +125,7 @@ async def _resolve_mailisk_oauth_app(runtime_context: Any, tool_name: str) -> di
     from src.core.database import get_async_session_factory
     from src.models.agent_tool import AgentTool
     from src.models.oauth_app import OAuthApp
+    from src.services.agents.credential_resolver import CredentialResolver
 
     if not runtime_context or not getattr(runtime_context, "agent_id", None):
         raise ValueError("Mailisk tools require runtime context with agent_id.")
@@ -145,7 +146,9 @@ async def _resolve_mailisk_oauth_app(runtime_context: Any, tool_name: str) -> di
             )
 
         result = await db.execute(
-            select(OAuthApp).filter(
+            CredentialResolver(runtime_context)
+            .oauth_apps_query()
+            .filter(
                 OAuthApp.id == agent_tool.oauth_app_id,
                 OAuthApp.provider.ilike("mailisk"),
                 OAuthApp.is_active,

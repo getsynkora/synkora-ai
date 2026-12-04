@@ -164,7 +164,12 @@ def test_public_widget_key_cannot_access_customer_actions(method, path, body, he
     from src.core.database import get_async_db
 
     widget = SimpleNamespace(
-        id=uuid4(), agent_id=uuid4(), tenant_id=uuid4(), identity_secret="secret", identity_verification_required=False
+        id=uuid4(),
+        agent_id=uuid4(),
+        tenant_id=uuid4(),
+        identity_secret="secret",
+        identity_verification_required=False,
+        allowed_domains=None,
     )
     db = AsyncMock()
     app = FastAPI()

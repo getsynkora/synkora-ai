@@ -6,6 +6,7 @@ async event loop is never blocked.
 
 import asyncio
 import logging
+import re
 from typing import Any
 
 from src.models.database_connection import DatabaseConnection
@@ -92,7 +93,13 @@ class SnowflakeConnector:
             warehouse = self._get_warehouse()
             role = self._get_role()
 
+            # The account becomes the host name (<account>.snowflakecomputing.com): keep it a plain label.
+            if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,254}", str(account)):
+                raise ValueError("Invalid Snowflake account identifier")
+
             connect_kwargs: dict[str, Any] = {
+                # One statement per execute (the driver default, pinned so it cannot drift).
+                "session_parameters": {"MULTI_STATEMENT_COUNT": 1},
                 "account": account,
                 "user": self.database_connection.username,
                 "password": password,

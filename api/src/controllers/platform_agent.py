@@ -15,7 +15,8 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.database import get_async_db
-from src.middleware.auth_middleware import get_current_account, get_current_tenant_id
+from src.middleware.auth_middleware import get_current_account, get_current_tenant_id, require_role
+from src.models import AccountRole
 from src.models.agent import Agent
 from src.models.agent_llm_config import AgentLLMConfig
 from src.schemas.agent_llm_config import AgentLLMConfigResponse
@@ -138,6 +139,7 @@ async def upsert_platform_agent_llm_config(
     current_account=Depends(get_current_account),
     tenant_id: UUID = Depends(get_current_tenant_id),
     db: AsyncSession = Depends(get_async_db),
+    _: None = Depends(require_role(AccountRole.ADMIN)),
 ):
     """Create or update the current tenant's LLM config for the platform engineer agent."""
     from src.services.billing.plan_restriction_service import PlanRestrictionService
@@ -162,6 +164,15 @@ async def upsert_platform_agent_llm_config(
 
     if configs:
         existing = configs[0]
+        # The stored key must never be sent to a different endpoint or provider than it was saved for
+        endpoint_changed = config_data.provider != existing.provider or (config_data.api_base or None) != (
+            existing.api_base or None
+        )
+        if endpoint_changed and not config_data.api_key:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Re-enter the API key to change the provider or API base URL.",
+            )
         updates: dict = {
             "name": config_data.name,
             "provider": config_data.provider,

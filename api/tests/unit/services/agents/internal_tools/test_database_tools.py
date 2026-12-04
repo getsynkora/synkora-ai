@@ -344,8 +344,32 @@ class TestDatabaseTools:
             mock_new_session2.refresh.side_effect = refresh_side_effect2
 
             result = await internal_query_and_chart(
-                str(mock_connection.id), "query", "Title", str(mock_connection.tenant_id), str(uuid4()), mock_db_session
+                str(mock_connection.id),
+                "SELECT 1",
+                "Title",
+                str(mock_connection.tenant_id),
+                str(uuid4()),
+                mock_db_session,
             )
 
             assert result["success"] is True
             assert result["chart"]["success"] is True
+
+    @pytest.mark.asyncio
+    async def test_internal_query_and_chart_refuses_write_statement(self, mock_db_session, mock_connection):
+        mock_result = MagicMock()
+        mock_result.scalar_one_or_none.return_value = mock_connection
+        mock_db_session.execute = AsyncMock(return_value=mock_result)
+
+        with patch("src.services.agents.internal_tools.database_tools.PostgreSQLConnector") as MockConnector:
+            result = await internal_query_and_chart(
+                str(mock_connection.id),
+                "DELETE FROM users",
+                "Title",
+                str(mock_connection.tenant_id),
+                str(uuid4()),
+                mock_db_session,
+            )
+
+        assert result["success"] is False
+        MockConnector.assert_not_called()

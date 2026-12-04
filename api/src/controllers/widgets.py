@@ -23,8 +23,9 @@ from sqlalchemy.orm import joinedload
 from src.config.settings import get_settings
 from src.controllers.agents.index import convert_s3_uri_to_presigned_url
 from src.core.database import get_async_db
-from src.middleware.auth_middleware import get_current_tenant_id
+from src.middleware.auth_middleware import get_current_tenant_id, require_role
 from src.middleware.widget_auth import WidgetAuthMiddleware, invalidate_widget_cache
+from src.models import AccountRole
 from src.models.agent import Agent
 from src.models.agent_widget import AgentWidget, WidgetAnalytics
 from src.models.conversation import Conversation, ConversationStatus
@@ -44,6 +45,75 @@ logger = logging.getLogger(__name__)
 # stream_agent_response() forks tool_registry + copies self at call time, so sharing
 # this instance across concurrent requests is safe.
 _widget_chat_service = None
+
+
+# One visitor (client IP) may use at most this share of a widget's hourly chat limit, so that somebody holding
+# the public widget key cannot use up the widget for everyone else. The widget-wide limit stays the upper bound.
+_VISITOR_CHAT_SHARE = 0.5
+_VISITOR_CHAT_MIN_PER_HOUR = 20
+# Config / history / sessions / push-register calls per visitor per hour. They are counted apart from chat
+# messages, so loading the widget never eats into the chat limit.
+_VISITOR_READS_PER_HOUR = 600
+
+
+def _widget_client_ip(http_request: Request) -> str:
+    from src.utils.ip_utils import get_client_ip
+
+    return get_client_ip(
+        direct_ip=http_request.client.host if http_request.client else "unknown",
+        forwarded_for=http_request.headers.get("x-forwarded-for"),
+        real_ip=http_request.headers.get("x-real-ip"),
+    )
+
+
+def _visitor_chat_limit(widget: Any) -> int:
+    widget_limit = int(widget.rate_limit or 0)
+    return max(1, min(widget_limit, max(_VISITOR_CHAT_MIN_PER_HOUR, int(widget_limit * _VISITOR_CHAT_SHARE))))
+
+
+async def _visitor_within_limit(widget: Any, http_request: Request, bucket: str, limit: int) -> bool:
+    """Sliding one-hour window per widget and visitor (client IP), next to the widget-wide limit."""
+    from src.middleware.widget_auth import WIDGET_RATE_LIMIT_SCRIPT, _get_async_redis_rate_limiter
+
+    redis_client = await _get_async_redis_rate_limiter()
+    key = f"widget:rate_limit:{bucket}:{widget.id}:{_widget_client_ip(http_request)}"
+    return bool(await redis_client.eval(WIDGET_RATE_LIMIT_SCRIPT, 1, key, limit, uuid.uuid4().hex))
+
+
+def _require_widget_origin(widget: Any, http_request: Request) -> None:
+    """The domain check of /widgets/chat: 403 unless the call comes from a domain the widget allows.
+
+    A call with no Origin/Referer (the mobile SDK) passes only when the widget has mobile_allowed.
+    """
+    origin = http_request.headers.get("Origin") or http_request.headers.get("Referer")
+    if not origin and getattr(widget, "mobile_allowed", False):
+        return
+    if not WidgetAuthMiddleware.validate_domain(widget, origin):
+        logger.warning(
+            f"widget request rejected: widget_id={widget.id} path={http_request.url.path} "
+            f"reason=domain_not_allowed origin={origin!r}"
+        )
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Domain not allowed for this widget")
+
+
+async def _visitor_chat_allowed(widget: Any, http_request: Request) -> bool:
+    try:
+        return await _visitor_within_limit(widget, http_request, "visitor", _visitor_chat_limit(widget))
+    except Exception as e:  # noqa: BLE001 - the widget-wide check that follows still fails closed without Redis
+        logger.warning(f"Widget visitor rate limit unavailable: {e}")
+        return True
+
+
+async def _guard_widget_read(widget: Any, http_request: Request) -> None:
+    """Domain and per-visitor rate checks for the widget's public non-chat endpoints."""
+    _require_widget_origin(widget, http_request)
+    try:
+        allowed = await _visitor_within_limit(widget, http_request, "read", _VISITOR_READS_PER_HOUR)
+    except Exception as e:  # noqa: BLE001 - reading config/history must keep working when Redis is down
+        logger.warning(f"Widget read rate limit unavailable: {e}")
+        return
+    if not allowed:
+        raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail="Rate limit exceeded")
 
 
 def _get_widget_chat_service():
@@ -329,6 +399,7 @@ async def get_widget_config(
         widget = await WidgetAuthMiddleware.validate_api_key(api_key, db)
         if not widget:
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or inactive widget API key")
+        await _guard_widget_read(widget, http_request)
 
         result = await db.execute(
             select(Agent).filter(
@@ -396,7 +467,7 @@ async def get_widget_chat_history(
     session_id: str | None = None,
     external_user_id: str | None = None,
     conversation_id: str | None = None,
-    limit: int = 50,
+    limit: int = Query(50, ge=1, le=100),
     db: AsyncSession = Depends(get_async_db),
 ):
     try:
@@ -407,6 +478,7 @@ async def get_widget_chat_history(
         widget = await WidgetAuthMiddleware.validate_api_key(api_key, db)
         if not widget:
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or inactive widget API key")
+        await _guard_widget_read(widget, http_request)
 
         from src.services.security.widget_identity import conversation_scope
 
@@ -519,8 +591,8 @@ async def get_widget_chat_history(
 @widgets_router.get("/widgets/sessions")
 async def list_widget_sessions(
     http_request: Request,
-    page: int = 1,
-    page_size: int = 20,
+    page: int = Query(1, ge=1, le=10000),
+    page_size: int = Query(20, ge=1, le=100),
     session_status: str | None = None,
     db: AsyncSession = Depends(get_async_db),
 ):
@@ -539,6 +611,7 @@ async def list_widget_sessions(
     widget = await WidgetAuthMiddleware.validate_api_key(api_key, db)
     if not widget:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or inactive widget API key")
+    await _guard_widget_read(widget, http_request)
 
     external_user_id = http_request.headers.get("X-Widget-User-Id")
     if not external_user_id:
@@ -661,21 +734,13 @@ async def close_widget_session(
 
     elif bearer.startswith("Bearer "):
         # Dashboard admin path — verify JWT and scope to tenant
-        from src.middleware.auth_middleware import get_current_account, get_current_tenant_id
+        from src.middleware.auth_middleware import authenticate_tenant_token
         from src.models.tenant import TenantAccountJoin
 
-        token = bearer[7:]
-        try:
-            from src.services.auth_service import AuthService
-
-            payload = AuthService.decode_token(token)
-            tenant_id = uuid.UUID(payload["tenant_id"])
-            account_id = uuid.UUID(payload["sub"])
-        except Exception:
-            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token")
-
-        account = await get_current_account(token=token, payload=payload, db=db)
-        tenant_id = await get_current_tenant_id(payload=payload, _current_account=account, db=db)
+        # SECURITY: the same checks as every dashboard route — an access token only, never a
+        # "2FA setup only" session, revocation, and an SSO session only for its own tenant.
+        account, tenant_id = await authenticate_tenant_token(bearer[7:], db)
+        account_id = account.id
 
         # Verify membership and admin/owner role
         membership = await db.execute(
@@ -881,6 +946,7 @@ async def regenerate_api_key(
     widget_id: str,
     tenant_id: uuid.UUID = Depends(get_current_tenant_id),
     db: AsyncSession = Depends(get_async_db),
+    _: None = Depends(require_role(AccountRole.ADMIN)),
 ):
     try:
         try:
@@ -923,6 +989,7 @@ async def regenerate_identity_secret(
     widget_id: str,
     tenant_id: uuid.UUID = Depends(get_current_tenant_id),
     db: AsyncSession = Depends(get_async_db),
+    _: None = Depends(require_role(AccountRole.ADMIN)),
 ):
     """Regenerate the HMAC identity secret. Returns the new plaintext secret once."""
     try:
@@ -1011,6 +1078,7 @@ async def set_widget_routes(
     routes: list[WidgetAgentRouteSchema],
     tenant_id: uuid.UUID = Depends(get_current_tenant_id),
     db: AsyncSession = Depends(get_async_db),
+    _: None = Depends(require_role(AccountRole.ADMIN)),
 ):
     """Bulk-replace all org→agent routes for this widget."""
     try:
@@ -1072,6 +1140,7 @@ async def delete_widget_route(
     external_org_id: str,
     tenant_id: uuid.UUID = Depends(get_current_tenant_id),
     db: AsyncSession = Depends(get_async_db),
+    _: None = Depends(require_role(AccountRole.ADMIN)),
 ):
     """Remove a single org→agent route."""
     try:
@@ -1327,6 +1396,7 @@ async def register_push_token(
     widget = await WidgetAuthMiddleware.validate_api_key(api_key, db)
     if not widget:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or inactive widget API key")
+    await _guard_widget_read(widget, http_request)
 
     if request.platform not in ("android", "ios", "web"):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="platform must be android, ios, or web")
@@ -1477,7 +1547,13 @@ async def widget_chat(request: WidgetChatRequest, http_request: Request, db: Asy
                 )
                 raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Domain not allowed for this widget")
 
-        # Check rate limit
+        # Check rate limit: the visitor's own share first (so a visitor who is over it does not also use up
+        # the widget's limit), then the widget-wide limit.
+        if not await _visitor_chat_allowed(widget, http_request):
+            logger.warning(f"widget chat rejected: widget_id={widget.id} reason=visitor_rate_limit")
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail="Rate limit exceeded for this widget"
+            )
         if not await WidgetAuthMiddleware.check_rate_limit_async(widget):
             raise HTTPException(
                 status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail="Rate limit exceeded for this widget"
@@ -1799,7 +1875,8 @@ async def widget_chat(request: WidgetChatRequest, http_request: Request, db: Asy
                                     "conversation_id": resolved_conversation_id,
                                     "content": request.message,
                                 },
-                            }
+                            },
+                            tenant_id=widget.tenant_id,
                         )
                     except Exception:
                         pass

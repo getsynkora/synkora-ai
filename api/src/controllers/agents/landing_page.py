@@ -4,7 +4,7 @@ import logging
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.controllers.agents.index import convert_s3_uri_to_presigned_url
@@ -12,7 +12,11 @@ from src.core.database import get_async_db
 from src.middleware.auth_middleware import get_current_account, get_current_tenant_id
 from src.models.agent import Agent
 from src.services.agents.agent_public_profile_service import AgentPublicProfileService
-from src.services.billing.agent_user_subscription_service import AgentUserSubscriptionService
+from src.services.billing.agent_user_subscription_service import (
+    AgentUserSubscriptionService,
+    PricingNotFoundError,
+    resolve_checkout_urls,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -55,8 +59,9 @@ class CheckoutRequest(BaseModel):
     pricing_id: UUID
     tier: str
     guest_email: str
-    success_url: str
-    cancel_url: str
+    # Only used when on the app's own URL or the agent's verified custom domain; otherwise the default is used.
+    success_url: str | None = Field(None, max_length=2048)
+    cancel_url: str | None = Field(None, max_length=2048)
 
 
 # --- Auth-required endpoints ---
@@ -335,6 +340,8 @@ async def subscribe_to_agent(
             db=db,
             discount_code=body.discount_code,
         )
+    except PricingNotFoundError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
@@ -358,15 +365,18 @@ async def create_guest_checkout(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Agent not found")
 
     try:
+        success_url, cancel_url = await resolve_checkout_urls(profile.agent_id, body.success_url, body.cancel_url, db)
         checkout_url = await AgentUserSubscriptionService.create_stripe_checkout_session(
             agent_id=profile.agent_id,
             pricing_id=body.pricing_id,
             tier=body.tier,
             guest_email=body.guest_email,
-            success_url=body.success_url,
-            cancel_url=body.cancel_url,
+            success_url=success_url,
+            cancel_url=cancel_url,
             db=db,
         )
+    except PricingNotFoundError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
     except Exception:
@@ -384,22 +394,25 @@ async def stripe_agent_subscription_webhook(
     db: AsyncSession = Depends(get_async_db),
 ):
     """Handle Stripe webhooks for agent subscription fulfillment."""
-    import json
-
-    import stripe
+    from src.services.billing.stripe_service import StripeService
 
     payload = await request.body()
-    sig_header = request.headers.get("stripe-signature", "")
+    sig_header = request.headers.get("stripe-signature")
 
-    from src.config.settings import settings
-
-    webhook_secret = getattr(settings, "stripe_webhook_secret_agent_subs", None)
+    # Fail closed: an unverified event could mint guest access without payment
+    try:
+        stripe_service = await StripeService.create(db)
+        webhook_secret = await stripe_service._get_agent_subscriptions_webhook_secret()
+    except ValueError:
+        webhook_secret = None
+    if not webhook_secret:
+        logger.error("Agent-subscription Stripe webhook received but no webhook secret is configured; rejecting")
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Webhook secret not configured")
+    if not sig_header:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Missing stripe-signature header")
 
     try:
-        if webhook_secret:
-            event = stripe.Webhook.construct_event(payload, sig_header, webhook_secret)
-        else:
-            event = json.loads(payload)
+        event = stripe_service.construct_webhook_event(payload, sig_header, webhook_secret)
     except Exception as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
@@ -408,11 +421,10 @@ async def stripe_agent_subscription_webhook(
         meta = session.get("metadata", {})
         if meta.get("agent_id"):  # Only handle agent subscription sessions
             try:
-                raw_token, guest_email = await AgentUserSubscriptionService.fulfill_guest_subscription(
-                    session["id"], db
-                )
-                # TODO: Send email with token to guest_email
-                logger.info(f"Fulfilled guest subscription for {guest_email}")
+                fulfilled = await AgentUserSubscriptionService.fulfill_guest_subscription(session["id"], db)
+                if fulfilled:
+                    # TODO: Send email with token to guest_email
+                    logger.info(f"Fulfilled guest subscription for {fulfilled[1]}")
             except Exception as e:
                 logger.error(f"Failed to fulfill subscription: {e}")
 

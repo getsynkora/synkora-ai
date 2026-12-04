@@ -45,10 +45,11 @@ async def _get_google_drive_access_token(runtime_context, tool_name: str) -> str
     """
     from src.models.agent_tool import AgentTool
     from src.models.oauth_app import OAuthApp
-    from src.models.user_oauth_token import UserOAuthToken
+    from src.services.agents.credential_resolver import CredentialResolver
     from src.services.agents.security import decrypt_value
 
     db = runtime_context.db_session
+    resolver = CredentialResolver(runtime_context)
 
     # Get agent tool configuration
     result = await db.execute(
@@ -63,7 +64,7 @@ async def _get_google_drive_access_token(runtime_context, tool_name: str) -> str
 
     # Get OAuth app (case-insensitive provider check)
     result = await db.execute(
-        select(OAuthApp).filter(
+        resolver.oauth_apps_query().filter(
             OAuthApp.id == agent_tool.oauth_app_id, OAuthApp.provider.ilike("google_drive"), OAuthApp.is_active
         )
     )
@@ -74,9 +75,9 @@ async def _get_google_drive_access_token(runtime_context, tool_name: str) -> str
 
     access_token = None
 
-    # Try user token first (user-first resolution)
-    result = await db.execute(select(UserOAuthToken).filter(UserOAuthToken.oauth_app_id == oauth_app.id))
-    user_token = result.scalar_one_or_none()
+    # Personal token only for the authenticated account that connected it; anonymous
+    # widget/channel callers fall through to the app-level (tenant) token below.
+    user_token = await resolver.get_personal_token_record(oauth_app.id, db=db)
 
     if user_token and user_token.access_token:
         decrypted_token = decrypt_value(user_token.access_token)

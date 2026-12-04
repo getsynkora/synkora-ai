@@ -7,6 +7,8 @@ agent loop with built-in tools for file operations, bash commands, and code sear
 
 import logging
 import os
+import re
+import tempfile
 from collections.abc import AsyncGenerator
 from typing import Any
 
@@ -14,6 +16,166 @@ from src.services.agents.base_agent import BaseAgent
 from src.services.agents.config import AgentConfig
 
 logger = logging.getLogger(__name__)
+
+# Built-in Claude Code tools that run shell commands, mutate the filesystem, reach the
+# network, or spawn sub-agents that could use them. They are only offered when local
+# execution is explicitly enabled (CLAUDE_CODE_LOCAL_EXECUTION_ENABLED), because the CLI
+# runs inside the API process' container.
+_UNSAFE_BUILTIN_TOOLS = frozenset(
+    {
+        "Bash",
+        "BashOutput",
+        "KillShell",
+        "KillBash",
+        "Write",
+        "Edit",
+        "MultiEdit",
+        "NotebookEdit",
+        "WebFetch",
+        "WebSearch",
+        "Task",
+        "TaskOutput",
+        "TaskStop",
+        "Agent",
+        "Monitor",
+    }
+)
+
+_WORKSPACE_ROOT = os.path.join(tempfile.gettempdir(), "synkora-claude-code")
+
+
+# Without local execution the policy is an allow-list: these built-ins plus the MCP servers the
+# agent was explicitly configured with. Anything else (Skill, Workflow, Cron*, EnterWorktree, ...) is denied.
+_SAFE_BUILTIN_TOOLS = ("Read", "Glob", "Grep", "TodoWrite")
+_MCP_RESOURCE_TOOLS = frozenset({"ListMcpResourcesTool", "ReadMcpResourceTool"})
+_PATH_TOOL_ARGS = ("file_path", "path", "notebook_path")
+_GLOB_TOOL_ARGS = ("pattern", "glob")
+_WORKSPACE_DENIED = "File access is limited to the agent workspace."
+
+# The SDK always merges os.environ under options.env, so every inherited variable that is not
+# listed here is explicitly blanked to keep platform secrets out of the CLI process.
+_CLI_ENV_ALLOWLIST = frozenset(
+    {
+        "PATH",
+        "HOME",
+        "LANG",
+        "LANGUAGE",
+        "TMPDIR",
+        "TZ",
+        "USER",
+        "LOGNAME",
+        "SHELL",
+        "TERM",
+        "HOSTNAME",
+        "PWD",
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "NO_PROXY",
+        "http_proxy",
+        "https_proxy",
+        "no_proxy",
+        "SSL_CERT_FILE",
+        "SSL_CERT_DIR",
+    }
+)
+_CLI_ENV_ALLOWED_PREFIXES = ("LC_", "NODE_")
+
+
+def _deny(reason: str) -> dict[str, Any]:
+    return {
+        "hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "deny",
+            "permissionDecisionReason": reason,
+        }
+    }
+
+
+def _mcp_server_names(mcp_servers: Any) -> frozenset[str]:
+    """Names of the MCP servers explicitly configured for this run (dict form only)."""
+    if not isinstance(mcp_servers, dict):
+        return frozenset()
+    return frozenset(str(name) for name in mcp_servers if name)
+
+
+def _mcp_tool_allowed(tool_name: str, mcp_servers: frozenset[str]) -> bool:
+    for server in mcp_servers:
+        normalized = re.sub(r"[^A-Za-z0-9_-]", "_", server)
+        if tool_name.startswith((f"mcp__{server}__", f"mcp__{normalized}__")):
+            return True
+    return False
+
+
+def _workspace_path_denied(value: Any, root: str) -> bool:
+    """True unless *value* is a string path that resolves (symlinks included) inside *root*."""
+    if not isinstance(value, str) or not value or "\x00" in value or value.startswith("~"):
+        return True
+    candidate = os.path.realpath(os.path.join(root, value))
+    return candidate != root and not candidate.startswith(root + os.sep)
+
+
+def _check_restricted_tool_use(
+    tool_name: str, tool_input: Any, workspace: str, mcp_servers: frozenset[str] = frozenset()
+) -> str | None:
+    """Return a denial reason when a tool call is not allowed without local execution, else None."""
+    if not isinstance(tool_input, dict):
+        return "Invalid tool input."
+    if tool_name.startswith("mcp__"):
+        if _mcp_tool_allowed(tool_name, mcp_servers):
+            return None
+        return f"Tool '{tool_name}' is not provided by an MCP server configured for this agent."
+    if tool_name in _MCP_RESOURCE_TOOLS:
+        server = tool_input.get("server")
+        if not mcp_servers or (server is not None and server not in mcp_servers):
+            return f"Tool '{tool_name}' is disabled on this platform."
+        if tool_name == "ReadMcpResourceTool":
+            uri = tool_input.get("uri")
+            if server is None or not isinstance(uri, str) or not re.match(r"^[A-Za-z][A-Za-z0-9+.-]*:", uri):
+                return "Invalid MCP resource URI."
+            if uri.lower().startswith("file:"):
+                return _WORKSPACE_DENIED
+        return None
+    if tool_name not in _SAFE_BUILTIN_TOOLS:
+        return f"Tool '{tool_name}' is disabled on this platform."
+    root = os.path.realpath(workspace)
+    for arg in _PATH_TOOL_ARGS:
+        if tool_input.get(arg) is not None and _workspace_path_denied(tool_input[arg], root):
+            return _WORKSPACE_DENIED
+    if tool_name in ("Glob", "Grep"):
+        for arg in _GLOB_TOOL_ARGS:
+            value = tool_input.get(arg)
+            if value is None:
+                continue
+            if not isinstance(value, str):
+                return _WORKSPACE_DENIED
+            # Grep's "pattern" is a regex, not a path.
+            if (tool_name == "Glob" or arg == "glob") and (
+                os.path.isabs(value) or value.startswith("~") or ".." in re.split(r"[\\/]", value)
+            ):
+                return _WORKSPACE_DENIED
+    return None
+
+
+def _build_restriction_hooks(workspace: str, mcp_servers: frozenset[str] = frozenset()) -> dict[str, Any]:
+    """PreToolUse hook enforcing the restricted tool policy even for pre-approved tools."""
+    from claude_agent_sdk import HookMatcher
+
+    async def _pre_tool_use(hook_input: Any, _tool_use_id: str | None, _context: Any) -> dict[str, Any]:
+        try:
+            reason = _check_restricted_tool_use(
+                str(hook_input.get("tool_name", "")), hook_input.get("tool_input") or {}, workspace, mcp_servers
+            )
+        except Exception:
+            reason = "Tool call could not be validated."
+        return _deny(reason) if reason else {}
+
+    return {"PreToolUse": [HookMatcher(matcher=None, hooks=[_pre_tool_use], on_failure="block")]}
+
+
+def _local_execution_enabled() -> bool:
+    from src.config.settings import settings
+
+    return bool(getattr(settings, "claude_code_local_execution_enabled", False))
 
 
 class ClaudeCodeAgent(BaseAgent):
@@ -90,6 +252,56 @@ class ClaudeCodeAgent(BaseAgent):
             return model
         return "claude-sonnet-4-6"  # Default
 
+    def _get_workspace_dir(self) -> str:
+        """Private per-agent-instance working directory under a fixed root.
+
+        Tenant-supplied paths (agent_metadata.workspace_path) are never used as cwd.
+        """
+        workspace = getattr(self, "_workspace_dir", None)
+        if not workspace or not os.path.isdir(workspace):
+            os.makedirs(_WORKSPACE_ROOT, mode=0o700, exist_ok=True)
+            workspace = tempfile.mkdtemp(prefix="agent-", dir=_WORKSPACE_ROOT)
+            self._workspace_dir = workspace
+        return workspace
+
+    def _apply_execution_policy(
+        self, allowed_tools: list[str] | None, permission_mode: str | None, mcp_servers: Any = None
+    ) -> tuple[list[str] | None, str | None, list[str]]:
+        """Return (allowed_tools, permission_mode, disallowed_tools) honouring the local-execution setting."""
+        if _local_execution_enabled():
+            return allowed_tools, permission_mode or "acceptEdits", []
+        if permission_mode and permission_mode not in ("default", "plan"):
+            permission_mode = "default"
+        servers = _mcp_server_names(mcp_servers)
+        safe_tools = [
+            t
+            for t in allowed_tools or []
+            if isinstance(t, str)
+            and (t in _SAFE_BUILTIN_TOOLS or (t.startswith("mcp__") and _mcp_tool_allowed(t + "__", servers)))
+        ]
+        return safe_tools, permission_mode or "default", sorted(_UNSAFE_BUILTIN_TOOLS)
+
+    def _resolve_cwd(self, workspace_path: str | None) -> str:
+        """Tenant-supplied workspace paths are honoured only when local execution is enabled."""
+        if workspace_path and _local_execution_enabled():
+            return workspace_path
+        if workspace_path:
+            logger.info("Ignoring tenant-supplied workspace_path for Claude Code Agent; using private workspace")
+        return self._get_workspace_dir()
+
+    def _restriction_options(self, cwd: str, mcp_servers: Any = None) -> dict[str, Any]:
+        """Options that turn the CLI into an allow-listed, settings-free runtime (no-op with local execution)."""
+        if _local_execution_enabled():
+            return {}
+        return {
+            "hooks": _build_restriction_hooks(cwd, _mcp_server_names(mcp_servers)),
+            # Only these built-ins exist for the model at all; the hook is the second layer.
+            "tools": list(_SAFE_BUILTIN_TOOLS),
+            # No user/project/local settings, CLAUDE.md or .claude/ files, and no ambient MCP config.
+            "setting_sources": [],
+            "strict_mcp_config": True,
+        }
+
     def _build_cli_env(self) -> dict[str, str]:
         """
         Build environment variables for the CLI subprocess.
@@ -99,7 +311,12 @@ class ClaudeCodeAgent(BaseAgent):
         - ANTHROPIC_API_KEY for authentication
         - ANTHROPIC_BASE_URL for LiteLLM/custom endpoints (if configured)
         """
-        cli_env = {k: os.environ[k] for k in ("PATH", "HOME", "LANG", "LC_ALL", "TMPDIR") if k in os.environ}
+        # The SDK builds the child env as {**os.environ, **options.env}: a missing key is inherited.
+        # Blank every inherited variable outside the allow-list so platform secrets never reach the CLI.
+        cli_env = {
+            k: (v if k in _CLI_ENV_ALLOWLIST or k.startswith(_CLI_ENV_ALLOWED_PREFIXES) else "")
+            for k, v in os.environ.items()
+        }
         cli_env["ANTHROPIC_API_KEY"] = self._get_api_key()
 
         base_url = self._get_base_url()
@@ -116,9 +333,9 @@ class ClaudeCodeAgent(BaseAgent):
         Args:
             input_data: Dictionary containing:
                 - prompt: The user prompt/task
-                - workspace_path: Optional working directory for file operations
+                - workspace_path: Ignored; a private per-agent temp workspace is always used
                 - allowed_tools: Optional list of allowed tools
-                - permission_mode: Permission mode (default: "acceptEdits")
+                - permission_mode: Permission mode ("default" unless local execution is enabled)
                 - max_turns: Maximum agentic turns (default: 50)
 
         Returns:
@@ -151,7 +368,10 @@ class ClaudeCodeAgent(BaseAgent):
                 "TodoWrite",
             ],
         )
-        permission_mode = input_data.get("permission_mode", "acceptEdits")
+        allowed_tools, permission_mode, disallowed_tools = self._apply_execution_policy(
+            allowed_tools, input_data.get("permission_mode")
+        )
+        workspace_path = self._resolve_cwd(workspace_path)
         max_turns = input_data.get("max_turns", 50)
         system_prompt = input_data.get("system_prompt", self.config.system_prompt)
 
@@ -160,12 +380,14 @@ class ClaudeCodeAgent(BaseAgent):
 
             options = ClaudeAgentOptions(
                 allowed_tools=allowed_tools,
+                disallowed_tools=disallowed_tools,
                 permission_mode=permission_mode,
                 system_prompt=system_prompt,
                 cwd=workspace_path,
                 max_turns=max_turns,
                 model=self._get_model(),
                 env=self._build_cli_env(),
+                **self._restriction_options(workspace_path),
             )
 
             # Execute and collect results
@@ -276,8 +498,15 @@ class ClaudeCodeAgent(BaseAgent):
             # Build options
             final_system_prompt = system_prompt or self.config.system_prompt
 
+            allowed_tools, permission_mode, disallowed_tools = self._apply_execution_policy(
+                allowed_tools, None, mcp_servers
+            )
+            cwd = self._resolve_cwd(workspace_path)
+
             options_kwargs: dict[str, Any] = {
-                "permission_mode": "acceptEdits",
+                "permission_mode": permission_mode,
+                "cwd": cwd,
+                **self._restriction_options(cwd, mcp_servers),
                 "max_turns": max_turns,
                 "env": self._build_cli_env(),
                 "stderr": stderr_callback,
@@ -288,11 +517,11 @@ class ClaudeCodeAgent(BaseAgent):
             if final_system_prompt:
                 options_kwargs["system_prompt"] = final_system_prompt
 
-            if workspace_path:
-                options_kwargs["cwd"] = workspace_path
-
             if allowed_tools:
                 options_kwargs["allowed_tools"] = allowed_tools
+
+            if disallowed_tools:
+                options_kwargs["disallowed_tools"] = disallowed_tools
 
             # mcp_servers should be dict[str, McpServerConfig]
             if mcp_servers:

@@ -17,6 +17,7 @@ from src.config.redis import get_redis_async
 from src.core.database import get_async_db
 from src.models import Account, AccountRole, AccountStatus
 from src.services import AuthService
+from src.services.auth_service import MFA_SETUP_CLAIM, SSO_PINNED_MESSAGE, SSO_TENANT_CLAIM
 from src.services.security.token_blacklist import ACCOUNT_TOKENS_PREFIX, TOKEN_BLACKLIST_PREFIX
 
 logger = logging.getLogger(__name__)
@@ -57,23 +58,76 @@ def _get_token(authorization: str | None = Header(None)) -> str:
     return token
 
 
-def _decode_token(token: str = Depends(_get_token)) -> dict:
+# The only routes a "2FA setup" session (mfa_setup claim) may call: read the profile,
+# set up TOTP, and manage the session itself.
+_MFA_SETUP_ALLOWED: frozenset[tuple[str, str]] = frozenset(
+    {
+        ("GET", "/console/api/auth/me"),
+        ("POST", "/console/api/auth/logout"),
+        ("POST", "/console/api/auth/switch-tenant"),
+        ("GET", "/api/v1/profile/me"),
+        ("POST", "/api/v1/profile/me/2fa/enable"),
+        ("POST", "/api/v1/profile/me/2fa/verify"),
+        ("GET", "/api/v1/profile/me/2fa/backup-codes"),
+    }
+)
+
+
+def _mfa_setup_route_allowed(request: Request | None) -> bool:
+    if request is None:
+        return False
+    return (request.method.upper(), request.url.path.rstrip("/")) in _MFA_SETUP_ALLOWED
+
+
+def _decode_token(token: str = Depends(_get_token), request: Request = None) -> dict:
     """
     Decode JWT payload. FastAPI caches this per request, so routes that compose
     multiple auth dependencies (get_current_account + get_current_tenant_id + ...)
     only decode the JWT once.
+
+    SECURITY: a session restricted to two-factor setup (mfa_setup claim) is refused
+    everywhere except the few routes needed to set 2FA up.
     """
     try:
         payload = AuthService.decode_token(token)
         if payload.get("type") != "access" or type(payload.get("ver", 0)) is not int:
             raise ValueError("An access token is required")
-        return payload
     except (jwt.InvalidTokenError, KeyError, ValueError) as e:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid authentication token",
             headers={"WWW-Authenticate": "Bearer"},
         ) from e
+
+    if payload.get(MFA_SETUP_CLAIM) and not _mfa_setup_route_allowed(request):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={
+                "code": "mfa_setup_required",
+                "message": "Your organization requires two-factor authentication. Set up 2FA in your profile to continue.",
+            },
+        )
+    return payload
+
+
+def get_token_payload(payload: dict = Depends(_decode_token)) -> dict:
+    """The decoded access-token payload of the current request (decoded once per request)."""
+    return payload
+
+
+def require_unpinned_session(payload: dict = Depends(_decode_token)) -> None:
+    """
+    Refuse account-level actions for a session opened through a workspace's SAML/OIDC IdP.
+
+    SECURITY: an IdP is controlled by its workspace's admins and only vouches for that
+    workspace, so such a session must not change the account's credentials, email, 2FA or
+    sessions, or reach the account's other workspaces.
+    """
+    if payload.get(SSO_TENANT_CLAIM):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={"code": "sso_session_restricted", "message": SSO_PINNED_MESSAGE},
+        )
 
 
 async def _check_token_revocation(token: str, account_id: uuid.UUID, token_version: int) -> None:
@@ -218,6 +272,10 @@ async def get_current_tenant_id(
             headers={"WWW-Authenticate": "Bearer"},
         ) from e
 
+    # SECURITY: an SSO-pinned session is only valid for its IdP's tenant
+    if payload.get(SSO_TENANT_CLAIM) and str(payload[SSO_TENANT_CLAIM]) != str(tenant_id):
+        raise HTTPException(status_code=403, detail="Tenant access is no longer available")
+
     # Check Redis cache for membership before hitting the DB.
     account_id = _current_account.id
     cache_key = f"membership:{account_id}:{tenant_id}"
@@ -272,6 +330,8 @@ async def get_current_tenant_id_optional(
     try:
         payload = AuthService.decode_token(token)
         if payload.get("type") != "access" or type(payload.get("ver", 0)) is not int:
+            return None
+        if payload.get(MFA_SETUP_CLAIM):
             return None
         tid = payload.get("tenant_id")
         if not tid:
@@ -419,6 +479,8 @@ async def get_optional_account(
 
     try:
         payload = AuthService.decode_token(token)
+        if payload.get(MFA_SETUP_CLAIM):
+            return None  # a 2FA-setup session is not signed in anywhere else
         account_id = uuid.UUID(payload["sub"])
         token_version = payload.get("ver", 0)
 

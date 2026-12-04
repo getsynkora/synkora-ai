@@ -35,6 +35,8 @@ from src.services.database import (
     SQLServerConnector,
     SupabaseConnector,
 )
+from src.services.database.sql_guard import NON_SQL_DB_TYPES, dialect_for, normalise_db_type, read_only_sql_error
+from src.services.security.url_validator import check_database_target
 
 logger = logging.getLogger(__name__)
 
@@ -65,6 +67,27 @@ _WRITE_PATTERN = re.compile(
     r"^\s*(INSERT|UPDATE|DELETE|DROP|TRUNCATE|ALTER|CREATE|REPLACE|GRANT|REVOKE|EXEC|EXECUTE|MERGE)\b",
     re.IGNORECASE,
 )
+
+
+def _read_only_sql_error(query: str, dialect: str = "generic") -> str | None:
+    """Return why *query* is not a single read-only statement, or None if it is acceptable."""
+    return read_only_sql_error(query, dialect)
+
+
+def _write_guard_error(db_type: Any, query: str) -> str | None:
+    """Read-only guard shared by every tool that runs LLM-supplied queries.
+
+    Every connection type is treated as SQL and goes through the strict tokenizer-based validator
+    (see services/database/sql_guard.py) unless it is a known JSON/DSL engine (MongoDB, Elasticsearch,
+    Supabase/PostgREST, Datadog, Docker), which keeps the leading-keyword check. Unknown types get the
+    strictest ("generic") SQL rules.
+    """
+    if normalise_db_type(db_type) in NON_SQL_DB_TYPES:
+        if _WRITE_PATTERN.match(str(query).strip()):
+            return "Write statements are not permitted. Only SELECT queries are allowed."
+        return None
+    return read_only_sql_error(query, dialect_for(db_type))
+
 
 # ---------------------------------------------------------------------------
 # Row-count guard — prevent LLM from fetching millions of raw rows
@@ -220,6 +243,20 @@ async def _get_or_create_connector(connection: DatabaseConnection) -> Any:
     """
     conn_key = str(connection.id)
 
+    # SSRF re-check on every use, not only when the connection was saved: covers DNS rebinding and rows
+    # that predate target validation. Cheap (one resolve); hostless types return immediately.
+    target_error = await asyncio.to_thread(
+        check_database_target, connection.database_type, connection.host, connection.port
+    )
+    if target_error:
+        stale = _connector_cache.pop(conn_key, None)
+        if stale:
+            try:
+                await stale[0].disconnect()
+            except Exception:
+                pass
+        raise PermissionError(f"Connection target is not allowed: {target_error}")
+
     # Lazily create the per-key lock
     if conn_key not in _connector_locks:
         _connector_locks[conn_key] = asyncio.Lock()
@@ -238,16 +275,18 @@ async def _get_or_create_connector(connection: DatabaseConnection) -> Any:
                 pass
             del _connector_cache[conn_key]
 
-        # Create a fresh connector
-        db_type = str(connection.database_type).upper()
+        # Create a fresh connector. Agent queries are read-only: connectors that can enforce it at the
+        # engine level are told to (PostgreSQL, MySQL, SQL Server, ClickHouse; SQLite/DuckDB open the
+        # file read-only). BigQuery, Snowflake and Databricks rely on the SQL guard alone.
+        db_type = normalise_db_type(connection.database_type)
         if db_type == "POSTGRESQL":
-            connector = PostgreSQLConnector(connection)
+            connector = PostgreSQLConnector(connection, read_only=True)
         elif db_type == "ELASTICSEARCH":
             connector = ElasticsearchConnector(connection)
         elif db_type == "SQLITE":
             connector = SQLiteConnector(database_path=connection.database_path, tenant_id=connection.tenant_id)
         elif db_type == "MYSQL":
-            connector = MySQLConnector(connection)
+            connector = MySQLConnector(connection, read_only=True)
         elif db_type == "MONGODB":
             connector = MongoDBConnector(connection)
         elif db_type == "SUPABASE":
@@ -257,9 +296,9 @@ async def _get_or_create_connector(connection: DatabaseConnection) -> Any:
         elif db_type == "SNOWFLAKE":
             connector = SnowflakeConnector(connection)
         elif db_type == "SQLSERVER":
-            connector = SQLServerConnector(connection)
+            connector = SQLServerConnector(connection, read_only=True)
         elif db_type == "CLICKHOUSE":
-            connector = ClickHouseConnector(connection)
+            connector = ClickHouseConnector(connection, read_only=True)
         elif db_type == "DUCKDB":
             connector = DuckDBConnector(connection)
         elif db_type == "DATADOG":
@@ -327,17 +366,17 @@ async def internal_query_database(
         if connection.status != "active":
             return {"success": False, "error": f"Database connection is not active. Status: {connection.status}"}
 
-        # Write-statement guard: block mutating SQL unless the connection explicitly allows writes.
-        if _WRITE_PATTERN.match(query.strip()):
+        # Write-statement guard: agents may only run read-only queries.
+        if guard_error := _write_guard_error(str(connection.database_type), query):
             return {
-                "error": "Write statements are not permitted. Only SELECT queries are allowed.",
+                "error": guard_error,
                 "rows": [],
                 "columns": [],
                 "success": False,
             }
 
         # Execute query based on database type (use cached connector)
-        db_type = str(connection.database_type).upper()
+        db_type = normalise_db_type(connection.database_type)
 
         # Row-count guard: prevent broad SELECT * on large tables.
         # Run a fast COUNT(*) first; if the table is too large, return a

@@ -13,7 +13,7 @@ from fastapi import HTTPException, Request, status
 from fastapi.responses import JSONResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.models.credit_transaction import ActionType
+from src.models.credit_transaction import ActionType, TransactionType
 from src.services.billing import CreditService
 
 logger = logging.getLogger(__name__)
@@ -116,20 +116,16 @@ class CreditMiddleware:
             # Calculate credits to deduct
             credits_amount = await self.calculate_action_cost(action_type, metadata)
 
-            # Deduct credits
-            success = await self.credit_service.deduct_credits(
+            # Deduct credits (raises ValueError on insufficient balance; a zero cost is a no-op)
+            await self.credit_service.deduct_credits(
                 tenant_id=tenant_id,
-                user_id=user_id,
-                agent_id=agent_id,
                 amount=credits_amount,
-                action_type=action_type,
-                metadata=metadata,
+                transaction_type=TransactionType.USAGE,
+                description=f"Credit deduction for {action_type.value}",
+                reference_id=agent_id,
+                reference_type="agent" if agent_id else None,
             )
-
-            if not success:
-                logger.warning(f"Failed to deduct credits for tenant {tenant_id}, action: {action_type.value}")
-
-            return success
+            return True
 
         except Exception as e:
             logger.error(f"Error deducting credits: {str(e)}")

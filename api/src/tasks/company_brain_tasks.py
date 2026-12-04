@@ -80,16 +80,25 @@ def company_brain_consume_active_streams_task(self) -> dict[str, Any]:
     """
     import asyncio
 
+    from sqlalchemy import select
+
     from src.models.data_source import DataSource, DataSourceStatus
+    from src.models.knowledge_base import KnowledgeBase
 
     db = SessionLocal()
     try:
+        # SECURITY: only consume a KB stream for data sources of the KB's own tenant, so a
+        # foreign-tenant data source pointing at the KB can't read (and ack) its events.
         sources = (
             db.query(DataSource.id, DataSource.tenant_id, DataSource.knowledge_base_id, DataSource.type)
             .filter(
                 DataSource.status == DataSourceStatus.ACTIVE,
                 DataSource.sync_enabled.is_(True),
                 DataSource.knowledge_base_id.isnot(None),
+                DataSource.tenant_id
+                == select(KnowledgeBase.tenant_id)
+                .where(KnowledgeBase.id == DataSource.knowledge_base_id)
+                .scalar_subquery(),
             )
             .all()
         )

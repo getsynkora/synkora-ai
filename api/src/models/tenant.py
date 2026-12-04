@@ -486,6 +486,33 @@ class Account(BaseModel, StatusMixin):
         comment="Email verification sent timestamp",
     )
 
+    email_verified_at = Column(
+        String(50),
+        nullable=True,
+        comment="When ownership of the current email address was last proven (verification link, reset link, verified IdP)",
+    )
+
+    # Two-step email change: `email` only changes once the link sent to the new address is confirmed
+    pending_email = Column(
+        String(255),
+        nullable=True,
+        index=True,
+        comment="Requested new email address, awaiting confirmation",
+    )
+
+    pending_email_token = Column(
+        String(255),
+        nullable=True,
+        index=True,
+        comment="SHA-256 of the email-change confirmation token",
+    )
+
+    pending_email_expires_at = Column(
+        String(50),
+        nullable=True,
+        comment="Email-change confirmation token expiration timestamp",
+    )
+
     # Relationships
     tenant_memberships = relationship(
         "TenantAccountJoin",

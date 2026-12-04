@@ -34,10 +34,11 @@ async def _get_youtube_api_key(runtime_context: Any) -> str:
 
     from src.models.agent_tool import AgentTool
     from src.models.oauth_app import OAuthApp
-    from src.models.user_oauth_token import UserOAuthToken
+    from src.services.agents.credential_resolver import CredentialResolver
     from src.services.agents.security import decrypt_value
 
     db = runtime_context.db_session
+    resolver = CredentialResolver(runtime_context)
 
     result = await db.execute(
         select(AgentTool).filter(
@@ -54,7 +55,7 @@ async def _get_youtube_api_key(runtime_context: Any) -> str:
         )
 
     result = await db.execute(
-        select(OAuthApp).filter(
+        resolver.oauth_apps_query().filter(
             OAuthApp.id == agent_tool.oauth_app_id,
             OAuthApp.provider.ilike("youtube"),
             OAuthApp.is_active,
@@ -65,8 +66,9 @@ async def _get_youtube_api_key(runtime_context: Any) -> str:
     if not oauth_app:
         raise ValueError("No active YouTube OAuth app found")
 
-    result = await db.execute(select(UserOAuthToken).filter(UserOAuthToken.oauth_app_id == oauth_app.id))
-    user_token = result.scalar_one_or_none()
+    # Personal token only for the authenticated account that connected it; anonymous
+    # widget/channel callers fall through to the app-level (tenant) token below.
+    user_token = await resolver.get_personal_token_record(oauth_app.id, db=db)
 
     if user_token and user_token.access_token:
         return decrypt_value(user_token.access_token)

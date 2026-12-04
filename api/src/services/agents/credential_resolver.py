@@ -37,7 +37,7 @@ class CredentialResolver:
                              May also contain user_id for user-level token resolution
         """
         self.context = runtime_context
-        self.db = runtime_context.db_session
+        self.db = getattr(runtime_context, "db_session", None)
 
     async def _get_user_token_record(self, oauth_app_id: int) -> Any | None:
         """Resolve only the current tenant member's personal connection."""
@@ -81,6 +81,25 @@ class CredentialResolver:
             )
         )
         return result.scalar_one_or_none()
+
+    def oauth_apps_query(self):
+        """OAuthApp select for tool-local credential lookups: the tenant's own apps and platform apps.
+
+        Platform apps are shared on purpose (e.g. a platform weather or maps key an operator provides for every
+        tenant), so unlike ``_oauth_apps`` they are accepted with their key. Another tenant's app never is.
+        """
+        from sqlalchemy import false
+
+        from src.models.oauth_app import OAuthApp
+
+        tenant_id = getattr(self.context, "tenant_id", None)
+        if not tenant_id:
+            return select(OAuthApp).where(false())
+        return select(OAuthApp).where((OAuthApp.tenant_id == tenant_id) | OAuthApp.is_platform_app.is_(True))
+
+    async def get_personal_token_record(self, oauth_app_id: int, *, db=None):
+        """The authenticated caller's own UserOAuthToken, or None (anonymous/channel callers never get one)."""
+        return await self._get_personal_provider_token_record(oauth_app_id, db=db)
 
     @staticmethod
     def _resolve_user_token_value(value: str | None) -> str | None:

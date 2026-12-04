@@ -7,7 +7,8 @@ interface AuthState {
   user: User | null
   isAuthenticated: boolean
   isLoading: boolean
-  signIn: (email: string, password: string) => Promise<void>
+  // mfaSetupRequired: the workspace requires 2FA and the session may only be used to set it up
+  signIn: (email: string, password: string) => Promise<{ mfaSetupRequired: boolean }>
   signUp: (email: string, password: string, name: string, interfaceLanguage?: string) => Promise<void>
   signOut: () => Promise<void>
   fetchUser: () => Promise<void>
@@ -33,7 +34,18 @@ export const useAuthStore = create<AuthState>((set) => ({
           expires_in: data.expires_in
         })
       }
+      const mfaSetupRequired = data.mfa_setup_required === true
+      if (typeof window !== 'undefined') {
+        try {
+          // Read by the sign-in page so it sends the user to 2FA setup instead of the dashboard
+          if (mfaSetupRequired) sessionStorage.setItem('mfa_setup_required', '1')
+          else sessionStorage.removeItem('mfa_setup_required')
+        } catch {
+          // sessionStorage unavailable
+        }
+      }
       set({ user: data.account, isAuthenticated: true })
+      return { mfaSetupRequired }
     } finally {
       set({ isLoading: false })
     }

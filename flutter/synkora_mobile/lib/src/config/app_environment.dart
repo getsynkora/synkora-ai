@@ -23,10 +23,19 @@ class AppEnvironment {
   static String resolveApiBaseUrl({
     String configuredApiUrl = '',
     required bool isAndroid,
+    bool isRelease = kReleaseMode,
   }) {
     final baseUrl = configuredApiUrl.isNotEmpty
         ? configuredApiUrl
         : _defaultApiUrl(isAndroid: isAndroid);
+
+    // The http defaults below are for local development. A release build must be
+    // given an https API (--dart-define=SYNKORA_API_URL=https://...).
+    if (isRelease && Uri.tryParse(baseUrl)?.scheme != 'https') {
+      throw StateError(
+        'SYNKORA_API_URL must be an https URL in release builds',
+      );
+    }
 
     return _normalize(baseUrl);
   }

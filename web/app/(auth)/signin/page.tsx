@@ -6,10 +6,42 @@ import Link from 'next/link'
 import toast from 'react-hot-toast'
 import { useAuth } from '@/lib/hooks/useAuth'
 import { secureStorage } from '@/lib/auth/secure-storage'
+import { safeRedirect } from '@/lib/utils/safe-url'
 import { SocialLoginButton } from '@/components/social-auth'
 import AuthPageFrame from '@/components/auth/AuthPageFrame'
 import { Bot, Layers3, Shield, Workflow } from 'lucide-react'
 import { useTranslations } from 'next-intl'
+
+// Where 2FA is set up. A session flagged mfa_setup_required may only do that until 2FA is on.
+const MFA_SETUP_PATH = '/settings/profile?mfa_setup=required'
+const MFA_SETUP_FLAG = 'mfa_setup_required'
+
+// Sign-in refusal codes the backend puts on the callback URL (?login=error&code=...)
+const LOGIN_ERROR_KEYS: Record<string, string> = {
+  state_mismatch: 'errorStateMismatch',
+  saml_required: 'errorSamlRequired',
+  ip_not_allowed: 'errorIpNotAllowed',
+  policy_denied: 'errorPolicyDenied',
+  mfa_setup_required: 'mfaSetupRequired',
+  '2fa_required_for_role': 'errorTwoFactorRequiredForRole',
+}
+
+function markMfaSetup(required: boolean) {
+  try {
+    if (required) sessionStorage.setItem(MFA_SETUP_FLAG, '1')
+    else sessionStorage.removeItem(MFA_SETUP_FLAG)
+  } catch {
+    // sessionStorage unavailable: the redirect below still happens
+  }
+}
+
+function mfaSetupPending(): boolean {
+  try {
+    return sessionStorage.getItem(MFA_SETUP_FLAG) === '1'
+  } catch {
+    return false
+  }
+}
 
 function SignInContent() {
   const t = useTranslations('auth.signin')
@@ -21,13 +53,13 @@ function SignInContent() {
   const router = useRouter()
   const searchParams = useSearchParams()
 
-  // Get redirect URL from query params
+  // Get redirect URL from query params (only same-origin in-app paths are honoured)
   const redirectUrl = searchParams.get('redirect')
 
   // Redirect to dashboard if already authenticated
   useEffect(() => {
     if (!isLoading && isAuthenticated) {
-      router.replace(redirectUrl ? decodeURIComponent(redirectUrl) : '/agents')
+      router.replace(mfaSetupPending() ? MFA_SETUP_PATH : safeRedirect(redirectUrl, '/agents'))
     }
   }, [isAuthenticated, isLoading, redirectUrl, router])
 
@@ -46,8 +78,15 @@ function SignInContent() {
         })
         .then(({ access_token, expires_in }) => {
           secureStorage.storeTokens({ access_token, expires_in })
+          if (searchParams.get('mfa_setup_required') === '1') {
+            // The workspace requires 2FA: this session can only be used to set it up
+            markMfaSetup(true)
+            window.location.href = MFA_SETUP_PATH
+            return
+          }
+          markMfaSetup(false)
           toast.success(t('successWithProvider', { provider: provider ?? '' }))
-          window.location.href = redirectUrl ? decodeURIComponent(redirectUrl) : '/agents'
+          window.location.href = safeRedirect(redirectUrl, '/agents')
         })
         .catch(() => {
           const msg = t('failedRetry')
@@ -55,6 +94,15 @@ function SignInContent() {
           toast.error(msg)
         })
     } else if (loginStatus === 'error') {
+      const key = LOGIN_ERROR_KEYS[searchParams.get('code') ?? '']
+      const message = key ? t(key) : searchParams.get('message') || t('socialFailed')
+      toast.error(message)
+      setError(message)
+    } else if (loginStatus === '2fa_required') {
+      const message = t('twoFactorRequired')
+      toast.error(message)
+      setError(message)
+    } else if (loginStatus === 'account_exists') {
       const message = searchParams.get('message') || t('socialFailed')
       toast.error(message)
       setError(message)
@@ -78,16 +126,26 @@ function SignInContent() {
     setIsSubmitting(true)
 
     try {
-      await signIn(email, password)
+      const { mfaSetupRequired } = await signIn(email, password)
+      if (mfaSetupRequired) {
+        // The workspace requires 2FA: this session can only be used to set it up
+        toast(t('mfaSetupRequired'), { duration: 8000 })
+        router.push(MFA_SETUP_PATH)
+        return
+      }
       toast.success(t('success'))
       // Redirect to original page or default to dashboard
-      const targetUrl = redirectUrl ? decodeURIComponent(redirectUrl) : '/dashboard'
+      const targetUrl = safeRedirect(redirectUrl, '/dashboard')
       router.push(targetUrl)
     } catch (err: any) {
-      const errorMessage = err.response?.data?.detail
-        ? (typeof err.response.data.detail === 'string'
-            ? err.response.data.detail
-            : t('invalidCredentials'))
+      const detail = err.response?.data?.detail
+      const detailKey = detail && typeof detail === 'object' ? LOGIN_ERROR_KEYS[detail.code ?? ''] : undefined
+      const errorMessage = detail
+        ? (typeof detail === 'string'
+            ? detail
+            : detailKey
+              ? t(detailKey)
+              : t('invalidCredentials'))
         : err.message || t('failed')
       setError(errorMessage)
       toast.error(errorMessage)

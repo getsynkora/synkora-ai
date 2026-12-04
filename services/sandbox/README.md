@@ -40,3 +40,22 @@ It also executes the readiness self-test and generates the service OpenAPI schem
 The API sends a 60-second HMAC capability bound to the tenant and conversation
 workspace in `X-Sandbox-Key`; the service rejects the raw signing key, expired
 capabilities and capabilities for other workspaces. Deploy API and sandbox together.
+
+## Resource limits
+
+Every command runs with per-exec limits (set to `0` to disable one):
+
+| Setting | Default | Meaning |
+|---------|---------|---------|
+| `SANDBOX_RLIMIT_NPROC` | 1024 | processes + threads inside one sandbox (applied inside via `prlimit`, so it is a fork-bomb cap for that sandbox only) |
+| `SANDBOX_RLIMIT_AS_MB` | 4096 | address space per process |
+| `SANDBOX_RLIMIT_FSIZE_MB` | 2048 | largest single file a command may write |
+| `SANDBOX_RLIMIT_NOFILE` | 4096 | open file descriptors per process |
+| `SANDBOX_RLIMIT_CPU_SECONDS` | 7200 | CPU time per process (wall time is bounded by the request timeout) |
+| `SANDBOX_TMPFS_MB` | 1024 | size of the private `/tmp` (needs bwrap `--size`) |
+| `SANDBOX_MAX_CONCURRENT_EXEC_PER_TENANT` | half of `SANDBOX_MAX_CONCURRENT_EXEC`, min 1 | exec slots one tenant may hold at once |
+
+Core dumps are disabled. `--size` and `--disable-userns` (no nested user namespaces) are used
+when the installed bwrap supports them; `--disable-userns` is additionally probed at first use
+and skipped with a warning if the container runtime does not allow it. File APIs refuse to write
+inside any `.git` directory.

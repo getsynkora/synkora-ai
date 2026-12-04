@@ -13,7 +13,7 @@ from src.core.database import get_async_db
 from src.middleware.auth_middleware import get_current_account, get_current_tenant_id
 from src.models import Account
 from src.services.integrations.email_service import EmailService
-from src.services.integrations.integration_config_service import IntegrationConfigService
+from src.services.integrations.integration_config_service import IntegrationConfigService, mask_config_data
 from src.services.permissions.permission_service import PermissionService
 
 router = APIRouter(prefix="/console/api/integration-configs", tags=["integration-configs"])
@@ -46,6 +46,16 @@ async def check_integration_permission(
     return None
 
 
+def _is_platform(config) -> bool:
+    return bool(config.is_platform_config) or config.tenant_id is None
+
+
+async def _is_platform_owner(current_account: Account, tenant_id: UUID, db: AsyncSession) -> bool:
+    return await PermissionService(db).check_permission(
+        account_id=UUID(str(current_account.id)), tenant_id=tenant_id, resource="platform", action="read"
+    )
+
+
 @router.get("")
 async def list_configs(
     integration_type: str | None = None,
@@ -58,11 +68,7 @@ async def list_configs(
     # Check permission
     await check_integration_permission("read", current_account, tenant_id, db)
 
-    # Check if user is Platform Owner
-    permission_service = PermissionService(db)
-    is_platform_owner = await permission_service.check_permission(
-        account_id=UUID(str(current_account.id)), tenant_id=tenant_id, resource="platform", action="read"
-    )
+    is_platform_owner = await _is_platform_owner(current_account, tenant_id, db)
 
     service = IntegrationConfigService(db)
 
@@ -70,7 +76,7 @@ async def list_configs(
 
     # Filter out platform configs if user is not Platform Owner
     if not is_platform_owner:
-        configs = [config for config in configs if not config.is_platform_config]
+        configs = [config for config in configs if not _is_platform(config)]
 
     return [
         {
@@ -103,10 +109,10 @@ async def get_active_config(
 
     config = await service.get_active_config(tenant_id=tenant_id, integration_type=integration_type, provider=provider)
 
-    if not config:
+    # Platform configs (the tenant fallback) hold platform secrets: only platform owners may see them
+    if not config or (_is_platform(config) and not await _is_platform_owner(current_account, tenant_id, db)):
         raise HTTPException(status_code=404, detail="No active configuration found")
 
-    # Get decrypted config data using public method
     config_data = await service.get_active_config_data(
         tenant_id=tenant_id, integration_type=integration_type, provider=provider
     )
@@ -115,7 +121,7 @@ async def get_active_config(
         "id": str(config.id),
         "integration_type": config.integration_type,
         "provider": config.provider,
-        "config_data": config_data,
+        "config_data": mask_config_data(config_data),
         "is_active": config.is_active,
         "is_default": config.is_default,
         "is_platform_config": config.is_platform_config,
@@ -138,7 +144,7 @@ async def get_config(
         raise HTTPException(status_code=404, detail="Configuration not found")
 
     # Check permission based on config type
-    if config.is_platform_config:
+    if _is_platform(config):
         # Only Platform Owners can access platform configs
         await check_integration_permission("read", current_account, tenant_id, db, is_platform_config=True)
     else:
@@ -154,7 +160,7 @@ async def get_config(
         "id": str(config.id),
         "integration_type": config.integration_type,
         "provider": config.provider,
-        "config_data": config_data,
+        "config_data": mask_config_data(config_data),
         "is_active": config.is_active,
         "is_default": config.is_default,
         "is_platform_config": config.is_platform_config,
@@ -219,19 +225,22 @@ async def update_config(
         raise HTTPException(status_code=404, detail="Configuration not found")
 
     # Check permission based on config type
-    await check_integration_permission("update", current_account, tenant_id, db, config.is_platform_config)
+    await check_integration_permission("update", current_account, tenant_id, db, _is_platform(config))
 
     # Check ownership for tenant configs
-    if not config.is_platform_config and str(config.tenant_id) != str(tenant_id):
+    if not _is_platform(config) and str(config.tenant_id) != str(tenant_id):
         raise HTTPException(status_code=403, detail="Unauthorized")
 
     # Update config
-    updated_config = await service.update_config(
-        config_id=config_id,
-        config_data=data.get("config_data"),
-        is_active=data.get("is_active"),
-        is_default=data.get("is_default"),
-    )
+    try:
+        updated_config = await service.update_config(
+            config_id=config_id,
+            config_data=data.get("config_data"),
+            is_active=data.get("is_active"),
+            is_default=data.get("is_default"),
+        )
+    except ValueError as e:  # e.g. a masked placeholder sent for a secret that has no stored value
+        raise HTTPException(status_code=400, detail=str(e))
 
     if not updated_config:
         raise HTTPException(status_code=500, detail="Failed to update configuration")
@@ -256,10 +265,10 @@ async def delete_config(
         raise HTTPException(status_code=404, detail="Configuration not found")
 
     # Check permission based on config type
-    await check_integration_permission("delete", current_account, tenant_id, db, config.is_platform_config)
+    await check_integration_permission("delete", current_account, tenant_id, db, _is_platform(config))
 
     # Check ownership for tenant configs
-    if not config.is_platform_config and str(config.tenant_id) != str(tenant_id):
+    if not _is_platform(config) and str(config.tenant_id) != str(tenant_id):
         raise HTTPException(status_code=403, detail="Unauthorized")
 
     # Delete config
@@ -291,8 +300,10 @@ async def test_specific_config(
     if not config:
         raise HTTPException(status_code=404, detail="Configuration not found")
 
-    # Check permission
-    if not config.is_platform_config and str(config.tenant_id) != str(tenant_id):
+    # Platform configs: platform owners only. Tenant configs: must belong to the caller's tenant.
+    if _is_platform(config):
+        await check_integration_permission("read", current_account, tenant_id, db, is_platform_config=True)
+    elif str(config.tenant_id) != str(tenant_id):
         raise HTTPException(status_code=403, detail="Unauthorized")
 
     # Only support email testing for now

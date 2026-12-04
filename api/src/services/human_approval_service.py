@@ -673,9 +673,4 @@ class HumanApprovalService:
                 "channel": approval.notification_channel,
             },
         }
-        # TODO: SECURITY — broadcast() sends to ALL connected WebSocket clients across all
-        # tenants. The connection_manager needs a tenant-scoped broadcast method (e.g.
-        # broadcast_to_tenant(tenant_id, message)) so approval events are not leaked to
-        # other tenants' dashboards. Currently the frontend filters by agent_name, but
-        # the raw event data (approval_id, tool_name) is still visible on the wire.
-        await connection_manager.broadcast(message)
+        await connection_manager.broadcast(message, tenant_id=approval.tenant_id)

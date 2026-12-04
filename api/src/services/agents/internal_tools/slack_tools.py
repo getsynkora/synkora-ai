@@ -116,6 +116,18 @@ async def _get_typesafe_client(runtime_context: dict[str, Any] | None) -> Any | 
         return None
 
 
+def _storage_tenant(runtime_context: Any, config: dict[str, Any] | None) -> str | None:
+    """Verified tenant of this agent run, scoping access to our own storage (None if unknown)."""
+    from uuid import UUID
+
+    context = runtime_context or (config or {}).get("_runtime_context")
+    tenant = context.get("tenant_id") if isinstance(context, dict) else getattr(context, "tenant_id", None)
+    try:
+        return str(UUID(str(tenant))) if tenant else None
+    except ValueError:
+        return None
+
+
 def _resolve_thread_ts(thread_ts: str | None, runtime_context: dict[str, Any] | None) -> str | None:
     """Fall back to the triggering message's thread when the LLM omits thread_ts.
 
@@ -932,6 +944,7 @@ async def _heal_unreachable_image_blocks(
     client: AsyncWebClient,
     channel_id: str,
     thread_ts: str | None,
+    tenant: str | None = None,
 ) -> list[dict[str, Any]] | None:
     """On invalid_blocks "downloading image failed" errors, re-upload any failing
     image block that points at our own storage as a file attachment instead, and
@@ -963,7 +976,7 @@ async def _heal_unreachable_image_blocks(
         if not image_url:
             continue
 
-        content = await s3.download_if_own_url(image_url)
+        content = await s3.download_if_own_url(image_url, tenant=tenant)
         if content is None:
             continue
 
@@ -1054,7 +1067,9 @@ async def internal_slack_post_blocks(
             # whole message with invalid_blocks. Self-heal: fetch the image ourselves
             # (it's our own storage), upload it as a file attachment instead, drop the
             # failing image block(s), and retry with the rest of the message.
-            healed_blocks = await _heal_unreachable_image_blocks(blocks_list, e, client, channel_id, thread_ts)
+            healed_blocks = await _heal_unreachable_image_blocks(
+                blocks_list, e, client, channel_id, thread_ts, tenant=_storage_tenant(runtime_context, config)
+            )
             if healed_blocks is None:
                 raise
             response = await client.chat_postMessage(
@@ -1139,7 +1154,9 @@ async def internal_slack_upload_file(
             # detect our own storage first and fetch bytes directly via the S3 client.
             own_bytes: bytes | None = None
             try:
-                own_bytes = await get_s3_storage().download_if_own_url(file_url)
+                own_bytes = await get_s3_storage().download_if_own_url(
+                    file_url, tenant=_storage_tenant(runtime_context, config)
+                )
             except Exception:
                 own_bytes = None
 

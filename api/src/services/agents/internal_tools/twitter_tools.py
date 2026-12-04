@@ -70,11 +70,12 @@ async def _get_twitter_credentials(
 
     from src.models.agent_tool import AgentTool
     from src.models.oauth_app import OAuthApp
-    from src.models.user_oauth_token import UserOAuthToken
+    from src.services.agents.credential_resolver import CredentialResolver
     from src.services.agents.security import decrypt_value, encrypt_value
     from src.services.oauth.twitter_oauth import TwitterOAuth
 
     db = runtime_context.db_session
+    resolver = CredentialResolver(runtime_context)
 
     # Get agent tool configuration
     result = await db.execute(
@@ -91,7 +92,7 @@ async def _get_twitter_credentials(
 
     # Get OAuth app
     result = await db.execute(
-        select(OAuthApp).filter(
+        resolver.oauth_apps_query().filter(
             OAuthApp.id == agent_tool.oauth_app_id,
             OAuthApp.provider.ilike("twitter"),
             OAuthApp.is_active,
@@ -107,11 +108,9 @@ async def _get_twitter_credentials(
     # ------------------------------------------------------------------ #
     # 1. User-level token (preferred — has user context for write ops)
     # ------------------------------------------------------------------ #
-    token_query = select(UserOAuthToken).filter(UserOAuthToken.oauth_app_id == oauth_app.id)
-    if runtime_context.user_id:
-        token_query = token_query.filter(UserOAuthToken.account_id == runtime_context.user_id)
-    result = await db.execute(token_query.limit(1))
-    user_token = result.scalar_one_or_none()
+    # Personal token only for the authenticated account that connected it; anonymous
+    # widget/channel callers fall through to the app-level (tenant) token below.
+    user_token = await resolver.get_personal_token_record(oauth_app.id, db=db)
 
     if user_token and user_token.access_token:
         if _is_token_expired(user_token.token_expires_at) and user_token.refresh_token:

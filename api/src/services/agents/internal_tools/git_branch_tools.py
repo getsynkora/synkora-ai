@@ -13,6 +13,8 @@ from .git_helpers import (
     async_path_exists,
     async_run_git_command,
     async_validate_repo_path,
+    git_ref_error,
+    git_remote_error,
 )
 
 logger = logging.getLogger(__name__)
@@ -41,6 +43,9 @@ async def internal_git_create_branch(
 
         if not await async_path_exists(repo_path, config):
             return {"success": False, "error": f"Repository path does not exist: {repo_path}"}
+
+        if ref_error := git_ref_error(branch_name) or git_ref_error(from_branch, "source branch"):
+            return {"success": False, "error": ref_error}
 
         logger.info(f"Fetching latest changes in {repo_path}")
         fetch_result = await async_run_git_command(["git", "fetch", "origin"], repo_path, config)
@@ -71,6 +76,8 @@ async def internal_git_create_branch(
             )
             if head_ref["success"]:
                 detected = head_ref["output"].strip().replace("refs/remotes/", "")
+                if git_ref_error(detected):
+                    return {"success": False, "error": "Could not determine a valid source branch"}
                 logger.info(f"'{source_branch}' not found; using detected default '{detected}'")
                 source_branch = detected
             else:
@@ -125,6 +132,9 @@ async def internal_git_switch_branch(
 
         if not await async_path_exists(repo_path, config):
             return {"success": False, "error": f"Repository path does not exist: {repo_path}"}
+
+        if ref_error := git_ref_error(branch_name):
+            return {"success": False, "error": ref_error}
 
         result = await async_run_git_command(["git", "checkout", branch_name], repo_path, config)
         if not result["success"]:
@@ -226,6 +236,11 @@ async def internal_git_pull_changes(
 
         if not await async_path_exists(repo_path, config):
             return {"success": False, "error": f"Repository path does not exist: {repo_path}"}
+
+        if remote_error := git_remote_error(remote):
+            return {"success": False, "error": remote_error}
+        if branch and (ref_error := git_ref_error(branch)):
+            return {"success": False, "error": ref_error}
 
         command = ["git", "pull", remote]
         if branch:

@@ -88,6 +88,23 @@ async def trigger_compilation(
     if not kb:
         raise HTTPException(status_code=404, detail="Knowledge base not found")
 
+    if body.llm_config_id:
+        # SECURITY: only LLM configs of this tenant's own agents may be used (their API key is spent).
+        from src.models.agent import Agent
+        from src.models.agent_llm_config import AgentLLMConfig
+
+        try:
+            llm_config_uuid = uuid.UUID(body.llm_config_id)
+        except ValueError:
+            raise HTTPException(status_code=404, detail="LLM configuration not found")
+        owned = await db.execute(
+            select(AgentLLMConfig.id)
+            .join(Agent, AgentLLMConfig.agent_id == Agent.id)
+            .filter(AgentLLMConfig.id == llm_config_uuid, Agent.tenant_id == tenant_id)
+        )
+        if owned.scalar_one_or_none() is None:
+            raise HTTPException(status_code=404, detail="LLM configuration not found")
+
     compile_single_knowledge_wiki.delay(kb_id, str(tenant_id), body.llm_config_id)
 
     return {"status": "queued", "message": "Compilation started in the background. Refresh the page in a moment."}

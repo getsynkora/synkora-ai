@@ -353,11 +353,13 @@ class TestStripeCheckoutMetadata:
 class TestFulfillGuestSubscription:
     @pytest.mark.asyncio
     async def test_creates_active_subscription_and_returns_token(self, mock_db, mock_pricing):
+        # Idempotency lookup: no subscription has recorded this checkout session yet.
         result_mock = MagicMock()
-        result_mock.scalar_one_or_none.return_value = mock_pricing
+        result_mock.scalar_one_or_none.return_value = None
         mock_db.execute.return_value = result_mock
 
         fake_session = {
+            "payment_status": "paid",
             "metadata": {
                 "agent_id": str(uuid4()),
                 "pricing_id": str(mock_pricing.id),
@@ -386,3 +388,51 @@ class TestFulfillGuestSubscription:
         assert sub.guest_token_hash is not None
         assert sub.guest_token_hash != raw_token  # must be hashed
         assert sub.guest_token_hash == _hash_token(raw_token)
+
+    @pytest.mark.asyncio
+    async def test_refuses_unpaid_session(self, mock_db, mock_pricing):
+        fake_session = {
+            "payment_status": "unpaid",
+            "metadata": {
+                "agent_id": str(uuid4()),
+                "pricing_id": str(mock_pricing.id),
+                "tier": "DAILY",
+                "guest_email": "guest@example.com",
+                "amount_cents": "50",
+            },
+        }
+
+        with patch("src.services.billing.agent_user_subscription_service.stripe") as mock_stripe:
+            mock_stripe.checkout.Session.retrieve.return_value = fake_session
+            with pytest.raises(ValueError, match="not paid"):
+                await AgentUserSubscriptionService.fulfill_guest_subscription(
+                    stripe_session_id="cs_test_unpaid", db=mock_db
+                )
+
+        mock_db.add.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_already_fulfilled_session_is_skipped(self, mock_db, mock_pricing):
+        result_mock = MagicMock()
+        result_mock.scalar_one_or_none.return_value = uuid4()  # existing subscription id
+        mock_db.execute.return_value = result_mock
+
+        fake_session = {
+            "payment_status": "paid",
+            "metadata": {
+                "agent_id": str(uuid4()),
+                "pricing_id": str(mock_pricing.id),
+                "tier": "DAILY",
+                "guest_email": "guest@example.com",
+                "amount_cents": "50",
+            },
+        }
+
+        with patch("src.services.billing.agent_user_subscription_service.stripe") as mock_stripe:
+            mock_stripe.checkout.Session.retrieve.return_value = fake_session
+            result = await AgentUserSubscriptionService.fulfill_guest_subscription(
+                stripe_session_id="cs_test_dup", db=mock_db
+            )
+
+        assert result is None
+        mock_db.add.assert_not_called()

@@ -292,7 +292,7 @@ class TestBroadcast:
         await manager.connect(mock_ws2, user2, tenant_id)
 
         message = {"type": "broadcast", "data": {}}
-        await manager.broadcast(message)
+        await manager.broadcast(message, tenant_id=tenant_id)
 
         mock_ws1.send_json.assert_called_with(message)
         mock_ws2.send_json.assert_called_with(message)
@@ -315,7 +315,7 @@ class TestBroadcast:
         await manager.connect(mock_ws2, user2, tenant_id)
 
         message = {"type": "broadcast", "data": {}}
-        await manager.broadcast(message, exclude={user1})
+        await manager.broadcast(message, exclude={user1}, tenant_id=tenant_id)
 
         # User1 should NOT receive message
         # Check that send_json was called with broadcast message only for user2

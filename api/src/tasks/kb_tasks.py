@@ -150,13 +150,13 @@ async def _crawl_and_process_kb(
     import asyncio as _asyncio
     from urllib.parse import urljoin, urlparse
 
-    import httpx
     from bs4 import BeautifulSoup
     from sqlalchemy import select
 
     from src.core.database import create_celery_async_session
     from src.models.data_source import DataSource
     from src.services.data_sources.document_processor import DocumentProcessor
+    from src.services.security.public_http import fetch_public_url
     from src.services.security.url_validator import validate_url
 
     async_session_factory = create_celery_async_session()
@@ -178,7 +178,7 @@ async def _crawl_and_process_kb(
         )
     }
 
-    async def fetch_page(client: httpx.AsyncClient, page_url: str) -> dict[str, Any] | None:
+    async def fetch_page(page_url: str) -> dict[str, Any] | None:
         """Fetch and parse a single page. Returns doc dict or None on failure.
 
         Strategy:
@@ -187,6 +187,7 @@ async def _crawl_and_process_kb(
            stripping boilerplate) fall back to Jina Reader which handles JS-rendered
            SPAs and Cloudflare-protected sites.
         """
+        # Also gates the Jina fallback below, which receives this same URL.
         is_valid, err = validate_url(
             page_url, allowed_schemes=["http", "https"], block_private_ips=True, resolve_dns=True
         )
@@ -202,7 +203,8 @@ async def _crawl_and_process_kb(
         # --- Attempt 1: plain HTTP (fast, no JS) ---
         try:
             async with semaphore:
-                response = await client.get(page_url, follow_redirects=True, timeout=20)
+                # Pinned DNS + per-hop validation of every redirect (max 5 hops).
+                response = await fetch_public_url(page_url, timeout=20, headers=headers)
             if response.status_code >= 400:
                 logger.info(f"Plain HTTP {response.status_code} for {page_url} — trying Jina Reader")
                 _use_jina = True
@@ -314,44 +316,43 @@ async def _crawl_and_process_kb(
     total_processed = 0
     batch: list[dict[str, Any]] = []
 
-    async with httpx.AsyncClient(headers=headers) as client:
-        while queue and (total_processed + len(batch)) < max_pages:
-            # Build a round of concurrent fetches from the current queue
-            remaining = max_pages - total_processed - len(batch)
-            round_urls: list[str] = []
-            while queue and len(round_urls) < CRAWL_CONCURRENCY and len(round_urls) < remaining:
-                candidate = queue.pop(0)
-                if candidate not in visited:
-                    visited.add(candidate)
-                    round_urls.append(candidate)
+    while queue and (total_processed + len(batch)) < max_pages:
+        # Build a round of concurrent fetches from the current queue
+        remaining = max_pages - total_processed - len(batch)
+        round_urls: list[str] = []
+        while queue and len(round_urls) < CRAWL_CONCURRENCY and len(round_urls) < remaining:
+            candidate = queue.pop(0)
+            if candidate not in visited:
+                visited.add(candidate)
+                round_urls.append(candidate)
 
-            if not round_urls:
-                break
+        if not round_urls:
+            break
 
-            results = await _asyncio.gather(*[fetch_page(client, u) for u in round_urls])
+        results = await _asyncio.gather(*[fetch_page(u) for u in round_urls])
 
-            for doc in results:
-                if doc is None:
-                    continue
-                new_links = doc.pop("new_links", [])
-                batch.append(doc)
-                # Enqueue discovered links
-                for link in new_links:
-                    if link not in visited and len(queue) < max_pages * 2:
-                        queue.append(link)
+        for doc in results:
+            if doc is None:
+                continue
+            new_links = doc.pop("new_links", [])
+            batch.append(doc)
+            # Enqueue discovered links
+            for link in new_links:
+                if link not in visited and len(queue) < max_pages * 2:
+                    queue.append(link)
 
-            # Flush batch to DB when it reaches CRAWL_BATCH_SIZE or queue is empty
-            if len(batch) >= CRAWL_BATCH_SIZE or (not queue and batch):
-                logger.info(f"Processing batch of {len(batch)} pages for data_source={data_source_id}")
-                async with async_session_factory() as db:
-                    result = await db.execute(select(DataSource).filter(DataSource.id == data_source_id))
-                    ds = result.scalar_one_or_none()
-                    if ds:
-                        processor = DocumentProcessor(db)
-                        res = await processor.process_documents(data_source=ds, documents=batch)
-                        total_processed += res.get("documents_processed", len(batch))
-                        logger.info(f"Batch done: {res}")
-                batch = []
+        # Flush batch to DB when it reaches CRAWL_BATCH_SIZE or queue is empty
+        if len(batch) >= CRAWL_BATCH_SIZE or (not queue and batch):
+            logger.info(f"Processing batch of {len(batch)} pages for data_source={data_source_id}")
+            async with async_session_factory() as db:
+                result = await db.execute(select(DataSource).filter(DataSource.id == data_source_id))
+                ds = result.scalar_one_or_none()
+                if ds:
+                    processor = DocumentProcessor(db)
+                    res = await processor.process_documents(data_source=ds, documents=batch)
+                    total_processed += res.get("documents_processed", len(batch))
+                    logger.info(f"Batch done: {res}")
+            batch = []
 
     # Final partial batch
     if batch:

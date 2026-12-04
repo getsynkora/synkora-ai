@@ -6,7 +6,7 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 # ============================================================================
 # Common Types
@@ -96,12 +96,26 @@ class ThinkTimeConfig(BaseModel):
 # ============================================================================
 
 
+def validate_target_url(value: str | None) -> str | None:
+    """Load-test targets must be public http(s) URLs (no private, loopback or metadata hosts)."""
+    if value is None:
+        return value
+    from src.services.security.url_validator import validate_url
+
+    value = value.strip()
+    # DNS is resolved again in the controller and at script generation time.
+    is_valid, error = validate_url(value, allowed_schemes=["http", "https"], block_private_ips=True, resolve_dns=False)
+    if not is_valid:
+        raise ValueError(f"Invalid target_url: {error}")
+    return value
+
+
 class CreateLoadTestRequest(BaseModel):
     """Request for creating a load test."""
 
     name: str = Field(..., min_length=1, max_length=255, description="Test name")
     description: str | None = Field(None, description="Test description")
-    target_url: str = Field(..., min_length=1, description="AI agent endpoint URL")
+    target_url: str = Field(..., min_length=1, max_length=2048, description="AI agent endpoint URL")
     target_type: str = Field(
         default="openai_compatible",
         description="Target type: openai_compatible, anthropic, google, custom",
@@ -110,6 +124,8 @@ class CreateLoadTestRequest(BaseModel):
     request_config: dict[str, Any] = Field(default_factory=dict, description="Request configuration")
     load_config: LoadConfig = Field(default_factory=LoadConfig, description="Load configuration")
     proxy_config_id: UUID | None = Field(None, description="Link to proxy config")
+
+    _validate_target_url = field_validator("target_url")(validate_target_url)
 
 
 class UpdateLoadTestRequest(BaseModel):
@@ -124,6 +140,8 @@ class UpdateLoadTestRequest(BaseModel):
     load_config: dict[str, Any] | None = None
     proxy_config_id: UUID | None = None
     status: str | None = Field(None, description="Status: draft, ready")
+
+    _validate_target_url = field_validator("target_url")(validate_target_url)
 
 
 class LoadTestResponse(BaseModel):

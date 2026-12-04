@@ -7,6 +7,7 @@ from typing import Any
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.models.data_source import DataSource
+from src.services.data_sources.config_secrets import config_secret
 
 from .base_connector import BaseConnector
 
@@ -24,8 +25,9 @@ class DatadogConnector(BaseConnector):
             db: Database session
         """
         super().__init__(data_source, db)
-        self.api_key = self.config.get("api_key")
-        self.app_key = self.config.get("app_key")
+        self.config = data_source.config or {}
+        self.api_key = config_secret(self.config, "api_key")
+        self.app_key = config_secret(self.config, "app_key")
         self.site = self.config.get("site", "datadoghq.com")
         self.base_url = f"https://api.{self.site}"
 

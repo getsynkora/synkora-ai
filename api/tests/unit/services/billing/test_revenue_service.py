@@ -75,7 +75,8 @@ class TestRevenueService:
         assert result["success"] is False
         assert "Minimum payout amount" in result["message"]
 
-    async def test_process_payout_success_no_stripe(self, service, mock_db):
+    async def test_process_payout_without_stripe_account_marks_nothing_paid(self, service, mock_db):
+        """No connected account means no transfer, so the revenue must stay pending."""
         tenant_id = uuid4()
         mock_rev = MagicMock(creator_credits=3000)  # $60.00
         mock_rev.status = RevenueStatus.PENDING
@@ -87,11 +88,9 @@ class TestRevenueService:
 
         result = await service.process_payout(tenant_id)
 
-        assert result["success"] is True
-        assert result["amount"] == 60.0
-        assert mock_rev.status == RevenueStatus.PAID
-        assert mock_rev.payout_reference.startswith("PAYOUT-")
-        mock_db.commit.assert_called_once()
+        assert result["success"] is False
+        assert mock_rev.status == RevenueStatus.PENDING
+        mock_db.commit.assert_not_called()
 
     async def test_process_payout_stripe_success(self, service, mock_db):
         tenant_id = uuid4()
@@ -106,17 +105,28 @@ class TestRevenueService:
         with patch("src.services.billing.revenue_service.StripeService") as MockStripeService:
             mock_stripe = AsyncMock()
             MockStripeService.create = AsyncMock(return_value=mock_stripe)
-            mock_stripe.create_payout = AsyncMock(return_value={"success": True, "id": "tr_123"})
+            # The shape StripeService.create_payout really returns
+            mock_stripe.create_payout = AsyncMock(
+                return_value={"payout_id": "po_123", "status": "pending", "arrival_date": 1}
+            )
 
             result = await service.process_payout(tenant_id, stripe_account_id="acct_123")
 
             assert result["success"] is True
-            assert result["payout_reference"] == "tr_123"
+            assert result["payout_reference"] == "po_123"
+            assert mock_rev.status == RevenueStatus.PAID
+            assert mock_rev.payout_reference == "po_123"
+            mock_db.commit.assert_called_once()
             mock_stripe.create_payout.assert_called_once_with(account_id="acct_123", amount_cents=6000)
 
-    async def test_process_payout_stripe_failure(self, service, mock_db):
+    @pytest.mark.parametrize(
+        "payout_result",
+        [{}, {"success": True, "id": "tr_123"}, {"payout_id": "po_1", "status": "failed"}, None],
+    )
+    async def test_process_payout_without_confirmed_payout_marks_nothing_paid(self, service, mock_db, payout_result):
         tenant_id = uuid4()
         mock_rev = MagicMock(creator_credits=3000)
+        mock_rev.status = RevenueStatus.PENDING
         mock_result = MagicMock()
         mock_scalars = MagicMock()
         mock_scalars.all.return_value = [mock_rev]
@@ -126,12 +136,35 @@ class TestRevenueService:
         with patch("src.services.billing.revenue_service.StripeService") as MockStripeService:
             mock_stripe = AsyncMock()
             MockStripeService.create = AsyncMock(return_value=mock_stripe)
-            mock_stripe.create_payout = AsyncMock(return_value={"success": False, "error": "Failed"})
+            mock_stripe.create_payout = AsyncMock(return_value=payout_result)
 
             result = await service.process_payout(tenant_id, stripe_account_id="acct_123")
 
             assert result["success"] is False
             assert "Stripe payout failed" in result["message"]
+            assert mock_rev.status == RevenueStatus.PENDING
+            mock_db.commit.assert_not_called()
+
+    async def test_process_payout_stripe_error_marks_nothing_paid(self, service, mock_db):
+        tenant_id = uuid4()
+        mock_rev = MagicMock(creator_credits=3000)
+        mock_rev.status = RevenueStatus.PENDING
+        mock_result = MagicMock()
+        mock_scalars = MagicMock()
+        mock_scalars.all.return_value = [mock_rev]
+        mock_result.scalars.return_value = mock_scalars
+        mock_db.execute.return_value = mock_result
+
+        with patch("src.services.billing.revenue_service.StripeService") as MockStripeService:
+            mock_stripe = AsyncMock()
+            MockStripeService.create = AsyncMock(return_value=mock_stripe)
+            mock_stripe.create_payout = AsyncMock(side_effect=Exception("Failed to create payout: boom"))
+
+            result = await service.process_payout(tenant_id, stripe_account_id="acct_123")
+
+            assert result["success"] is False
+            assert mock_rev.status == RevenueStatus.PENDING
+            mock_db.commit.assert_not_called()
 
     async def test_get_revenue_analytics(self, service, mock_db):
         mock_summary = MagicMock()
