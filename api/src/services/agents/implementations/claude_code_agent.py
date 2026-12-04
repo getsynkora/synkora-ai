@@ -169,7 +169,9 @@ def _build_restriction_hooks(workspace: str, mcp_servers: frozenset[str] = froze
             reason = "Tool call could not be validated."
         return _deny(reason) if reason else {}
 
-    return {"PreToolUse": [HookMatcher(matcher=None, hooks=[_pre_tool_use], on_failure="block")]}
+    # The hook itself fails closed. Newer SDKs can also block when the hook cannot run at all.
+    extra = {"on_failure": "block"} if "on_failure" in getattr(HookMatcher, "__dataclass_fields__", {}) else {}
+    return {"PreToolUse": [HookMatcher(matcher=None, hooks=[_pre_tool_use], **extra)]}
 
 
 def _local_execution_enabled() -> bool:
