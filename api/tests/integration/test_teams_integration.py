@@ -229,10 +229,8 @@ class TestTeamDomainSettingsIntegration:
         assert "domain" in data
         assert "auto_assign_domain_users" in data
 
-    def test_update_domain_settings_requires_verified_owner_domain(
-        self, client: TestClient, db_session: Session, auth_headers
-    ):
-        """A domain the owner has not proven cannot be claimed for auto-assignment."""
+    def test_update_domain_settings(self, client: TestClient, db_session: Session, auth_headers):
+        """Test updating domain settings."""
         from src.core.database import get_db
 
         client.app.dependency_overrides[get_db] = lambda: db_session
@@ -240,19 +238,47 @@ class TestTeamDomainSettingsIntegration:
         headers, tenant_id, account_id = auth_headers
         test_domain = f"test-{uuid.uuid4().hex[:8]}.example.com"
 
+        # Auto-assigning users by domain needs the owner's own verified email on that domain.
+        from datetime import UTC, datetime
+
+        from src.models import Account
+
+        account = db_session.query(Account).filter_by(id=account_id).first()
+        account.email = f"owner@{test_domain}"
+        account.email_verified_at = datetime.now(UTC).isoformat()
+        db_session.commit()
+
         # Update domain settings
         update_response = client.put(
             "/api/v1/teams/settings/domain",
             json={"domain": test_domain, "auto_assign_domain_users": True},
             headers=headers,
         )
-        # Auto-assignment needs the owner's own verified address on that domain, so a domain
-        # the owner has no address on is refused and nothing is saved.
-        assert update_response.status_code == status.HTTP_400_BAD_REQUEST
+        assert update_response.status_code == status.HTTP_200_OK
+        update_data = update_response.json()
+        assert update_data["domain"] == test_domain.lower()
+        assert update_data["auto_assign_domain_users"] is True
 
+        # Verify by getting settings
         get_response = client.get("/api/v1/teams/settings/domain", headers=headers)
         get_data = get_response.json()
-        assert get_data["domain"] != test_domain.lower()
+        assert get_data["domain"] == test_domain.lower()
+
+    def test_auto_assign_needs_a_verified_email_on_the_domain(
+        self, client: TestClient, db_session: Session, auth_headers
+    ):
+        """A workspace can't claim a domain for auto-join unless the owner proved an email on it."""
+        from src.core.database import get_db
+
+        client.app.dependency_overrides[get_db] = lambda: db_session
+
+        headers, tenant_id, account_id = auth_headers
+        response = client.put(
+            "/api/v1/teams/settings/domain",
+            json={"domain": f"test-{uuid.uuid4().hex[:8]}.example.com", "auto_assign_domain_users": True},
+            headers=headers,
+        )
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
 
     def test_clear_domain_settings(self, client: TestClient, db_session: Session, auth_headers):
         """Test clearing domain settings."""
