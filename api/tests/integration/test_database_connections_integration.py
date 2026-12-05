@@ -105,7 +105,7 @@ class TestDatabaseConnectionsCRUDIntegration:
             f"/api/v1/database-connections/{connection_id}",
             json={
                 "name": f"{connection_name}_updated",
-                "host": "db.example.com",
+                "host": "8.8.8.8",
                 "port": 5433,
             },
             headers=headers,
@@ -113,7 +113,7 @@ class TestDatabaseConnectionsCRUDIntegration:
         assert update_response.status_code == status.HTTP_200_OK
         update_data = update_response.json()
         assert update_data["name"] == f"{connection_name}_updated"
-        assert update_data["host"] == "db.example.com"
+        assert update_data["host"] == "8.8.8.8"
         assert update_data["port"] == 5433
         # Status should be reset to pending since connection details changed
         assert update_data["status"] == "pending"

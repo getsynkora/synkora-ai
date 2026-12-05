@@ -65,15 +65,8 @@ class TestBotWorkersListIntegration:
             headers=headers,
         )
 
-        # Accept 200 (success) or 500 (Redis not available)
-        assert response.status_code in [status.HTTP_200_OK, status.HTTP_500_INTERNAL_SERVER_ERROR]
-
-        if response.status_code == status.HTTP_200_OK:
-            data = response.json()
-            assert "workers" in data
-            assert "total_workers" in data
-            assert "healthy_workers" in data
-            assert isinstance(data["workers"], list)
+        # Worker-pool routes are for platform admins; a workspace owner gets 403
+        assert response.status_code == status.HTTP_403_FORBIDDEN
 
 
 class TestBotWorkersCapacityIntegration:
@@ -89,16 +82,8 @@ class TestBotWorkersCapacityIntegration:
             headers=headers,
         )
 
-        # Accept 200 (success) or 500 (Redis not available)
-        assert response.status_code in [status.HTTP_200_OK, status.HTTP_500_INTERNAL_SERVER_ERROR]
-
-        if response.status_code == status.HTTP_200_OK:
-            data = response.json()
-            assert "total_capacity" in data
-            assert "active_bots" in data
-            assert "available_capacity" in data
-            assert "healthy_workers" in data
-            assert "total_workers" in data
+        # Worker-pool routes are for platform admins; a workspace owner gets 403
+        assert response.status_code == status.HTTP_403_FORBIDDEN
 
 
 class TestBotWorkersGetWorkerIntegration:
@@ -115,8 +100,8 @@ class TestBotWorkersGetWorkerIntegration:
             headers=headers,
         )
 
-        # Accept 404 (not found) or 500 (Redis not available)
-        assert response.status_code in [status.HTTP_404_NOT_FOUND, status.HTTP_500_INTERNAL_SERVER_ERROR]
+        # Worker-pool routes are for platform admins; a workspace owner gets 403
+        assert response.status_code == status.HTTP_403_FORBIDDEN
 
     @pytest.mark.asyncio
     async def test_get_worker_bots_not_found(self, async_client: AsyncClient, auth_headers):
@@ -129,12 +114,8 @@ class TestBotWorkersGetWorkerIntegration:
             headers=headers,
         )
 
-        # Accept 200 (empty list) or 404 (not found) or 500 (Redis not available)
-        assert response.status_code in [
-            status.HTTP_200_OK,
-            status.HTTP_404_NOT_FOUND,
-            status.HTTP_500_INTERNAL_SERVER_ERROR,
-        ]
+        # Worker-pool routes are for platform admins; a workspace owner gets 403
+        assert response.status_code == status.HTTP_403_FORBIDDEN
 
 
 class TestBotWorkersCleanupIntegration:
@@ -150,14 +131,8 @@ class TestBotWorkersCleanupIntegration:
             headers=headers,
         )
 
-        # Accept 200 (success) or 500 (Redis not available)
-        assert response.status_code in [status.HTTP_200_OK, status.HTTP_500_INTERNAL_SERVER_ERROR]
-
-        if response.status_code == status.HTTP_200_OK:
-            data = response.json()
-            assert data["success"] is True
-            assert "removed_workers" in data
-            assert "removed_count" in data
+        # Worker-pool routes are for platform admins; a workspace owner gets 403
+        assert response.status_code == status.HTTP_403_FORBIDDEN
 
 
 class TestBotDeploymentStatusIntegration:
@@ -174,13 +149,8 @@ class TestBotDeploymentStatusIntegration:
             headers=headers,
         )
 
-        # Accept 200 (success) or 500 (Redis not available)
-        assert response.status_code in [status.HTTP_200_OK, status.HTTP_500_INTERNAL_SERVER_ERROR]
-
-        if response.status_code == status.HTTP_200_OK:
-            data = response.json()
-            assert "bot_id" in data
-            assert "is_deployed" in data
+        # The bot must belong to the caller's workspace; an unknown bot is 404
+        assert response.status_code == status.HTTP_404_NOT_FOUND
 
 
 class TestBotWorkersSlackActivationIntegration:

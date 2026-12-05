@@ -229,8 +229,10 @@ class TestTeamDomainSettingsIntegration:
         assert "domain" in data
         assert "auto_assign_domain_users" in data
 
-    def test_update_domain_settings(self, client: TestClient, db_session: Session, auth_headers):
-        """Test updating domain settings."""
+    def test_update_domain_settings_requires_verified_owner_domain(
+        self, client: TestClient, db_session: Session, auth_headers
+    ):
+        """A domain the owner has not proven cannot be claimed for auto-assignment."""
         from src.core.database import get_db
 
         client.app.dependency_overrides[get_db] = lambda: db_session
@@ -244,15 +246,13 @@ class TestTeamDomainSettingsIntegration:
             json={"domain": test_domain, "auto_assign_domain_users": True},
             headers=headers,
         )
-        assert update_response.status_code == status.HTTP_200_OK
-        update_data = update_response.json()
-        assert update_data["domain"] == test_domain.lower()
-        assert update_data["auto_assign_domain_users"] is True
+        # Auto-assignment needs the owner's own verified address on that domain, so a domain
+        # the owner has no address on is refused and nothing is saved.
+        assert update_response.status_code == status.HTTP_400_BAD_REQUEST
 
-        # Verify by getting settings
         get_response = client.get("/api/v1/teams/settings/domain", headers=headers)
         get_data = get_response.json()
-        assert get_data["domain"] == test_domain.lower()
+        assert get_data["domain"] != test_domain.lower()
 
     def test_clear_domain_settings(self, client: TestClient, db_session: Session, auth_headers):
         """Test clearing domain settings."""
