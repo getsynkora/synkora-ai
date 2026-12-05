@@ -217,6 +217,63 @@ async def test_refused_interactive_message_falls_back_to_numbered_text(world):
     assert calls[-1]["text"]["body"] == "Pick\n\n1. Yes\n2. No\n\n" + fmt.NUMBER_HINT
 
 
+class ToolStream:
+    """The agent says something, uses a tool, then answers: the stream events the chat service emits."""
+
+    def __init__(self, before, after):
+        self.before, self.after = before, after
+
+    async def stream_agent_response(self, **kwargs):
+        for chunk in self.before:
+            yield "data: " + json.dumps({"type": "chunk", "content": chunk})
+        yield "data: " + json.dumps({"type": "tool_status", "tool_name": "lookup", "status": "started"})
+        yield "data: " + json.dumps({"type": "tool_status", "tool_name": "lookup", "status": "completed"})
+        yield "data: " + json.dumps({"type": "chunk", "content": self.after})
+
+
+async def test_what_the_agent_says_before_a_tool_goes_out_first_then_typing_shows_again(world):
+    agent = ToolStream(["Let me check ", "your order…"], "It shipped today.<options>Track|Menu</options>")
+    with patch.object(svc, "_get_whatsapp_chat_service", return_value=agent):
+        await world.service._process_message(world.bot, _message("where is it?", "wamid.7"), {})
+
+    replies = _replies(world.sent)
+    assert replies[0]["text"]["body"] == "Let me check your order…"
+    assert [b["reply"]["title"] for b in replies[1]["interactive"]["action"]["buttons"]] == ["Track", "Menu"]
+    assert "Let me check" not in replies[1]["interactive"]["body"]["text"]
+    progress_at = world.sent.index(replies[0])
+    typing_again = world.sent[progress_at + 1]
+    assert typing_again == {"status": "read", "message_id": "wamid.7", "typing_indicator": {"type": "text"}}
+
+
+async def test_a_tool_call_with_nothing_said_before_it_sends_no_progress(world):
+    agent = ToolStream([], "Done.")
+    with patch.object(svc, "_get_whatsapp_chat_service", return_value=agent):
+        await world.service._process_message(world.bot, _message("go"), {})
+    assert [r["text"]["body"] for r in _replies(world.sent)] == ["Done."]
+
+
+async def test_typing_is_shown_again_while_a_long_turn_runs(world, monkeypatch):
+    import asyncio
+
+    monkeypatch.setattr(svc, "TYPING_REFRESH_SECONDS", 0.01)
+
+    class SlowStream:
+        async def stream_agent_response(self, **kwargs):
+            await asyncio.sleep(0.05)
+            yield "data: " + json.dumps({"type": "chunk", "content": "Here you go."})
+
+    with patch.object(svc, "_get_whatsapp_chat_service", return_value=SlowStream()):
+        await world.service._process_message(world.bot, _message("hi", "wamid.9"), {})
+
+    typing = [p for p in world.sent if p.get("status") == "read"]
+    assert len(typing) >= 3  # marked read once, then shown again while the agent worked
+    reply_at = world.sent.index(_replies(world.sent)[-1])
+    count_after_reply = len(world.sent)
+    await asyncio.sleep(0.05)
+    assert len(world.sent) == count_after_reply  # stopped once the reply was ready
+    assert reply_at == count_after_reply - 1
+
+
 async def test_empty_agent_reply_says_sorry(world):
     agent = FakeStream("")
     with patch.object(svc, "_get_whatsapp_chat_service", return_value=agent):

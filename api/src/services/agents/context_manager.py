@@ -200,6 +200,7 @@ class ContextManager:
         messages: list[dict[str, str]],
         existing_summary: str | None = None,
         summary_message_count: int = 0,
+        current_message_count: int | None = None,
     ) -> bool:
         """
         Determine if messages should be summarized.
@@ -208,6 +209,8 @@ class ContextManager:
             messages: Current messages
             existing_summary: Existing summary if any
             summary_message_count: Message count when last summary was generated
+            current_message_count: The conversation's total message count, when ``messages`` is only its
+                latest part (a capped history load); compared with ``summary_message_count``
 
         Returns:
             True if summarization is recommended
@@ -229,7 +232,8 @@ class ContextManager:
             return False
 
         # If summary exists, check if incremental update is needed
-        messages_since_summary = current_count - summary_message_count
+        total_count = current_message_count if current_message_count is not None else current_count
+        messages_since_summary = total_count - summary_message_count
         if messages_since_summary >= self.config.incremental_threshold_messages:
             logger.info(
                 f"Incremental summarization needed: {messages_since_summary} messages "

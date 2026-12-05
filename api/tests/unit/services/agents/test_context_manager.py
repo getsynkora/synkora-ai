@@ -117,3 +117,19 @@ class TestMaybeSummarizeOldMessagesWithPruning:
         prompt = llm_client.generate_content.call_args[0][0]
         for i in range(4):
             assert f"msg {i}" in prompt
+
+
+@pytest.mark.unit
+class TestShouldSummarizeWithACappedHistory:
+    """The loaded history is capped (50 messages), so its length can't say how many arrived since the summary."""
+
+    def test_counts_new_messages_from_the_conversations_total(self):
+        manager = _manager()
+        history = _msgs(50)
+        assert not manager.should_summarize(history, "Summary", summary_message_count=62, current_message_count=64)
+        assert manager.should_summarize(history, "Summary", summary_message_count=62, current_message_count=67)
+
+    def test_without_a_total_the_history_length_is_used_as_before(self):
+        manager = _manager()
+        assert manager.should_summarize(_msgs(10), "Summary", summary_message_count=5)
+        assert not manager.should_summarize(_msgs(8), "Summary", summary_message_count=5)

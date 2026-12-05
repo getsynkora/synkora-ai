@@ -244,6 +244,59 @@ async def _chat_paused(tenant_id) -> bool:
         return False
 
 
+# Conversations whose summary is being refreshed in this process, and the tasks doing it (kept so they
+# aren't garbage-collected mid-run).
+_summaries_in_progress: set[str] = set()
+_summary_tasks: set[asyncio.Task] = set()
+
+
+def _schedule_summary_refresh(
+    *,
+    context_manager: ContextManager,
+    conversation_id: str,
+    messages: list[dict[str, str]],
+    existing_summary: str | None,
+    message_count: int,
+    llm_client: Any,
+    tenant_id: Any,
+) -> None:
+    """Write a new conversation summary after the turn, on its own database session. One at a time
+    per conversation; a failure only means the next turn tries again."""
+    if conversation_id in _summaries_in_progress:
+        return
+    _summaries_in_progress.add(conversation_id)
+
+    async def _refresh() -> None:
+        try:
+            from src.services.agents.context_relevance_pruner import resolve_typesafe_client_for_pruning
+            from src.services.agents.conversation_memory_service import get_conversation_memory_service
+
+            async with get_async_session_factory()() as session:
+                typesafe_client = await resolve_typesafe_client_for_pruning(tenant_id, session)
+                _recent, new_summary = await context_manager.maybe_summarize_old_messages(
+                    messages=messages,
+                    llm_client=llm_client,
+                    existing_summary=existing_summary,
+                    typesafe_client=typesafe_client,
+                )
+                if new_summary and new_summary != existing_summary:
+                    await get_conversation_memory_service(session).save_summary(
+                        conversation_id=conversation_id,
+                        summary=new_summary,
+                        message_count=message_count,
+                        token_count=context_manager.count_messages_tokens(messages),
+                    )
+                    logger.info(f"💾 Refreshed summary in the background for conversation {conversation_id}")
+        except Exception as e:
+            logger.warning(f"Background summary refresh failed for conversation {conversation_id}: {e}")
+        finally:
+            _summaries_in_progress.discard(conversation_id)
+
+    task = asyncio.create_task(_refresh())
+    _summary_tasks.add(task)
+    task.add_done_callback(_summary_tasks.discard)
+
+
 class ChatStreamService:
     """Orchestrates chat streaming for agents."""
 
@@ -2402,82 +2455,58 @@ class ChatStreamService:
 
             context_manager = ContextManager(context_config)
 
-            # Try to get cached summary for this conversation
+            # The summary text may come from the cache, but how far it reaches always comes from the
+            # conversation row: the loaded history is capped, so its length can't say how many messages
+            # arrived since the last summary.
             conversation_summary = None
             summary_message_count = 0
+            total_message_count = len(conversation_history)
             cache_service = get_conversation_cache()
 
             if conversation_id:
-                # Try cache first
                 conversation_summary = await cache_service.get_conversation_summary(conversation_id)
+                try:
+                    from uuid import UUID as UUIDType
 
-                # If not in cache, try to load from database
-                if not conversation_summary:
-                    try:
-                        from uuid import UUID as UUIDType
+                    from src.models.conversation import Conversation
 
-                        from src.models.conversation import Conversation
-
-                        result = await db.execute(
-                            select(Conversation).filter(Conversation.id == UUIDType(conversation_id))
+                    row = (
+                        await db.execute(
+                            select(
+                                Conversation.context_summary,
+                                Conversation.summary_message_count,
+                                Conversation.message_count,
+                            ).where(Conversation.id == UUIDType(conversation_id))
                         )
-                        conv = result.scalar_one_or_none()
-                        if conv and conv.context_summary:
-                            conversation_summary = conv.context_summary
-                            summary_message_count = conv.summary_message_count or 0
+                    ).one_or_none()
+                    if row is not None:
+                        summary_message_count = row.summary_message_count or 0
+                        total_message_count = max(row.message_count or 0, total_message_count)
+                        if not conversation_summary and row.context_summary:
+                            conversation_summary = row.context_summary
                             logger.info(f"📝 Loaded summary from DB for conversation {conversation_id}")
-                            # Re-cache it for faster access next time
                             await cache_service.set_conversation_summary(conversation_id, conversation_summary)
-                    except Exception as e:
-                        logger.warning(f"Failed to load summary from DB: {e}")
+                except Exception as e:
+                    logger.warning(f"Failed to load summary from DB: {e}")
 
-            # Check if we need to auto-summarize
-            if llm_client and context_config.auto_summarize:
-                # Check with incremental threshold
-                should_summarize = context_manager.should_summarize(
+            # Refresh the summary in the background: the model takes tens of seconds to write one, and
+            # this turn works fine with the previous summary and the recent history.
+            if llm_client and context_config.auto_summarize and conversation_id:
+                if context_manager.should_summarize(
                     messages=conversation_history,
                     existing_summary=conversation_summary,
                     summary_message_count=summary_message_count,
-                )
-
-                if should_summarize:
-                    from src.services.agents.context_relevance_pruner import (
-                        resolve_typesafe_client_for_pruning,
-                    )
-
-                    typesafe_pruning_client = await resolve_typesafe_client_for_pruning(
-                        getattr(db_agent, "tenant_id", None), db
-                    )
-                    recent_messages, new_summary = await context_manager.maybe_summarize_old_messages(
-                        messages=conversation_history,
-                        llm_client=llm_client,
+                    current_message_count=total_message_count,
+                ):
+                    _schedule_summary_refresh(
+                        context_manager=context_manager,
+                        conversation_id=conversation_id,
+                        messages=list(conversation_history),
                         existing_summary=conversation_summary,
-                        typesafe_client=typesafe_pruning_client,
+                        message_count=total_message_count,
+                        llm_client=llm_client,
+                        tenant_id=getattr(db_agent, "tenant_id", None),
                     )
-
-                    if new_summary and new_summary != conversation_summary:
-                        conversation_summary = new_summary
-                        # Save to both cache AND database for persistence
-                        if conversation_id:
-                            await cache_service.set_conversation_summary(conversation_id, new_summary)
-                            # Also persist to database
-                            try:
-                                from src.models.conversation import Conversation
-                                from src.services.agents.conversation_memory_service import (
-                                    get_conversation_memory_service,
-                                )
-
-                                memory_service = get_conversation_memory_service(db)
-                                await memory_service.save_summary(
-                                    conversation_id=conversation_id,
-                                    summary=new_summary,
-                                    message_count=len(conversation_history),
-                                    token_count=context_manager.count_messages_tokens(conversation_history),
-                                )
-                                logger.info(f"💾 Persisted summary to DB for conversation {conversation_id}")
-                            except Exception as e:
-                                logger.warning(f"Failed to persist summary to DB: {e}")
-                        conversation_history = recent_messages
 
             # Build context with summary
             context_data = context_manager.build_context(

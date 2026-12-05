@@ -911,38 +911,72 @@ class TestBuildPrompt:
     async def test_build_prompt_summarizes_a_long_conversation(
         self, mock_agent_loader, mock_chat_service, mock_db, sample_db_agent
     ):
-        """A conversation long enough to summarize still builds its prompt, pruning with the agent's tenant."""
+        """A conversation due a new summary gets it written in the background; this turn keeps its history."""
+        from types import SimpleNamespace
+
         from src.services.agents.chat_stream_service import ChatStreamService
 
         service = ChatStreamService(mock_agent_loader, mock_chat_service)
         history = [{"role": "user" if i % 2 == 0 else "assistant", "content": f"m{i}"} for i in range(30)]
         llm_client = Mock()
         llm_client.config.model_name = "claude-sonnet-4-6"
+        conversation_id = str(uuid.uuid4())
+        row = SimpleNamespace(context_summary="Earlier summary", summary_message_count=20, message_count=80)
+        mock_db.execute = AsyncMock(return_value=Mock(one_or_none=Mock(return_value=row)))
 
         with (
             patch("src.services.agents.prompt_builder.SystemPromptBuilder") as mock_builder,
             patch("src.services.agents.chat_stream_service.get_conversation_cache") as mock_cache,
-            patch("src.services.agents.context_manager.ContextManager") as mock_context,
-            patch(
-                "src.services.agents.context_relevance_pruner.resolve_typesafe_client_for_pruning",
-                new=AsyncMock(return_value=None),
-            ) as resolve_pruner,
+            patch("src.services.agents.chat_stream_service._schedule_summary_refresh") as schedule,
         ):
             mock_builder.return_value.build_enhanced_prompt = AsyncMock(return_value="System prompt")
             mock_cache.return_value.get_conversation_summary = AsyncMock(return_value="Earlier summary")
             mock_cache.return_value.set_conversation_summary = AsyncMock()
-            context = mock_context.return_value
-            context.should_summarize.return_value = True
-            context.maybe_summarize_old_messages = AsyncMock(return_value=(history[-10:], "Earlier summary"))
-            context.build_context.return_value = {
-                "strategy_used": "combined",
-                "estimated_tokens": 100,
-                "compression_applied": True,
-                "has_summary": True,
-                "context_parts": [{"type": "recent_messages", "content": history[-10:]}],
-            }
 
-            _, messages = await service._build_prompt(
+            system_prompt, messages = await service._build_prompt(
+                db=mock_db,
+                db_agent=sample_db_agent,
+                conversation_history=history,
+                attachment_context="",
+                context_text="",
+                message="Hello",
+                perf_config={},
+                conversation_id=conversation_id,
+                llm_client=llm_client,
+            )
+
+        kwargs = schedule.call_args.kwargs
+        assert kwargs["conversation_id"] == conversation_id
+        assert kwargs["existing_summary"] == "Earlier summary"
+        assert kwargs["message_count"] == 80  # the conversation's total, not the capped history
+        assert kwargs["tenant_id"] == sample_db_agent.tenant_id
+        assert "Earlier summary" in system_prompt
+        assert any("Hello" in m.get("content", "") for m in messages if m.get("role") == "user")
+
+    @pytest.mark.asyncio
+    async def test_build_prompt_does_not_resummarize_a_conversation_with_few_new_messages(
+        self, mock_agent_loader, mock_chat_service, mock_db, sample_db_agent
+    ):
+        """A cached summary used to count as covering nothing, so every turn waited for a new one."""
+        from types import SimpleNamespace
+
+        from src.services.agents.chat_stream_service import ChatStreamService
+
+        service = ChatStreamService(mock_agent_loader, mock_chat_service)
+        history = [{"role": "user" if i % 2 == 0 else "assistant", "content": f"m{i}"} for i in range(50)]
+        llm_client = Mock()
+        llm_client.config.model_name = "claude-sonnet-4-6"
+        row = SimpleNamespace(context_summary="Summary", summary_message_count=62, message_count=64)
+        mock_db.execute = AsyncMock(return_value=Mock(one_or_none=Mock(return_value=row)))
+
+        with (
+            patch("src.services.agents.prompt_builder.SystemPromptBuilder") as mock_builder,
+            patch("src.services.agents.chat_stream_service.get_conversation_cache") as mock_cache,
+            patch("src.services.agents.chat_stream_service._schedule_summary_refresh") as schedule,
+        ):
+            mock_builder.return_value.build_enhanced_prompt = AsyncMock(return_value="System prompt")
+            mock_cache.return_value.get_conversation_summary = AsyncMock(return_value="Summary")
+            await service._build_prompt(
                 db=mock_db,
                 db_agent=sample_db_agent,
                 conversation_history=history,
@@ -954,8 +988,7 @@ class TestBuildPrompt:
                 llm_client=llm_client,
             )
 
-        resolve_pruner.assert_awaited_once_with(sample_db_agent.tenant_id, mock_db)
-        assert any("Hello" in m.get("content", "") for m in messages if m.get("role") == "user")
+        schedule.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_build_prompt_with_history(self, mock_agent_loader, mock_chat_service, mock_db, sample_db_agent):

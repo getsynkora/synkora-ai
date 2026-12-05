@@ -7,9 +7,11 @@ Supports both HTTP and stdio transports.
 """
 
 import asyncio
+import hashlib
 import json
 import logging
 import os
+import time
 from contextlib import asynccontextmanager
 from typing import Any
 from uuid import UUID
@@ -96,6 +98,8 @@ class MCPClient:
         self._idle.set()
         self._active = 0
         self._retired = False
+        # Set on connections opened with one user's token, so the same user's next reply can reuse it.
+        self.pool_key: tuple | None = None
 
     async def connect(self) -> None:
         async with self._connect_lock:
@@ -152,6 +156,17 @@ class MCPClient:
             self._active -= 1
             if not self._active:
                 self._idle.set()
+
+    async def is_alive(self, timeout: float = 5.0) -> bool:
+        """Whether the server still answers on this connection (a ping), before it is used again."""
+        if self._retired or self._client is None:
+            return False
+        try:
+            async with self._operation():
+                await asyncio.wait_for(self._client.ping(), timeout)
+            return True
+        except Exception:  # noqa: BLE001 - any failure means "open a fresh connection"
+            return False
 
     async def __aenter__(self):
         """Async context manager entry."""
@@ -443,9 +458,6 @@ class MCPClientManager:
 
     async def get_agent_client(self, agent_id: UUID, db: AsyncSession) -> MCPClient | None:
         """Single-flight acquisition reconciled against authoritative configuration."""
-        import hashlib
-        import time
-
         from sqlalchemy.orm import selectinload
 
         lock = self._locks.setdefault(agent_id, asyncio.Lock())
@@ -462,27 +474,7 @@ class MCPClientManager:
                 return None
 
             servers = [a.mcp_server for a in associations]
-            revision_data = sorted(
-                [
-                    {
-                        "id": str(server.id),
-                        "tenant": str(server.tenant_id),
-                        "name": server.name,
-                        "url": server.url,
-                        "transport": server.transport_type,
-                        "command": server.command,
-                        "args": server.args,
-                        "env": server.env_vars,
-                        "auth_type": server.auth_type,
-                        "auth": server.auth_config,
-                        "headers": server.headers,
-                        "binding": assoc.mcp_config,
-                    }
-                    for assoc, server in zip(associations, servers, strict=True)
-                ],
-                key=lambda value: value["id"],
-            )
-            revision = hashlib.sha256(json.dumps(revision_data, sort_keys=True).encode()).hexdigest()
+            revision = _config_revision(associations)
             now = time.monotonic()
             cached = self._clients.get(agent_id)
             if cached is not None and cached.config_revision == revision and not cached._retired:
@@ -599,9 +591,20 @@ class MCPClientManager:
                 )
             )
 
+        pool_key = (
+            agent_id,
+            hashlib.sha256(user_token.encode()).hexdigest(),
+            _config_revision(associations),
+            id(asyncio.get_running_loop()),
+        )
+        reused = await idle_user_connections.take(pool_key)
+        if reused is not None:
+            return reused
+
         try:
             client = MCPClient(servers=patched_servers, timeout=30, max_retries=3)
             await client.connect()
+            client.pool_key = pool_key
             return client
         except Exception as e:
             logger.error(f"Failed to create per-request MCP client for agent {agent_id}: {e}")
@@ -611,6 +614,7 @@ class MCPClientManager:
         """Close all MCP clients."""
         for agent_id in list(self._clients.keys()):
             await self.close_agent_client(agent_id)
+        await idle_user_connections.close_all()
 
 
 class RequestMCPClients:
@@ -650,12 +654,13 @@ class RequestMCPClients:
         await _disconnect_quietly(client)
 
     async def close(self) -> None:
+        """End the reply: its healthy connections are kept briefly for the same user's next reply."""
         async with self._lock:
             self._closed = True
             clients = list(self._clients.values())
             self._clients.clear()
         for client in clients:
-            await _disconnect_quietly(client)
+            await idle_user_connections.put(client)
 
 
 async def _disconnect_quietly(client: MCPClient) -> None:
@@ -664,6 +669,103 @@ async def _disconnect_quietly(client: MCPClient) -> None:
     except Exception as e:  # noqa: BLE001 - closing must never fail the reply
         logger.warning("Closing an MCP connection failed (%s)", type(e).__name__)
 
+
+def _config_revision(associations) -> str:
+    """A fingerprint of an agent's MCP server settings: any change means connections opened before it are stale."""
+    revision_data = sorted(
+        [
+            {
+                "id": str(assoc.mcp_server.id),
+                "tenant": str(assoc.mcp_server.tenant_id),
+                "name": assoc.mcp_server.name,
+                "url": assoc.mcp_server.url,
+                "transport": assoc.mcp_server.transport_type,
+                "command": assoc.mcp_server.command,
+                "args": assoc.mcp_server.args,
+                "env": assoc.mcp_server.env_vars,
+                "auth_type": assoc.mcp_server.auth_type,
+                "auth": assoc.mcp_server.auth_config,
+                "headers": assoc.mcp_server.headers,
+                "binding": assoc.mcp_config,
+            }
+            for assoc in associations
+        ],
+        key=lambda value: value["id"],
+    )
+    return hashlib.sha256(json.dumps(revision_data, sort_keys=True, default=str).encode()).hexdigest()
+
+
+class IdleUserConnections:
+    """Connections a finished reply opened with a user's token, kept briefly for that user's next reply.
+
+    Opening one costs the MCP handshake (1-3 seconds over the internet); a chat user usually writes again within
+    a minute. A connection is only ever reused for the same agent, the same token, the same server settings and
+    the same event loop, only within MCP_USER_CLIENT_IDLE_SECONDS (0 turns reuse off), and only after it answers
+    a ping. The server still checks the token on every call. Anything else is closed, as before.
+    """
+
+    def __init__(self) -> None:
+        self._idle: dict[tuple, tuple[MCPClient, float, asyncio.AbstractEventLoop]] = {}
+
+    @property
+    def idle_seconds(self) -> float:
+        return float(os.getenv("MCP_USER_CLIENT_IDLE_SECONDS", "90"))
+
+    @property
+    def max_idle(self) -> int:
+        return max(0, int(os.getenv("MCP_MAX_IDLE_USER_CLIENTS", "64")))
+
+    async def take(self, key: tuple) -> MCPClient | None:
+        await self._expire()
+        entry = self._idle.pop(key, None)
+        if entry is None:
+            return None
+        client = entry[0]
+        if await client.is_alive():
+            logger.info("Reusing an open MCP connection for this user")
+            return client
+        await _disconnect_quietly(client)
+        return None
+
+    async def put(self, client: MCPClient) -> None:
+        key = client.pool_key if isinstance(client, MCPClient) else None
+        if (
+            key is None
+            or self.idle_seconds <= 0
+            or self.max_idle == 0
+            or client._retired
+            or client._client is None
+            or key in self._idle
+        ):
+            await _disconnect_quietly(client)
+            return
+        self._idle[key] = (client, time.monotonic(), asyncio.get_running_loop())
+        await self._expire()
+
+    async def _expire(self) -> None:
+        """Close connections idle too long, then the oldest while over capacity."""
+        now, loop = time.monotonic(), asyncio.get_running_loop()
+        for key, (_client, _at, owner_loop) in list(self._idle.items()):
+            if owner_loop is not loop and owner_loop.is_closed():
+                self._idle.pop(key, None)  # its loop is gone, and the connection with it
+        expired = [
+            key for key, (_c, at, owner) in self._idle.items() if owner is loop and now - at >= self.idle_seconds
+        ]
+        for key in expired:
+            await _disconnect_quietly(self._idle.pop(key)[0])
+        mine = sorted((key for key, entry in self._idle.items() if entry[2] is loop), key=lambda k: self._idle[k][1])
+        for key in mine[: max(0, len(mine) - self.max_idle)]:
+            await _disconnect_quietly(self._idle.pop(key)[0])
+
+    async def close_all(self) -> None:
+        loop = asyncio.get_running_loop()
+        for key, (client, _at, owner) in list(self._idle.items()):
+            self._idle.pop(key, None)
+            if owner is loop:
+                await _disconnect_quietly(client)
+
+
+idle_user_connections = IdleUserConnections()
 
 REQUEST_MCP_CLIENTS_KEY = "_request_mcp_clients"
 
