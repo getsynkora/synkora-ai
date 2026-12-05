@@ -463,9 +463,9 @@ class TestBuildPrompt:
 
     async def test_summary_is_loaded_from_database_and_recached(self, service):
         conv_id = str(uuid.uuid4())
-        conv = SimpleNamespace(context_summary="User wants a refund.", summary_message_count=12)
+        conv = SimpleNamespace(context_summary="User wants a refund.", summary_message_count=12, message_count=14)
         db = MagicMock()
-        db.execute = AsyncMock(return_value=MagicMock(scalar_one_or_none=MagicMock(return_value=conv)))
+        db.execute = AsyncMock(return_value=MagicMock(one_or_none=MagicMock(return_value=conv)))
         history = [
             {"role": "USER", "content": "I want a refund", "page_context": {"url": "/billing"}},
             {"role": "ASSISTANT", "content": "Sure."},
@@ -536,69 +536,168 @@ class TestBuildPrompt:
         assert "Previous Conversation Context" not in system_prompt
         assert [m["content"] for m in messages] == ["earlier", "now"]
 
-    async def test_new_summary_is_cached_and_persisted(self, service):
+    async def test_due_summary_is_refreshed_in_the_background_and_the_turn_keeps_its_history(self, service):
         conv_id = str(uuid.uuid4())
         history = [{"role": "user", "content": f"m{i}"} for i in range(6)]
         llm_client = MagicMock()
         llm_client.config.model_name = "gpt-4o"
-        memory = MagicMock()
-        memory.save_summary = AsyncMock(side_effect=[None, RuntimeError("db down")])
         db = MagicMock()
+        db.execute = AsyncMock(
+            return_value=MagicMock(
+                one_or_none=MagicMock(
+                    return_value=SimpleNamespace(context_summary=None, summary_message_count=0, message_count=6)
+                )
+            )
+        )
         with (
             self._builder() as builder,
             patch.object(mod, "get_conversation_cache") as get_cache,
             patch.object(mod, "ContextManager") as context_cls,
+            patch.object(mod, "_schedule_summary_refresh") as schedule,
+        ):
+            builder.return_value.build_enhanced_prompt = AsyncMock(return_value="SYSTEM")
+            cache = get_cache.return_value
+            cache.get_conversation_summary = AsyncMock(return_value="Old summary")
+            context = context_cls.return_value
+            context.should_summarize.return_value = True
+            context.build_context.return_value = {
+                "strategy_used": "combined",
+                "estimated_tokens": 10,
+                "compression_applied": False,
+                "has_summary": True,
+                "context_parts": [{"type": "recent_messages", "content": history}],
+            }
+            system_prompt, _ = await service._build_prompt(
+                db=db,
+                db_agent=_db_agent(),
+                conversation_history=history,
+                attachment_context="",
+                context_text="",
+                message="next",
+                perf_config={},
+                conversation_id=conv_id,
+                llm_client=llm_client,
+            )
+
+        assert context.should_summarize.call_args.kwargs["current_message_count"] == 6
+        assert schedule.call_args.kwargs["messages"] == history
+        assert schedule.call_args.kwargs["existing_summary"] == "Old summary"
+        context.maybe_summarize_old_messages.assert_not_called()
+        assert context.build_context.call_args.kwargs["messages"] == history
+        assert context.build_context.call_args.kwargs["model"] == "gpt-4o"
+        assert "Old summary" in system_prompt
+
+
+class TestBackgroundSummaryRefresh:
+    def _session_factory(self, session):
+        factory = MagicMock()
+        factory.return_value.__aenter__ = AsyncMock(return_value=session)
+        factory.return_value.__aexit__ = AsyncMock(return_value=False)
+        return MagicMock(return_value=factory)
+
+    def _context(self, new_summary="New summary"):
+        context = MagicMock()
+        context.maybe_summarize_old_messages = AsyncMock(return_value=([], new_summary))
+        context.count_messages_tokens.return_value = 321
+        return context
+
+    def _schedule(self, context, conv_id, **overrides):
+        kwargs = {
+            "context_manager": context,
+            "conversation_id": conv_id,
+            "messages": [{"role": "user", "content": "m"}],
+            "existing_summary": "Old summary",
+            "message_count": 64,
+            "llm_client": MagicMock(),
+            "tenant_id": "tenant-1",
+        }
+        kwargs.update(overrides)
+        mod._schedule_summary_refresh(**kwargs)
+
+    async def _drain(self):
+        import asyncio
+
+        while mod._summary_tasks:
+            await asyncio.gather(*list(mod._summary_tasks), return_exceptions=True)
+
+    async def test_new_summary_is_saved_with_the_conversations_message_count(self):
+        conv_id = str(uuid.uuid4())
+        session = MagicMock()
+        memory = MagicMock(save_summary=AsyncMock())
+        context = self._context()
+        with (
+            patch.object(mod, "get_async_session_factory", self._session_factory(session)),
+            patch(
+                "src.services.agents.context_relevance_pruner.resolve_typesafe_client_for_pruning",
+                AsyncMock(return_value=None),
+            ) as resolve,
+            patch(
+                "src.services.agents.conversation_memory_service.get_conversation_memory_service", return_value=memory
+            ) as get_memory,
+        ):
+            self._schedule(context, conv_id)
+            await self._drain()
+
+        resolve.assert_awaited_once_with("tenant-1", session)
+        get_memory.assert_called_once_with(session)
+        memory.save_summary.assert_awaited_once_with(
+            conversation_id=conv_id, summary="New summary", message_count=64, token_count=321
+        )
+        assert conv_id not in mod._summaries_in_progress
+
+    async def test_one_refresh_at_a_time_per_conversation(self):
+        conv_id = str(uuid.uuid4())
+        context = self._context()
+        with (
+            patch.object(mod, "get_async_session_factory", self._session_factory(MagicMock())),
+            patch(
+                "src.services.agents.context_relevance_pruner.resolve_typesafe_client_for_pruning",
+                AsyncMock(return_value=None),
+            ),
+            patch(
+                "src.services.agents.conversation_memory_service.get_conversation_memory_service",
+                return_value=MagicMock(save_summary=AsyncMock()),
+            ),
+        ):
+            self._schedule(context, conv_id)
+            self._schedule(context, conv_id)
+            await self._drain()
+
+        assert context.maybe_summarize_old_messages.await_count == 1
+
+    async def test_a_failed_refresh_is_logged_and_the_next_turn_can_try_again(self):
+        conv_id = str(uuid.uuid4())
+        context = self._context()
+        context.maybe_summarize_old_messages = AsyncMock(side_effect=RuntimeError("model down"))
+        with (
+            patch.object(mod, "get_async_session_factory", self._session_factory(MagicMock())),
+            patch(
+                "src.services.agents.context_relevance_pruner.resolve_typesafe_client_for_pruning",
+                AsyncMock(return_value=None),
+            ),
+        ):
+            self._schedule(context, conv_id)
+            await self._drain()
+
+        assert conv_id not in mod._summaries_in_progress
+
+    async def test_an_unchanged_summary_is_not_saved(self):
+        conv_id = str(uuid.uuid4())
+        memory = MagicMock(save_summary=AsyncMock())
+        with (
+            patch.object(mod, "get_async_session_factory", self._session_factory(MagicMock())),
             patch(
                 "src.services.agents.context_relevance_pruner.resolve_typesafe_client_for_pruning",
                 AsyncMock(return_value=None),
             ),
             patch(
                 "src.services.agents.conversation_memory_service.get_conversation_memory_service", return_value=memory
-            ) as get_memory,
+            ),
         ):
-            builder.return_value.build_enhanced_prompt = AsyncMock(return_value="SYSTEM")
-            cache = get_cache.return_value
-            cache.get_conversation_summary = AsyncMock(return_value="Old summary")
-            cache.set_conversation_summary = AsyncMock()
-            context = context_cls.return_value
-            context.should_summarize.return_value = True
-            context.maybe_summarize_old_messages = AsyncMock(return_value=(history[-2:], "New summary"))
-            context.count_messages_tokens.return_value = 321
-            context.build_context.return_value = {
-                "strategy_used": "combined",
-                "estimated_tokens": 10,
-                "compression_applied": True,
-                "has_summary": True,
-                "context_parts": [{"type": "recent_messages", "content": history[-2:]}],
-            }
-            kwargs = {
-                "db": db,
-                "db_agent": _db_agent(),
-                "conversation_history": history,
-                "attachment_context": "",
-                "context_text": "",
-                "message": "next",
-                "perf_config": {},
-                "conversation_id": conv_id,
-                "llm_client": llm_client,
-            }
-            system_prompt, messages = await service._build_prompt(**kwargs)
-            # a failure to persist the summary must not break prompt building
-            second_prompt, _ = await service._build_prompt(**kwargs)
+            self._schedule(self._context(new_summary="Old summary"), conv_id)
+            await self._drain()
 
-        cache.set_conversation_summary.assert_awaited_with(conv_id, "New summary")
-        get_memory.assert_called_with(db)
-        assert memory.save_summary.await_args_list[0].kwargs == {
-            "conversation_id": conv_id,
-            "summary": "New summary",
-            "message_count": 6,
-            "token_count": 321,
-        }
-        assert context.build_context.call_args.kwargs["messages"] == history[-2:]
-        assert context.build_context.call_args.kwargs["model"] == "gpt-4o"
-        assert "New summary" in system_prompt
-        assert "New summary" in second_prompt
-        assert [m["content"] for m in messages] == ["m4", "m5", "next"]
+        memory.save_summary.assert_not_awaited()
 
 
 class _Handler:
