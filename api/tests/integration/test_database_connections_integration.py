@@ -55,9 +55,21 @@ def auth_headers(client: TestClient, db_session: Session):
 class TestDatabaseConnectionsCRUDIntegration:
     """Test Database Connections CRUD operations."""
 
-    def test_database_connection_full_lifecycle(self, client: TestClient, db_session: Session, auth_headers):
+    def test_database_connection_full_lifecycle(
+        self, client: TestClient, db_session: Session, auth_headers, monkeypatch
+    ):
         """Test complete database connection lifecycle: create -> get -> update -> delete."""
         from src.core.database import get_db
+        from src.services.security import url_validator
+
+        # Hosts are resolved and checked before they are saved; db.example.com has no DNS record in CI,
+        # so give it a public address for this test.
+        resolve = url_validator.resolve_hostname
+        monkeypatch.setattr(
+            url_validator,
+            "resolve_hostname",
+            lambda host: ["93.184.215.14"] if host == "db.example.com" else resolve(host),
+        )
 
         client.app.dependency_overrides[get_db] = lambda: db_session
 
