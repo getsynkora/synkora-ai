@@ -1,5 +1,6 @@
 """WhatsApp Business API webhook service."""
 
+import asyncio
 import hashlib
 import hmac
 import json
@@ -30,6 +31,8 @@ OPTIONS_SECONDS = 24 * 60 * 60  # the options a user can answer with a number (t
 SENDER_LOCK_SECONDS = 180  # one reply at a time per sender, so messages are answered in order
 SENDER_LOCK_WAIT_SECONDS = 120
 SORRY_TEXT = "Sorry, something went wrong. Please try again."
+# WhatsApp hides "typing…" after about 25 seconds, so a long turn shows it again before then.
+TYPING_REFRESH_SECONDS = 20
 HANDOFF_TEXT = "A human support agent is currently handling your request. They will respond shortly."
 
 # Message types that never need an answer (a reaction to a message, Meta system notices).
@@ -441,32 +444,44 @@ class WhatsAppWebhookService:
         }
 
         chat_stream_service = _get_whatsapp_chat_service()
-        response_chunks = []
-        # db=None: the stream service loads history, saves the user and assistant messages, and holds no
-        # connection while the model runs.
-        async for event_data in chat_stream_service.stream_agent_response(
-            agent_name=agent.slug or agent.agent_name,
-            message=text,
-            conversation_history=None,
-            conversation_id=str(conversation.id),
-            attachments=None,
-            llm_config_id=None,
-            db=None,
-            user_id=str(bot.created_by) if bot.created_by else None,
-            tenant_id=bot.tenant_id,
-            trigger_source="whatsapp",
-            trigger_detail=from_number,
-            shared_state=shared_state,
-            user_message_metadata=message_metadata,
-            page_context=page_context,
-        ):
-            if event_data.startswith("data: "):
+        # What the agent says before it uses a tool ("Let me check your trip…") goes out straight away, so the
+        # user sees what is happening; the rest is the reply. "typing…" stays on until the reply is ready.
+        response_chunks: list[str] = []
+        typing = asyncio.create_task(self._keep_typing(bot, message_id))
+        try:
+            # db=None: the stream service loads history, saves the user and assistant messages, and holds no
+            # connection while the model runs.
+            async for event_data in chat_stream_service.stream_agent_response(
+                agent_name=agent.slug or agent.agent_name,
+                message=text,
+                conversation_history=None,
+                conversation_id=str(conversation.id),
+                attachments=None,
+                llm_config_id=None,
+                db=None,
+                user_id=str(bot.created_by) if bot.created_by else None,
+                tenant_id=bot.tenant_id,
+                trigger_source="whatsapp",
+                trigger_detail=from_number,
+                shared_state=shared_state,
+                user_message_metadata=message_metadata,
+                page_context=page_context,
+            ):
+                if not event_data.startswith("data: "):
+                    continue
                 try:
                     event_json = json.loads(event_data[6:])
-                    if event_json.get("type") == "chunk":
-                        response_chunks.append(event_json.get("content", ""))
                 except Exception:
-                    pass
+                    continue
+                if event_json.get("type") == "chunk":
+                    response_chunks.append(event_json.get("content", ""))
+                elif event_json.get("type") == "tool_status" and event_json.get("status") == "started":
+                    progress = "".join(response_chunks).strip()
+                    response_chunks = []
+                    if progress:
+                        await self._send_progress(bot, from_number, message_id, progress)
+        finally:
+            typing.cancel()
         return "".join(response_chunks).strip()
 
     async def _get_or_create_conversation(
@@ -565,6 +580,22 @@ class WhatsAppWebhookService:
         except Exception as e:
             logger.error(f"Failed to send WhatsApp message: {str(e)}")
             raise
+
+    async def _send_progress(self, bot: WhatsAppBot, to_number: str, message_id: str | None, text: str) -> None:
+        """Send what the agent said before a tool call, then show "typing…" again (sending hides it)."""
+        try:
+            await self.send_reply(bot, to_number, text)
+        except Exception as e:  # noqa: BLE001 - a lost progress line must not lose the reply
+            logger.warning(f"Failed to send WhatsApp progress message: {e}")
+        await self._mark_as_read(bot, message_id)
+
+    async def _keep_typing(self, bot: WhatsAppBot, message_id: str | None) -> None:
+        """Show "typing…" again every TYPING_REFRESH_SECONDS until cancelled (when the reply is ready)."""
+        if not message_id:
+            return
+        while True:
+            await asyncio.sleep(TYPING_REFRESH_SECONDS)
+            await self._mark_as_read(bot, message_id)
 
     async def _mark_as_read(self, bot: WhatsAppBot, message_id: str | None):
         """
