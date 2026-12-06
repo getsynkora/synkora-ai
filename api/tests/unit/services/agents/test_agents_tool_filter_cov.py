@@ -118,14 +118,15 @@ class TestEmbeddingScores:
 
 class TestFilterToolsByMessage:
     def test_embedding_score_can_promote_tool_without_keyword_signal(self, tables, monkeypatch):
-        tools = _tools(40) + [{"name": "semantic_tool", "description": "zzz"}]
+        discovery = {"name": "internal_search_available_tools", "description": "zzz"}
+        tools = _tools(40) + [{"name": "semantic_tool", "description": "zzz"}, discovery]
         monkeypatch.setattr(tool_filter, "_get_embedding_scores", lambda *a, **k: {"semantic_tool": 0.9})
         config = ToolFilterConfig(min_tools=1, max_tools=5)
 
         result = filter_tools_by_message("qqq", tools, config)
 
         # hybrid = (0.6 * 0 + 0.4 * 0.9) / 1.0 * 10 = 3.6 >= threshold; no other tool scores
-        assert result == [tools[-1]]
+        assert result == [tools[-2], discovery]
 
     def test_falls_back_to_all_tools_when_too_few_match_and_fallback_enabled(self, tables, monkeypatch):
         tools = _tools(40)
@@ -136,13 +137,14 @@ class TestFilterToolsByMessage:
         assert result is tools
 
     def test_takes_top_n_when_too_few_match_and_fallback_disabled(self, tables, monkeypatch, caplog):
-        tools = _tools(40)
+        discovery = {"name": "internal_search_available_tools", "description": "zzz"}
+        tools = _tools(40) + [discovery]
         monkeypatch.setattr(tool_filter, "_get_embedding_scores", lambda *a, **k: {})
 
         with caplog.at_level(logging.DEBUG, logger=tool_filter.logger.name):
             result = filter_tools_by_message("qqq", tools, ToolFilterConfig(min_tools=3, fallback_to_all=False))
 
-        assert result == tools[:3]
+        assert result == [*tools[:3], discovery]
         assert any("Tool filter top scores" in r.getMessage() for r in caplog.records)
 
     def test_category_expansion_adds_tools_then_respects_cap_and_always_include(self, tables, monkeypatch):

@@ -519,3 +519,46 @@ class TestIntegration:
         # Complex task should potentially get more tools
         # (depending on scoring, but complexity detection should allow higher max)
         assert len(complex_result) >= len(simple_result)
+
+
+class TestShortlistNeedsToolDiscovery:
+    """A shortlist is only safe when the model can look up the tools it leaves out."""
+
+    def _chat_tools(self, count=39):
+        # A chat agent's tool set: one tool the conversation needs, the rest unrelated to a bare "Yes".
+        tools = [{"name": "save_date_of_birth", "description": "Saves the user's date of birth"}]
+        tools += [{"name": f"tool_{i}", "description": f"Does task number {i}"} for i in range(count - 1)]
+        return tools
+
+    def _config(self):
+        # What the chat stream service passes.
+        return ToolFilterConfig(min_tools=10, max_tools=20, fallback_to_all=False, min_score_threshold=1.0)
+
+    @pytest.mark.parametrize("reply", ["Yes", "10/06/1990", "2", "ok"])
+    def test_without_discovery_a_short_reply_keeps_every_tool(self, reply):
+        tools = self._chat_tools()
+        result = filter_tools_by_message(reply, tools, self._config())
+        assert "save_date_of_birth" in [t["name"] for t in result]
+        assert result == tools
+
+    def test_with_discovery_tools_the_shortlist_still_applies(self):
+        tools = self._chat_tools() + [
+            {"name": "internal_search_available_tools", "description": "Search for tools"},
+            {"name": "internal_list_tool_categories", "description": "List tool categories"},
+        ]
+        result = filter_tools_by_message("Yes", tools, self._config())
+        names = [t["name"] for t in result]
+        assert len(result) < len(tools)
+        assert "internal_search_available_tools" in names  # the way back to what was left out
+
+    def test_without_discovery_a_very_large_tool_set_is_still_shortlisted(self):
+        tools = self._chat_tools(count=COMPLEXITY_TOOL_LIMITS[TaskComplexity.COMPLEX] + 5)
+        result = filter_tools_by_message("Yes", tools, self._config())
+        assert len(result) < len(tools)
+
+    def test_filter_tool_names_keeps_every_tool_for_an_agent_without_discovery(self):
+        tools = self._chat_tools()
+        registry = MagicMock()
+        registry.list_tools.return_value = tools
+        names = [t["name"] for t in tools]
+        assert filter_tool_names_by_message("Yes", names, registry, self._config()) == names

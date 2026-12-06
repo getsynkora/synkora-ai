@@ -71,6 +71,11 @@ ALWAYS_INCLUDE_TOOLS = [
 ]
 
 
+# The tools that let the model look up a tool left out of the shortlist. Without one of them, a shortlist makes
+# every tool it leaves out impossible to call for that turn.
+DISCOVERY_TOOLS = frozenset({"internal_search_available_tools", "internal_list_tool_categories"})
+
+
 @dataclass
 class ToolFilterConfig:
     """Configuration for tool filtering."""
@@ -328,6 +333,14 @@ def filter_tools_by_message(
     # adds regression risk without meaningfully reducing prompt cost.
     if len(available_tools) <= effective_max_tools:
         logger.debug(f"Tool filter: {len(available_tools)} tools fit under cap {effective_max_tools}, skipping filter")
+        return available_tools
+
+    # Shortlist only when the model can look up what was left out. Otherwise a short reply ("Yes", a date, a
+    # number) scores no tool at all and would get an arbitrary few, leaving the one the conversation needs out.
+    # Below the largest cap, sending every tool costs tokens, not correctness.
+    can_discover = any(t.get("name", "") in DISCOVERY_TOOLS for t in available_tools)
+    if not can_discover and len(available_tools) <= COMPLEXITY_TOOL_LIMITS[TaskComplexity.COMPLEX]:
+        logger.info(f"Tool filter: no tool discovery available, keeping all {len(available_tools)} tools")
         return available_tools
 
     message_lower = _normalize_text(message)
