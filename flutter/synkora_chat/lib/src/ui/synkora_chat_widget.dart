@@ -20,6 +20,20 @@ const _kInk = Color(0xFF1A1A2E);
 const _kMuted = Color(0xFF94A3B8);
 const _kBorder = Color(0x14000000);
 
+// AI gradient — matches the otoride Ask AI panel aesthetic
+const _kAiGradient = LinearGradient(
+  begin: Alignment.topLeft,
+  end: Alignment.bottomRight,
+  colors: [
+    Color(0xFF2EA8FF),
+    Color(0xFF6D6BF6),
+    Color(0xFFC44FE0),
+    Color(0xFFF0569A),
+    Color(0xFFFF9A4D),
+  ],
+  stops: [0.0, 0.34, 0.60, 0.80, 1.0],
+);
+
 // Main bottom-tab indexes
 const _kTabHome = 0;
 const _kTabChat = 1;
@@ -390,6 +404,11 @@ class _SynkoraChatWidgetState extends State<SynkoraChatWidget> {
                   )
                 : Column(
                     children: [
+                      // AI gradient accent bar across the very top of the body
+                      Container(
+                        height: 3,
+                        decoration: const BoxDecoration(gradient: _kAiGradient),
+                      ),
                       Expanded(
                         child: _controller.isLoading
                             ? _LoadingIndicator(primaryColor: _primary)
@@ -666,7 +685,11 @@ class _AppBarAvatar extends StatelessWidget {
     return CircleAvatar(
       radius: 18,
       backgroundColor: foregroundColor.withValues(alpha: 0.15),
-      child: Icon(Icons.auto_awesome, size: 16, color: foregroundColor),
+      child: ShaderMask(
+        shaderCallback: (bounds) => _kAiGradient.createShader(bounds),
+        blendMode: BlendMode.srcIn,
+        child: const Icon(Icons.auto_awesome_rounded, size: 16, color: Colors.white),
+      ),
     );
   }
 }
@@ -727,46 +750,71 @@ class _HomeScreen extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          // Gradient hero
+          // AI-style welcome hero — centered icon + gradient greeting
           Container(
-            padding: const EdgeInsets.fromLTRB(24, 32, 24, 40),
-            decoration: BoxDecoration(
-              gradient: LinearGradient(
-                begin: Alignment.topCenter,
-                end: Alignment.bottomCenter,
-                colors: [
-                  primaryColor,
-                  primaryColor.withValues(alpha: 0.75),
-                ],
-              ),
-            ),
+            color: _kPanel,
+            padding: const EdgeInsets.fromLTRB(24, 32, 24, 28),
             child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(
-                  _greeting(s),
-                  style: ChatTextStyles.txtStyleBold34
-                      .copyWith(color: Colors.white, height: 1.15),
+                // Soft radial glow behind the sparkle icon
+                Stack(
+                  alignment: Alignment.center,
+                  children: [
+                    Container(
+                      width: 120,
+                      height: 80,
+                      decoration: BoxDecoration(
+                        gradient: RadialGradient(
+                          colors: [
+                            const Color(0xFF2EA8FF).withValues(alpha: 0.15),
+                            Colors.transparent,
+                          ],
+                        ),
+                      ),
+                    ),
+                    ShaderMask(
+                      shaderCallback: (bounds) =>
+                          _kAiGradient.createShader(bounds),
+                      blendMode: BlendMode.srcIn,
+                      child: const Icon(
+                        Icons.auto_awesome_rounded,
+                        size: 48,
+                        color: Colors.white,
+                      ),
+                    ),
+                  ],
                 ),
-                const SizedBox(height: 4),
+                const SizedBox(height: 14),
+                // Gradient greeting text
+                ShaderMask(
+                  shaderCallback: (bounds) =>
+                      _kAiGradient.createShader(bounds),
+                  blendMode: BlendMode.srcIn,
+                  child: Text(
+                    _greeting(s),
+                    textAlign: TextAlign.center,
+                    style: ChatTextStyles.txtStyleBold24
+                        .copyWith(color: Colors.white, height: 1.2),
+                  ),
+                ),
+                const SizedBox(height: 6),
                 Text(
                   _subGreeting(s),
-                  style: ChatTextStyles.txtStyleBold34
-                      .copyWith(color: Colors.white70, height: 1.15),
+                  textAlign: TextAlign.center,
+                  style: ChatTextStyles.txtStyleRegular14
+                      .copyWith(color: _kMuted, height: 1.5),
                 ),
               ],
             ),
           ),
 
-          // White content area
+          // White content area with cards
           Container(
             color: _kBg,
-            padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
             child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                // Pull cards up to overlap the hero slightly
-                const SizedBox(height: 0),
-
                 // Start new conversation card
                 _HomeCard(
                   onTap: onStartChat,
@@ -790,7 +838,8 @@ class _HomeScreen extends StatelessWidget {
                           ],
                         ),
                       ),
-                      Icon(Icons.arrow_forward, color: primaryColor, size: 20),
+                      Icon(Icons.arrow_forward_rounded,
+                          color: primaryColor, size: 20),
                     ],
                   ),
                 ),
@@ -815,7 +864,7 @@ class _HomeScreen extends StatelessWidget {
                               radius: 16,
                               backgroundColor:
                                   primaryColor.withValues(alpha: 0.12),
-                              child: Icon(Icons.auto_awesome,
+                              child: Icon(Icons.auto_awesome_rounded,
                                   size: 14, color: primaryColor),
                             ),
                             const SizedBox(width: 10),
@@ -841,31 +890,27 @@ class _HomeScreen extends StatelessWidget {
                   ),
                 ],
 
-                // Custom body OR FAQs / suggestions
+                // Custom body OR starter question cards
                 if (customBody != null) ...[
                   const SizedBox(height: 10),
                   customBody!,
                 ] else if (prompts.isNotEmpty) ...[
-                  const SizedBox(height: 10),
-                  _HomeCard(
-                    onTap: null,
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          s.faqs,
-                          style: ChatTextStyles.txtStyleSemiB16
-                              .copyWith(color: _kInk),
-                        ),
-                        const SizedBox(height: 12),
-                        ...prompts.map((p) => _FaqRow(
-                              prompt: p,
-                              primaryColor: primaryColor,
-                              onTap: () => onSuggestion(p.prompt),
-                            )),
-                      ],
+                  const SizedBox(height: 16),
+                  // Section label
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: Text(
+                      s.faqs,
+                      style: ChatTextStyles.txtStyleSemiB14
+                          .copyWith(color: _kInk),
                     ),
                   ),
+                  // Starter question cards (Ask AI style)
+                  ...prompts.map((p) => _StarterCard(
+                        prompt: p,
+                        primaryColor: primaryColor,
+                        onTap: () => onSuggestion(p.prompt),
+                      )),
                 ],
               ],
             ),
@@ -906,12 +951,13 @@ class _HomeCard extends StatelessWidget {
   }
 }
 
-class _FaqRow extends StatelessWidget {
+/// Ask AI-style starter card: white bg, border, icon badge, text, chevron.
+class _StarterCard extends StatelessWidget {
   final SuggestionPrompt prompt;
   final Color primaryColor;
   final VoidCallback onTap;
 
-  const _FaqRow({
+  const _StarterCard({
     required this.prompt,
     required this.primaryColor,
     required this.onTap,
@@ -919,33 +965,52 @@ class _FaqRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Column(
-      children: [
-        InkWell(
-          onTap: onTap,
-          borderRadius: BorderRadius.circular(8),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(vertical: 12),
-            child: Row(
-              children: [
-                if (prompt.icon.isNotEmpty) ...[
-                  Text(prompt.icon, style: ChatTextStyles.txtStyleRegular16),
-                  const SizedBox(width: 10),
-                ],
-                Expanded(
-                  child: Text(
-                    prompt.title,
-                    style:
-                        ChatTextStyles.txtStyleRegular14.copyWith(color: _kInk),
-                  ),
-                ),
-                Icon(Icons.chevron_right, color: _kMuted, size: 18),
-              ],
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        margin: const EdgeInsets.only(bottom: 8),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        decoration: BoxDecoration(
+          color: _kPanel,
+          border: Border.all(color: const Color(0xFFE9EAEB)),
+          borderRadius: BorderRadius.circular(10),
+          boxShadow: const [
+            BoxShadow(
+              color: Color(0x06000000),
+              blurRadius: 4,
+              offset: Offset(0, 1),
             ),
-          ),
+          ],
         ),
-        const Divider(height: 1, color: _kBorder),
-      ],
+        child: Row(
+          children: [
+            if (prompt.icon.isNotEmpty) ...[
+              Text(prompt.icon, style: ChatTextStyles.txtStyleRegular16),
+              const SizedBox(width: 10),
+            ] else ...[
+              ShaderMask(
+                shaderCallback: (b) => _kAiGradient.createShader(b),
+                blendMode: BlendMode.srcIn,
+                child: const Icon(
+                  Icons.help_outline_rounded,
+                  size: 18,
+                  color: Colors.white,
+                ),
+              ),
+              const SizedBox(width: 10),
+            ],
+            Expanded(
+              child: Text(
+                prompt.title,
+                style:
+                    ChatTextStyles.txtStyleRegular14.copyWith(color: _kInk),
+              ),
+            ),
+            const SizedBox(width: 6),
+            const Icon(Icons.chevron_right_rounded, color: _kMuted, size: 18),
+          ],
+        ),
+      ),
     );
   }
 }
@@ -998,7 +1063,12 @@ class _SessionsScreen extends StatelessWidget {
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            Icon(Icons.chat_bubble_outline, size: 48, color: _kMuted),
+            ShaderMask(
+              shaderCallback: (b) => _kAiGradient.createShader(b),
+              blendMode: BlendMode.srcIn,
+              child: const Icon(Icons.chat_bubble_outline_rounded,
+                  size: 48, color: Colors.white),
+            ),
             const SizedBox(height: 16),
             Text(
               s.noPreviousSessions,
@@ -1114,8 +1184,8 @@ class _SessionCard extends StatelessWidget {
                 : CircleAvatar(
                     radius: 22,
                     backgroundColor: primaryColor.withValues(alpha: 0.12),
-                    child:
-                        Icon(Icons.auto_awesome, size: 18, color: primaryColor),
+                    child: Icon(Icons.auto_awesome_rounded,
+                        size: 18, color: primaryColor),
                   ),
             const SizedBox(width: 12),
             Expanded(
@@ -1646,14 +1716,10 @@ class _HandoffFooter extends StatelessWidget {
 }
 
 // ---------------------------------------------------------------------------
-// Error banner
+// Input bar — Ask AI composer style with gradient border on focus
 // ---------------------------------------------------------------------------
 
-// ---------------------------------------------------------------------------
-// Input bar
-// ---------------------------------------------------------------------------
-
-class _InputBar extends StatelessWidget {
+class _InputBar extends StatefulWidget {
   final TextEditingController controller;
   final FocusNode focusNode;
   final String placeholder;
@@ -1673,8 +1739,68 @@ class _InputBar extends StatelessWidget {
   });
 
   @override
+  State<_InputBar> createState() => _InputBarState();
+}
+
+class _InputBarState extends State<_InputBar> {
+  bool _focused = false;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.focusNode.addListener(_onFocusChange);
+  }
+
+  void _onFocusChange() {
+    if (mounted) setState(() => _focused = widget.focusNode.hasFocus);
+  }
+
+  @override
+  void dispose() {
+    widget.focusNode.removeListener(_onFocusChange);
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
     final s = SynkoraChatStrings.of(context);
+
+    // Gradient border wrapper when focused; plain border when not
+    Widget composer = Container(
+      padding: const EdgeInsets.fromLTRB(14, 10, 10, 8),
+      decoration: BoxDecoration(
+        color: _kPanel,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: const Color(0xFFD5D7DA)),
+        boxShadow: const [
+          BoxShadow(
+            color: Color(0x08000000),
+            blurRadius: 4,
+            offset: Offset(0, 1),
+          ),
+        ],
+      ),
+      child: _composerContent(s),
+    );
+
+    if (_focused) {
+      composer = Container(
+        decoration: BoxDecoration(
+          gradient: _kAiGradient,
+          borderRadius: BorderRadius.circular(14),
+        ),
+        child: Container(
+          margin: const EdgeInsets.all(1.5),
+          decoration: BoxDecoration(
+            color: _kPanel,
+            borderRadius: BorderRadius.circular(12.5),
+          ),
+          padding: const EdgeInsets.fromLTRB(14, 10, 10, 8),
+          child: _composerContent(s),
+        ),
+      );
+    }
+
     return SafeArea(
       child: Container(
         color: _kPanel,
@@ -1687,68 +1813,12 @@ class _InputBar extends StatelessWidget {
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.end,
                 children: [
-                  Expanded(
-                    child: TextField(
-                      controller: controller,
-                      focusNode: focusNode,
-                      minLines: 1,
-                      maxLines: 5,
-                      textInputAction: TextInputAction.send,
-                      onSubmitted: (_) => onSend(),
-                      style: ChatTextStyles.txtStyleRegular15
-                          .copyWith(color: _kInk),
-                      decoration: InputDecoration(
-                        hintText: placeholder,
-                        hintStyle: ChatTextStyles.txtStyleRegular15
-                            .copyWith(color: _kMuted),
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(24),
-                          borderSide: const BorderSide(color: _kBorder),
-                        ),
-                        enabledBorder: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(24),
-                          borderSide: const BorderSide(color: _kBorder),
-                        ),
-                        focusedBorder: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(24),
-                          borderSide:
-                              BorderSide(color: primaryColor, width: 1.5),
-                        ),
-                        filled: true,
-                        fillColor: _kBg,
-                        contentPadding: const EdgeInsets.symmetric(
-                            horizontal: 16, vertical: 11),
-                      ),
-                    ),
-                  ),
+                  Expanded(child: composer),
                   const SizedBox(width: 8),
-                  SizedBox(
-                    width: 44,
-                    height: 44,
-                    child: isStreaming
-                        ? Center(
-                            child: SizedBox(
-                              width: 22,
-                              height: 22,
-                              child: CircularProgressIndicator(
-                                strokeWidth: 2,
-                                color: primaryColor,
-                              ),
-                            ),
-                          )
-                        : Material(
-                            color: primaryColor,
-                            shape: const CircleBorder(),
-                            child: InkWell(
-                              customBorder: const CircleBorder(),
-                              onTap: onSend,
-                              child: const Icon(
-                                Icons.arrow_upward_rounded,
-                                color: Colors.white,
-                                size: 20,
-                              ),
-                            ),
-                          ),
+                  _SendButton(
+                    primaryColor: widget.primaryColor,
+                    isStreaming: widget.isStreaming,
+                    onSend: widget.onSend,
                   ),
                 ],
               ),
@@ -1756,7 +1826,7 @@ class _InputBar extends StatelessWidget {
             Padding(
               padding: const EdgeInsets.only(bottom: 8),
               child: Text(
-                s.poweredBy(agentName),
+                s.poweredBy(widget.agentName),
                 style:
                     ChatTextStyles.txtStyleRegular11.copyWith(color: _kMuted),
               ),
@@ -1764,6 +1834,72 @@ class _InputBar extends StatelessWidget {
           ],
         ),
       ),
+    );
+  }
+
+  Widget _composerContent(SynkoraChatStrings s) {
+    return TextField(
+      controller: widget.controller,
+      focusNode: widget.focusNode,
+      minLines: 1,
+      maxLines: 5,
+      textInputAction: TextInputAction.send,
+      onSubmitted: (_) => widget.onSend(),
+      style: ChatTextStyles.txtStyleRegular15.copyWith(color: _kInk),
+      decoration: InputDecoration(
+        hintText: widget.placeholder,
+        hintStyle:
+            ChatTextStyles.txtStyleRegular15.copyWith(color: _kMuted),
+        border: InputBorder.none,
+        enabledBorder: InputBorder.none,
+        focusedBorder: InputBorder.none,
+        isDense: true,
+        contentPadding: EdgeInsets.zero,
+      ),
+    );
+  }
+}
+
+class _SendButton extends StatelessWidget {
+  final Color primaryColor;
+  final bool isStreaming;
+  final VoidCallback onSend;
+
+  const _SendButton({
+    required this.primaryColor,
+    required this.isStreaming,
+    required this.onSend,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      width: 44,
+      height: 44,
+      child: isStreaming
+          ? Center(
+              child: SizedBox(
+                width: 22,
+                height: 22,
+                child: CircularProgressIndicator(
+                  strokeWidth: 2,
+                  color: primaryColor,
+                ),
+              ),
+            )
+          : Material(
+              color: primaryColor,
+              shape: const CircleBorder(),
+              child: InkWell(
+                customBorder: const CircleBorder(),
+                onTap: onSend,
+                child: const Icon(
+                  Icons.arrow_upward_rounded,
+                  color: Colors.white,
+                  size: 20,
+                ),
+              ),
+            ),
     );
   }
 }
@@ -2036,7 +2172,7 @@ class _LoadingIndicatorState extends State<_LoadingIndicator>
                     shape: BoxShape.circle,
                     color: widget.primaryColor,
                   ),
-                  child: const Icon(Icons.auto_awesome,
+                  child: const Icon(Icons.auto_awesome_rounded,
                       size: 10, color: Colors.white),
                 ),
               ],
