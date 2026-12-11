@@ -5,6 +5,7 @@ import hashlib
 import hmac
 import json
 import logging
+import time
 from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
@@ -33,7 +34,14 @@ SENDER_LOCK_WAIT_SECONDS = 120
 SORRY_TEXT = "Sorry, something went wrong. Please try again."
 # WhatsApp hides "typing…" after about 25 seconds, so a long turn shows it again before then.
 TYPING_REFRESH_SECONDS = 20
-HANDOFF_TEXT = "A human support agent is currently handling your request. They will respond shortly."
+HANDOFF_TEXT = (
+    "Your message has been passed to our support team. A support agent will reply here shortly. "
+    "Tap Menu or type *menu* to go back to the assistant."
+)
+HANDOFF_NOTICE_SECONDS = 5 * 60  # remind the user they are with a person at most this often
+# Typed words that take the user from a support agent back to the assistant. A tap on any of the
+# assistant's own buttons does the same.
+BACK_TO_ASSISTANT_WORDS = {"menu", "main menu", "bot", "assistant"}
 
 # Message types that never need an answer (a reaction to a message, Meta system notices).
 _SILENT_TYPES = {"reaction", "system", "ephemeral", "unsupported", None}
@@ -385,13 +393,18 @@ class WhatsAppWebhookService:
         # Get or create conversation
         conversation = await self._get_or_create_conversation(bot, from_number, message_text=text)
 
-        # Block AI while a human operator is handling this conversation
+        # While a support agent has the conversation, the user's messages go to them, not to the AI. A tap on
+        # one of the assistant's buttons (or typing "menu") is the user asking for the assistant back.
         if getattr(conversation, "handoff_status", None) == "active":
-            await self._send_message(bot, from_number, HANDOFF_TEXT)
-            return
+            if meta.get("reply_id") or text.strip().lower() in BACK_TO_ASSISTANT_WORDS:
+                await self._leave_handoff(bot, conversation)
+            else:
+                await self._pass_to_operator(bot, conversation, from_number, text, redis)
+                return
 
-        # Mark message as read and show "typing…" while the agent works
-        await self._mark_as_read(bot, message_id)
+        started = time.monotonic()
+        # Mark as read and show "typing…" while the agent starts, without waiting for Meta
+        read_receipt = asyncio.create_task(self._mark_as_read(bot, message_id))
 
         agent = await self.db_session.get(Agent, bot.agent_id)
         if not agent:
@@ -404,10 +417,14 @@ class WhatsAppWebhookService:
         )
         await self._link_conversation(conversation, identity)
 
+        agent_started = time.monotonic()
         agent_response = await self._agent_reply(
             bot, agent, conversation, from_number, message_id, text, meta, identity
         )
+        agent_seconds = time.monotonic() - agent_started
 
+        # The read receipt went out while the agent worked; make sure it is not sent after the reply
+        await read_receipt
         # Send WhatsApp message(s); the stream service has already saved both sides of the turn.
         options = await self.send_reply(bot, from_number, agent_response or SORRY_TEXT)
         await self._remember_options(redis, bot, from_number, options)
@@ -415,7 +432,69 @@ class WhatsAppWebhookService:
         bot.last_message_at = datetime.now(UTC).replace(tzinfo=None)  # the column stores naive UTC
         await self.db_session.commit()
 
-        logger.info(f"Processed WhatsApp message from {from_number} for bot {bot.id}")
+        logger.info(
+            "Processed WhatsApp message for bot %s in %.1fs (setup %.1fs, agent %.1fs)",
+            bot.id,
+            time.monotonic() - started,
+            agent_started - started,
+            agent_seconds,
+        )
+
+    async def _pass_to_operator(self, bot: WhatsAppBot, conversation: Conversation, from_number: str, text: str, redis):
+        """Keep the user's message for the support agent and let the operator inbox know."""
+        from ...core.websocket import connection_manager
+        from ...models.message import Message, MessageRole, MessageStatus
+
+        self.db_session.add(
+            Message(
+                conversation_id=conversation.id,
+                role=MessageRole.USER,
+                content=text,
+                status=MessageStatus.COMPLETED,
+                message_metadata={"source": "whatsapp_handoff", "whatsapp_user": from_number},
+            )
+        )
+        conversation.increment_message_count()
+        await self.db_session.commit()
+        try:
+            await connection_manager.broadcast(
+                {"type": "handoff_user_message", "data": {"conversation_id": str(conversation.id), "content": text}},
+                tenant_id=bot.tenant_id,
+            )
+        except Exception as e:  # noqa: BLE001 - the message is saved; the live update is a nicety
+            logger.debug("WhatsApp handoff broadcast failed: %s", e)
+        if await self._notice_due(redis, bot, from_number):
+            await self._send_message(bot, from_number, HANDOFF_TEXT)
+
+    async def _notice_due(self, redis, bot: WhatsAppBot, phone: str) -> bool:
+        """True at most once every HANDOFF_NOTICE_SECONDS, so the notice does not answer every message."""
+        if redis is None:
+            return True
+        try:
+            return bool(
+                await redis.set(f"whatsapp:handoff-notice:{bot.id}:{phone}", "1", nx=True, ex=HANDOFF_NOTICE_SECONDS)
+            )
+        except Exception as e:  # noqa: BLE001
+            logger.debug("WhatsApp handoff notice check failed: %s", e)
+            return True
+
+    async def _leave_handoff(self, bot: WhatsAppBot, conversation: Conversation) -> None:
+        """The user went back to the assistant: end the handoff and tell the operator inbox."""
+        from ...core.websocket import connection_manager
+
+        conversation.handoff_status = "resolved"
+        await self.db_session.commit()
+        try:
+            await connection_manager.broadcast(
+                {
+                    "type": "handoff_resolved",
+                    "data": {"conversation_id": str(conversation.id), "resolved_by": "customer"},
+                },
+                tenant_id=bot.tenant_id,
+            )
+        except Exception as e:  # noqa: BLE001
+            logger.debug("WhatsApp handoff broadcast failed: %s", e)
+        logger.info("WhatsApp user left the handoff for the assistant (conversation %s)", conversation.id)
 
     async def _link_conversation(self, conversation: Conversation, identity: SenderIdentity) -> None:
         """Record which account the conversation belongs to, as the widget does for its verified users."""
@@ -615,3 +694,29 @@ class WhatsAppWebhookService:
             )
         except Exception as e:
             logger.debug(f"Failed to mark WhatsApp message as read: {str(e)}")
+
+
+async def deliver_to_whatsapp(db: AsyncSession, conversation_id: UUID, text: str) -> bool:
+    """Send a support agent's message to the WhatsApp user of [conversation_id], if it is a WhatsApp chat.
+
+    Returns False when the conversation is not on WhatsApp or the bot is gone. WhatsApp only accepts free-form
+    messages within 24 hours of the user's last message; a refusal is logged, the message stays saved.
+    """
+    row = (
+        await db.execute(
+            select(WhatsAppBot, WhatsAppConversation.whatsapp_user_id)
+            .join(WhatsAppConversation, WhatsAppConversation.whatsapp_bot_id == WhatsAppBot.id)
+            .where(WhatsAppConversation.conversation_id == conversation_id)
+        )
+    ).first()
+    if row is None:
+        return False
+    bot, phone = row
+    if not bot.is_active or getattr(bot, "deleted_at", None) is not None:
+        return False
+    try:
+        await WhatsAppWebhookService(db).send_reply(bot, phone, text)
+        return True
+    except Exception as e:  # noqa: BLE001
+        logger.warning("Could not deliver a support message to WhatsApp (conversation %s): %s", conversation_id, e)
+        return False
