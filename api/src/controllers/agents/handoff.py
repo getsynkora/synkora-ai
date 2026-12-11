@@ -159,6 +159,17 @@ async def _broadcast(tenant_id: uuid.UUID, event_type: str, payload: dict) -> No
         logger.warning("WebSocket broadcast failed (%s): %s", event_type, exc)
 
 
+async def _deliver_to_channel(db: AsyncSession, conversation_id: uuid.UUID, text: str) -> None:
+    """Send a message to chats that are not on a live socket. The widget and apps get it from the broadcast;
+    a WhatsApp user only sees it when it is sent to WhatsApp."""
+    from src.services.whatsapp.whatsapp_webhook_service import deliver_to_whatsapp
+
+    try:
+        await deliver_to_whatsapp(db, conversation_id, text)
+    except Exception as exc:  # noqa: BLE001 - the message is saved; delivery must not fail the operator's request
+        logger.warning("Could not deliver handoff message for conversation %s: %s", conversation_id, exc)
+
+
 # ---------------------------------------------------------------------------
 # Routes
 # ---------------------------------------------------------------------------
@@ -324,6 +335,7 @@ async def handoff_reply(
             "created_at": msg.created_at.isoformat() if msg.created_at else None,
         },
     )
+    await _deliver_to_channel(db, conversation_id, body.message)
 
     return _serialize_message(msg)
 
@@ -360,6 +372,7 @@ async def handoff_resolve(
     conv.increment_message_count()
     await db.commit()
     await db.refresh(resume_msg)
+    await _deliver_to_channel(db, conversation_id, resume_msg.content)
 
     await _broadcast(
         access.tenant_id,

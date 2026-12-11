@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from src.models.message import MessageRole
 from src.services.whatsapp import whatsapp_format as fmt
 from src.services.whatsapp import whatsapp_webhook_service as svc
 from src.services.whatsapp.whatsapp_identity import NOT_CONFIGURED, SenderIdentity
@@ -281,13 +282,74 @@ async def test_empty_agent_reply_says_sorry(world):
     assert _replies(world.sent)[-1]["text"]["body"] == svc.SORRY_TEXT
 
 
-async def test_conversation_handled_by_a_human_does_not_reach_the_agent(world):
+def _in_handoff(world):
     world.conversation.handoff_status = "active"
+    world.conversation.message_count = 0
+    world.conversation.increment_message_count = lambda: setattr(
+        world.conversation, "message_count", world.conversation.message_count + 1
+    )
+    world.db.add = MagicMock()
+
+
+async def test_a_message_during_a_handoff_goes_to_the_support_agent(world):
+    _in_handoff(world)
     agent = FakeStream("should not run")
     with patch.object(svc, "_get_whatsapp_chat_service", return_value=agent):
         await world.service._process_message(world.bot, _message("hello?"), {})
     assert agent.calls == []
+    saved = world.db.add.call_args.args[0]
+    assert (saved.content, saved.role) == ("hello?", MessageRole.USER)
+    assert saved.conversation_id == world.conversation.id
     assert _replies(world.sent)[-1]["text"]["body"] == svc.HANDOFF_TEXT
+
+
+async def test_the_handoff_notice_is_not_repeated_for_every_message(world):
+    _in_handoff(world)
+    with patch.object(svc, "_get_whatsapp_chat_service", return_value=FakeStream()):
+        await world.service._process_message(world.bot, _message("one"), {})
+        await world.service._process_message(world.bot, _message("two"), {})
+    assert [r["text"]["body"] for r in _replies(world.sent)] == [svc.HANDOFF_TEXT]
+    assert world.db.add.call_count == 2  # both messages are kept for the support agent
+
+
+async def test_tapping_a_bot_button_during_a_handoff_goes_back_to_the_assistant(world):
+    _in_handoff(world)
+    agent = FakeStream("Main menu<options>My Account|Support</options>")
+    tapped = _message(type="interactive", interactive={"button_reply": {"id": "opt_0", "title": "Menu"}})
+    with patch.object(svc, "_get_whatsapp_chat_service", return_value=agent):
+        await world.service._process_message(world.bot, tapped, {})
+    assert world.conversation.handoff_status == "resolved"
+    assert agent.calls[0]["message"] == "Menu"
+    assert _replies(world.sent)[-1]["type"] == "interactive"
+
+
+async def test_typing_menu_during_a_handoff_goes_back_to_the_assistant(world):
+    _in_handoff(world)
+    agent = FakeStream("Main menu")
+    with patch.object(svc, "_get_whatsapp_chat_service", return_value=agent):
+        await world.service._process_message(world.bot, _message(" Menu "), {})
+    assert world.conversation.handoff_status == "resolved"
+    assert len(agent.calls) == 1
+
+
+async def test_a_support_agents_message_is_sent_to_the_whatsapp_user(world):
+    result = MagicMock()
+    result.first.return_value = (world.bot, PHONE)
+    world.db.execute = AsyncMock(return_value=result)
+    with patch.object(
+        svc.WhatsAppWebhookService, "_post", lambda _self, bot, payload, timeout=30.0: world.service._post(bot, payload)
+    ):
+        delivered = await svc.deliver_to_whatsapp(world.db, world.conversation.id, "Hi, this is Sam from support.")
+    assert delivered is True
+    assert _replies(world.sent)[-1] == {"to": PHONE, "type": "text", "text": {"body": "Hi, this is Sam from support."}}
+
+
+async def test_a_conversation_not_on_whatsapp_is_left_alone(world):
+    result = MagicMock()
+    result.first.return_value = None
+    world.db.execute = AsyncMock(return_value=result)
+    assert await svc.deliver_to_whatsapp(world.db, world.conversation.id, "Hi") is False
+    assert world.sent == []
 
 
 async def test_every_entry_and_change_in_a_webhook_is_handled(world):
