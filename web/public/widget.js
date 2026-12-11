@@ -551,34 +551,47 @@
       from { opacity: 0; transform: scale(0.88) translateY(16px); }
       to   { opacity: 1; transform: scale(1)    translateY(0); }
     }
+    #snkr-panel::before {
+      content: ''; display: block; height: 3px; flex-shrink: 0;
+      background: linear-gradient(90deg, #2ea8ff 0%, #6d6bf6 34%, #c44fe0 60%, #f0569a 80%, #ff9a4d 100%);
+    }
 
     /* ── Home Screen ─────────────────── */
     #snkr-home { display: flex; flex-direction: column; flex: 1; min-height: 0; }
     #snkr-home-hero {
-      background: radial-gradient(circle at top right, rgba(var(--snkr-rgb, 121,223,188), 0.18), transparent 28%), linear-gradient(160deg, #171717 0%, #23221f 100%);
-      padding: 22px 20px 24px; position: relative; flex-shrink: 0;
+      background: #ffffff;
+      padding: 12px 20px 20px; position: relative; flex-shrink: 0;
+      border-bottom: 1px solid rgba(0,0,0,0.07);
     }
-    #snkr-home-top { display: flex; align-items: flex-start; justify-content: space-between; margin-bottom: 16px; }
-    #snkr-home-avatar {
-      width: 48px; height: 48px; border-radius: 50%;
-      background: rgba(var(--snkr-rgb, 121,223,188), 0.16); border: 2px solid rgba(255,255,255,0.16);
-      display: flex; align-items: center; justify-content: center;
-      font-size: 20px; font-weight: 700; color: #fff; overflow: hidden; flex-shrink: 0;
-    }
+    #snkr-home-top { display: flex; align-items: flex-start; justify-content: flex-end; margin-bottom: 4px; }
+    #snkr-home-avatar { display: none; }
     #snkr-home-avatar img { width: 100%; height: 100%; object-fit: cover; border-radius: 50%; }
     #snkr-home-close {
-      background: rgba(255,255,255,0.08); border: none; cursor: pointer; color: #fff;
+      background: rgba(0,0,0,0.05); border: none; cursor: pointer; color: #64748B;
       width: 30px; height: 30px; border-radius: 50%;
       display: flex; align-items: center; justify-content: center;
       padding: 0; outline: none; transition: background 0.15s; flex-shrink: 0;
     }
-    #snkr-home-close:hover { background: rgba(255,255,255,0.16); }
+    #snkr-home-close:hover { background: rgba(0,0,0,0.1); }
+    #snkr-home-welcome {
+      display: flex; flex-direction: column; align-items: center; text-align: center;
+      padding: 4px 16px 4px;
+    }
+    #snkr-home-ai-icon {
+      width: 52px; height: 52px; border-radius: 50%;
+      background: linear-gradient(135deg, #2ea8ff 0%, #6d6bf6 34%, #c44fe0 60%, #f0569a 80%, #ff9a4d 100%);
+      display: flex; align-items: center; justify-content: center;
+      margin-bottom: 14px; color: #fff; font-size: 22px;
+      box-shadow: 0 8px 24px rgba(109,107,246,0.28);
+    }
     #snkr-home-greeting {
-      font-size: 24px; font-weight: 800; color: #fff; line-height: 1.25;
-      letter-spacing: -0.02em;
+      font-size: 20px; font-weight: 800; line-height: 1.25; letter-spacing: -0.02em;
+      background: linear-gradient(135deg, #2ea8ff 0%, #6d6bf6 34%, #c44fe0 60%, #f0569a 80%, #ff9a4d 100%);
+      -webkit-background-clip: text; -webkit-text-fill-color: transparent; background-clip: text;
     }
     #snkr-home-greeting .snkr-greeting-sub {
-      display: block; font-size: 20px; font-weight: 700; opacity: 0.88; margin-top: 2px;
+      display: block; font-size: 14px; font-weight: 500;
+      background: none; -webkit-text-fill-color: #64748B; color: #64748B; margin-top: 4px;
     }
     #snkr-home-body {
       flex: 1; overflow-y: auto; padding: 16px 14px;
@@ -605,24 +618,41 @@
       align-items: center; justify-content: center; flex-shrink: 0;
     }
     .snkr-suggestions-grid {
-      display: grid; grid-template-columns: 1fr 1fr; gap: 8px;
+      display: flex; flex-direction: column; gap: 8px;
     }
     .snkr-home-chip {
-      display: flex; flex-direction: column; align-items: flex-start;
-      padding: 12px 12px 14px; border-radius: 14px;
-      background: rgba(255,255,255,0.86); border: 1px solid rgba(23,23,23,0.08);
+      display: flex; flex-direction: row; align-items: center;
+      padding: 12px 16px; border-radius: 10px;
+      background: #fff; border: 1px solid rgba(0,0,0,0.1);
       cursor: pointer; font-family: inherit; text-align: left; outline: none;
-      box-shadow: 0 10px 24px rgba(23,23,23,0.05);
-      transition: box-shadow 0.15s, border-color 0.15s; gap: 6px;
+      box-shadow: none; transition: box-shadow 0.15s, border-color 0.15s, background 0.15s; gap: 12px;
     }
-    .snkr-home-chip:hover { border-color: var(--snkr-c, #79dfbc); box-shadow: 0 14px 28px rgba(23,23,23,0.08); }
+    .snkr-home-chip:hover { background: #f8fafc; border-color: rgba(0,0,0,0.18); box-shadow: 0 4px 12px rgba(0,0,0,0.06); }
     .snkr-chip-icon {
-      width: 34px; height: 34px; border-radius: 10px; background: rgba(var(--snkr-rgb, 121,223,188), 0.12);
+      width: 32px; height: 32px; border-radius: 8px; background: rgba(var(--snkr-rgb, 121,223,188), 0.1);
       display: flex; align-items: center; justify-content: center;
-      font-size: 17px; flex-shrink: 0; margin-bottom: 2px;
+      font-size: 16px; flex-shrink: 0;
     }
-    .snkr-chip-title { font-size: 12.5px; font-weight: 700; color: #111827; line-height: 1.3; }
-    .snkr-chip-desc { font-size: 11.5px; color: #64748B; line-height: 1.35; }
+    .snkr-chip-content { flex: 1; min-width: 0; }
+    .snkr-chip-title { font-size: 13px; font-weight: 600; color: #111827; line-height: 1.3; }
+    .snkr-chip-desc { font-size: 11.5px; color: #64748B; line-height: 1.35; margin-top: 1px; }
+    .snkr-chip-chevron { flex-shrink: 0; color: #94A3B8; opacity: 0.6; }
+    .snkr-topic-chips {
+      display: flex; flex-direction: row; gap: 8px; flex-wrap: wrap;
+      padding: 0 0 4px;
+    }
+    .snkr-topic-chip {
+      display: inline-flex; align-items: center; gap: 6px;
+      padding: 7px 14px; border-radius: 20px;
+      border: 1.5px solid rgba(0,0,0,0.12); background: #fff;
+      cursor: pointer; font-family: inherit; font-size: 13px; font-weight: 500;
+      color: #111827; outline: none; transition: border-color .15s, background .15s, color .15s;
+      white-space: nowrap;
+    }
+    .snkr-topic-chip:hover { border-color: #6d6bf6; background: rgba(109,107,246,0.05); }
+    .snkr-topic-chip.active {
+      border-color: #6d6bf6; background: rgba(109,107,246,0.07); color: #4f46e5;
+    }
     #snkr-home-branding {
       text-align: center; padding: 8px; font-size: 11px; color: #64748B;
       font-family: inherit; flex-shrink: 0; background: #F8FAFC;
@@ -844,8 +874,8 @@
       transition: border-color 0.15s, box-shadow 0.15s; overflow: hidden;
     }
     #snkr-input-box:focus-within {
-      border-color: var(--snkr-c, #79dfbc);
-      box-shadow: 0 0 0 3px rgba(var(--snkr-rgb,121,223,188),0.14);
+      border-color: #6d6bf6;
+      box-shadow: 0 0 0 3px rgba(109,107,246,0.14);
     }
     #snkr-input {
       display: block; width: 100%; border: none; outline: none; background: transparent;
@@ -1484,12 +1514,12 @@
     hero.id = "snkr-home-hero";
     hero.innerHTML =
       '<div id="snkr-home-top">' +
-        '<div id="snkr-home-avatar">🤖</div>' +
+        '<div id="snkr-home-avatar"></div>' +
         '<button id="snkr-home-close" aria-label="' + esc(this._t("close")) + '">' + I.xsm + '</button>' +
       '</div>' +
-      '<div id="snkr-home-greeting">' +
-        esc(this._t("greeting")) +
-        '<span class="snkr-greeting-sub">' + esc(this._t("greeting_sub")) + '</span>' +
+      '<div id="snkr-home-welcome">' +
+        '<div id="snkr-home-ai-icon">' + I.sparkle + '</div>' +
+        '<div id="snkr-home-greeting">' + esc(this._t("greeting")) + '</div>' +
       '</div>';
     home.appendChild(hero);
 
@@ -2904,9 +2934,36 @@
     // Remove old suggestions section if any
     var old = this._shadow.getElementById("snkr-suggestions-section");
     if (old) old.parentNode.removeChild(old);
+    var oldTopics = this._shadow.getElementById("snkr-topic-chips-row");
+    if (oldTopics) oldTopics.parentNode.removeChild(oldTopics);
 
     if (!cfg.suggestions || cfg.suggestions.length === 0) return;
 
+    // Topic category chips
+    var topicChips = document.createElement("div");
+    topicChips.id = "snkr-topic-chips-row";
+    topicChips.className = "snkr-topic-chips";
+    var topics = [
+      { id: "setup",   label: "Set up",  icon: "⚙️" },
+      { id: "find",    label: "Find",    icon: "🔍" },
+      { id: "analyze", label: "Analyze", icon: "📊" }
+    ];
+    topics.forEach(function (t) {
+      var btn = document.createElement("button");
+      btn.className = "snkr-topic-chip";
+      btn.dataset.topic = t.id;
+      btn.innerHTML = '<span>' + t.icon + '</span><span>' + t.label + '</span>';
+      btn.addEventListener("click", function (e) {
+        e.stopPropagation();
+        topicChips.querySelectorAll(".snkr-topic-chip").forEach(function (b) { b.classList.remove("active"); });
+        btn.classList.add("active");
+        self._input.value = t.label + " — ";
+        self._showChat();
+      });
+      topicChips.appendChild(btn);
+    });
+
+    // Starter question cards (full-width)
     var grid = document.createElement("div");
     grid.id = "snkr-suggestions-section";
     grid.className = "snkr-suggestions-grid";
@@ -2922,8 +2979,11 @@
       chip.className = "snkr-home-chip";
       chip.innerHTML =
         (icon ? '<div class="snkr-chip-icon">' + esc(icon) + '</div>' : '') +
-        '<div class="snkr-chip-title">' + esc(title || prompt) + '</div>' +
-        (desc ? '<div class="snkr-chip-desc">' + esc(desc) + '</div>' : '');
+        '<div class="snkr-chip-content">' +
+          '<div class="snkr-chip-title">' + esc(title || prompt) + '</div>' +
+          (desc ? '<div class="snkr-chip-desc">' + esc(desc) + '</div>' : '') +
+        '</div>' +
+        '<div class="snkr-chip-chevron">' + I.chevron + '</div>';
 
       chip.addEventListener("click", function (e) {
         e.stopPropagation();
@@ -2934,10 +2994,11 @@
       grid.appendChild(chip);
     });
 
-    // Insert after the start button
+    // Insert topic chips and suggestion cards after the start button
     var startBtn = this._shadow.getElementById("snkr-start-btn");
     if (startBtn && startBtn.parentNode) {
       startBtn.parentNode.insertBefore(grid, startBtn.nextSibling);
+      startBtn.parentNode.insertBefore(topicChips, grid);
     }
   };
 
