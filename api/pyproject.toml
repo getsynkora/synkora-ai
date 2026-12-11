@@ -26,7 +26,6 @@ dependencies = [
     "pydantic[email]>=2.11.0,<3.0.0",
     "pydantic-settings>=2.14.2,<3.0.0",  # GHSA-4xgf-cpjx-pc3j fixed in 2.14.2
     "email-validator>=2.2.0,<3.0.0",
-    "orjson>=3.10.0,<4.0.0",
     # Authentication & Security
     "pyjwt>=2.15.0,<3.0.0",  # CVE-2026-101917/101918/102265-102274 fixed in 2.14.0-2.15.0
     "pyyaml>=6.0.3,<7.0.0",
