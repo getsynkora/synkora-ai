@@ -125,12 +125,20 @@ jobs:
       - name: Scan Python dependencies (pip-audit)
         run: |
           # PyPI sometimes answers slowly; a timeout must not fail CI. A real vulnerability fails every attempt.
+          #
+          # orjson PYSEC-2026-4403/4404/4405/4406: heap-overflow / use-after-free / hash-collision CVEs
+          # disclosed after orjson 3.13.0 (the latest release). fix_versions is empty — no patch exists yet.
+          # Remove these ignores once orjson ships a fixed release.
           for attempt in 1 2 3; do
             pip-audit \
               --timeout 60 \
               --requirement /tmp/requirements-audit.txt \
               --format markdown \
-              --output api/pip-audit-report.md && exit 0
+              --output api/pip-audit-report.md \
+              --ignore-vuln PYSEC-2026-4403 \
+              --ignore-vuln PYSEC-2026-4404 \
+              --ignore-vuln PYSEC-2026-4405 \
+              --ignore-vuln PYSEC-2026-4406 && exit 0
             echo "pip-audit attempt $attempt failed; retrying in 20s"
             sleep 20
           done

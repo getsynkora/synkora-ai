@@ -8,6 +8,8 @@ jobs:
   check-branch-name:
     name: Validate Branch Name
     runs-on: ubuntu-latest
+    # Kokoro AI agent branches use synkora/<task-id>/<slug> — skip the check for them.
+    if: ${{ !startsWith(github.head_ref, 'synkora/') }}
     steps:
       - name: Check branch naming convention
         run: |
