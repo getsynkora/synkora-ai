@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="web/app/icon.svg" width="72" height="72" alt="Synkora logo">
+
 # Synkora
 
 **Self-hosted AI agent platform. No cloud dependency. No vendor lock-in. Your infrastructure, your LLM keys.**
