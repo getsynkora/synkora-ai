@@ -1,7 +1,9 @@
 import 'dart:async';
+import 'dart:math' as math;
 import 'dart:ui' show PlatformDispatcher;
 
 import 'package:flutter/material.dart';
+import 'package:flutter_markdown/flutter_markdown.dart';
 import 'package:lottie/lottie.dart';
 
 import '../client/models.dart';
@@ -11,6 +13,8 @@ import '../l10n/synkora_chat_strings.dart';
 import '../theme/chat_text_styles.dart';
 import 'message_bubble.dart';
 // suggestion_chips.dart intentionally kept for custom emptyStateWidget use
+
+part 'assistant_layout.dart';
 
 // Brand palette
 const _kTeal = Color(0xFF10717C);
@@ -60,6 +64,15 @@ class SynkoraChatWidget extends StatefulWidget {
   /// strings. See [SynkoraChatStrings.custom].
   final SynkoraChatStrings? strings;
 
+  /// Which layout to show. Leave null to use the widget's own setting
+  /// (`layout` in its theme config); classic until that has loaded.
+  final SynkoraChatLayout? layout;
+
+  /// Pages of your app this user can open. In the assistant layout the agent
+  /// links its answers to them, and only those links become buttons; tapping
+  /// one calls [onLinkTap] with the page's path.
+  final List<SitePage>? pages;
+
   const SynkoraChatWidget({
     super.key,
     required this.widgetKey,
@@ -76,6 +89,8 @@ class SynkoraChatWidget extends StatefulWidget {
     this.onLinkTap,
     this.locale,
     this.strings,
+    this.layout,
+    this.pages,
   });
 
   @override
@@ -126,6 +141,7 @@ class _SynkoraChatWidgetState extends State<SynkoraChatWidget> {
     }
     // Before init(), so the first config request already asks for the right language.
     _syncLanguage(useContext: false);
+    if (widget.pages != null) _controller.setPages(widget.pages!);
     _controller.init();
     _controller.addListener(_onControllerUpdate);
     _messageTriggerSub = _controller.messageTriggerStream.listen(_sendPrompt);
@@ -166,6 +182,9 @@ class _SynkoraChatWidgetState extends State<SynkoraChatWidget> {
     if (widget.locale != oldWidget.locale ||
         widget.strings != oldWidget.strings) {
       _syncLanguage();
+    }
+    if (widget.pages != null && widget.pages != oldWidget.pages) {
+      _controller.setPages(widget.pages!);
     }
     // Only relevant when this widget owns the controller (built its own via
     // initState above) -- if the caller passed their own controller, they're
@@ -357,6 +376,22 @@ class _SynkoraChatWidgetState extends State<SynkoraChatWidget> {
         final hasInitError = !_controller.isLoading &&
             config == null &&
             _controller.error != null;
+
+        final layout =
+            widget.layout ?? config?.theme.layout ?? SynkoraChatLayout.classic;
+        if (layout == SynkoraChatLayout.assistant) {
+          return SynkoraChatStringsScope(
+            strings: _controller.strings,
+            child: _AssistantLayout(
+              controller: _controller,
+              baseUrl: widget.baseUrl,
+              userName: widget.user?.name,
+              onClose: widget.onClose,
+              onLinkTap: widget.onLinkTap,
+              pages: _controller.pages,
+            ),
+          );
+        }
 
         final isOverlay = _overlay != _OverlayView.none;
         final inMessages = _overlay == _OverlayView.chatMessages;

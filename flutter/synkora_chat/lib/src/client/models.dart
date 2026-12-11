@@ -10,19 +10,58 @@ class SuggestionPrompt {
   final String icon;
   final String prompt;
 
+  /// The [AssistantCategory.id] this prompt is listed under in the assistant
+  /// layout. Empty: listed under every category.
+  final String category;
+
   const SuggestionPrompt({
     required this.title,
     required this.description,
     required this.icon,
     required this.prompt,
+    this.category = '',
   });
 
   factory SuggestionPrompt.fromJson(Map<String, dynamic> j) => SuggestionPrompt(
-    title: j['title'] as String? ?? '',
-    description: j['description'] as String? ?? '',
-    icon: j['icon'] as String? ?? '',
-    prompt: j['prompt'] as String? ?? '',
-  );
+        title: j['title'] as String? ?? '',
+        description: j['description'] as String? ?? '',
+        icon: j['icon'] as String? ?? '',
+        prompt: j['prompt'] as String? ?? '',
+        category: j['category'] as String? ?? '',
+      );
+}
+
+/// A kind of help in the assistant layout ("Set up", "Find", ...). Picking one
+/// shows the suggestion prompts of that category.
+class AssistantCategory {
+  final String id;
+  final String label;
+  final String icon;
+
+  const AssistantCategory(
+      {required this.id, required this.label, this.icon = ''});
+
+  factory AssistantCategory.fromJson(Map<String, dynamic> j) =>
+      AssistantCategory(
+        id: j['id'] as String? ?? '',
+        label: j['label'] as String? ?? '',
+        icon: j['icon'] as String? ?? '',
+      );
+}
+
+/// How the chat looks. [assistant] is the help-panel layout; [classic] the
+/// original home/chat tabs.
+enum SynkoraChatLayout { classic, assistant }
+
+Color? _parseHex(String? hex) {
+  if (hex == null || hex.isEmpty) return null;
+  try {
+    final cleaned = hex.replaceFirst('#', '');
+    return Color(
+        int.parse(cleaned.length == 6 ? 'FF$cleaned' : cleaned, radix: 16));
+  } catch (_) {
+    return null;
+  }
 }
 
 class WidgetTheme {
@@ -31,40 +70,67 @@ class WidgetTheme {
   final String placeholder;
   final String title;
 
+  // Assistant layout (all optional)
+  final SynkoraChatLayout layout;
+  final String assistantName;
+  final String badge;
+
+  /// May contain `{name}`, filled with the user's first name.
+  final String greeting;
+  final String subtitle;
+  final String disclaimer;
+
+  /// Gradient stops for the assistant layout's accents. Empty: the default.
+  final List<Color> accentColors;
+  final List<AssistantCategory> categories;
+
   const WidgetTheme({
     required this.primaryColor,
     required this.welcomeMessage,
     required this.placeholder,
     required this.title,
+    this.layout = SynkoraChatLayout.classic,
+    this.assistantName = '',
+    this.badge = '',
+    this.greeting = '',
+    this.subtitle = '',
+    this.disclaimer = '',
+    this.accentColors = const [],
+    this.categories = const [],
   });
 
   factory WidgetTheme.fromJson(Map<String, dynamic> j) {
-    Color primary = const Color(0xFF79DFBC);
-    final hex = j['primary_color'] as String?;
-    if (hex != null && hex.isNotEmpty) {
-      try {
-        final cleaned = hex.replaceFirst('#', '');
-        final value = int.parse(
-          cleaned.length == 6 ? 'FF$cleaned' : cleaned,
-          radix: 16,
-        );
-        primary = Color(value);
-      } catch (_) {}
-    }
     return WidgetTheme(
-      primaryColor: primary,
+      primaryColor:
+          _parseHex(j['primary_color'] as String?) ?? const Color(0xFF79DFBC),
       welcomeMessage: j['welcome_message'] as String? ?? '',
       placeholder: j['placeholder'] as String? ?? 'Type a message...',
       title: j['title'] as String? ?? '',
+      layout: j['layout'] == 'assistant'
+          ? SynkoraChatLayout.assistant
+          : SynkoraChatLayout.classic,
+      assistantName: j['assistant_name'] as String? ?? '',
+      badge: j['badge'] as String? ?? '',
+      greeting: j['greeting'] as String? ?? '',
+      subtitle: j['subtitle'] as String? ?? '',
+      disclaimer: j['disclaimer'] as String? ?? '',
+      accentColors: [
+        for (final c in (j['accent_colors'] as List? ?? const []))
+          if (_parseHex(c as String?) case final color?) color,
+      ],
+      categories: [
+        for (final c in (j['categories'] as List? ?? const []))
+          if (c is Map<String, dynamic>) AssistantCategory.fromJson(c),
+      ],
     );
   }
 
   static WidgetTheme get defaults => const WidgetTheme(
-    primaryColor: Color(0xFF79DFBC),
-    welcomeMessage: '',
-    placeholder: 'Type a message...',
-    title: '',
-  );
+        primaryColor: Color(0xFF79DFBC),
+        welcomeMessage: '',
+        placeholder: 'Type a message...',
+        title: '',
+      );
 }
 
 class PreChatFormConfig {
@@ -82,21 +148,22 @@ class PreChatFormConfig {
     required this.skippable,
   });
 
-  factory PreChatFormConfig.fromJson(Map<String, dynamic> j) => PreChatFormConfig(
-    enabled: j['enabled'] as bool? ?? false,
-    showName: j['show_name'] as bool? ?? true,
-    showEmail: j['show_email'] as bool? ?? true,
-    showPhone: j['show_phone'] as bool? ?? false,
-    skippable: j['skippable'] as bool? ?? true,
-  );
+  factory PreChatFormConfig.fromJson(Map<String, dynamic> j) =>
+      PreChatFormConfig(
+        enabled: j['enabled'] as bool? ?? false,
+        showName: j['show_name'] as bool? ?? true,
+        showEmail: j['show_email'] as bool? ?? true,
+        showPhone: j['show_phone'] as bool? ?? false,
+        skippable: j['skippable'] as bool? ?? true,
+      );
 
   static PreChatFormConfig get disabled => const PreChatFormConfig(
-    enabled: false,
-    showName: false,
-    showEmail: false,
-    showPhone: false,
-    skippable: true,
-  );
+        enabled: false,
+        showName: false,
+        showEmail: false,
+        showPhone: false,
+        skippable: true,
+      );
 }
 
 class WidgetConfig {
@@ -119,8 +186,7 @@ class WidgetConfig {
   });
 
   factory WidgetConfig.fromJson(Map<String, dynamic> j) {
-    final prompts =
-        (j['suggestion_prompts'] as List<dynamic>?)
+    final prompts = (j['suggestion_prompts'] as List<dynamic>?)
             ?.map((e) => SuggestionPrompt.fromJson(e as Map<String, dynamic>))
             .toList() ??
         [];
@@ -172,12 +238,12 @@ class ChatMessage {
   bool get isOperator => role == MessageRole.operator;
 
   ChatMessage copyWith({String? content, bool? isStreaming}) => ChatMessage(
-    id: id,
-    role: role,
-    content: content ?? this.content,
-    timestamp: timestamp,
-    isStreaming: isStreaming ?? this.isStreaming,
-  );
+        id: id,
+        role: role,
+        content: content ?? this.content,
+        timestamp: timestamp,
+        isStreaming: isStreaming ?? this.isStreaming,
+      );
 }
 
 // ---------------------------------------------------------------------------
@@ -185,6 +251,40 @@ class ChatMessage {
 // ---------------------------------------------------------------------------
 
 sealed class SseEvent {}
+
+/// A page of the host app the user can open. The assistant layout's answers
+/// link to these, and only links to these paths become buttons.
+class SitePage {
+  final String path;
+  final String title;
+  final String description;
+
+  const SitePage(
+      {required this.path, required this.title, this.description = ''});
+
+  static final _path = RegExp(r'^/(?!/)[^\s<>()\[\]`]{0,199}$');
+
+  /// Whether [path] is an in-app path like `/fleets`.
+  static bool isInAppPath(String path) =>
+      path.startsWith('/') && !path.startsWith('//');
+
+  bool get isValid => _path.hasMatch(path) && title.trim().isNotEmpty;
+
+  Map<String, dynamic> toJson() =>
+      {'path': path, 'title': title, 'description': description};
+}
+
+/// One thing the agent did while working on a reply, e.g. "Searching
+/// knowledge bases…". [key] is the tool name for a tool step.
+class AgentStep {
+  final String label;
+  final String? key;
+  final bool done;
+
+  const AgentStep({required this.label, this.key, this.done = false});
+
+  AgentStep finished() => AgentStep(label: label, key: key, done: true);
+}
 
 class TextChunkEvent extends SseEvent {
   final String content;
@@ -258,15 +358,16 @@ class WidgetUser {
   final String? phone;
   final String? orgId;
 
-  const WidgetUser({required this.id, this.name, this.email, this.phone, this.orgId});
+  const WidgetUser(
+      {required this.id, this.name, this.email, this.phone, this.orgId});
 
   Map<String, dynamic> toJson() => {
-    'id': id,
-    if (name != null) 'name': name,
-    if (email != null) 'email': email,
-    if (phone != null) 'phone': phone,
-    if (orgId != null) 'org_id': orgId,
-  };
+        'id': id,
+        if (name != null) 'name': name,
+        if (email != null) 'email': email,
+        if (phone != null) 'phone': phone,
+        if (orgId != null) 'org_id': orgId,
+      };
 }
 
 // ---------------------------------------------------------------------------
@@ -296,7 +397,7 @@ class WidgetSession {
       firstMessage: j['first_message'] as String?,
       lastActivityAt:
           DateTime.tryParse(j['last_activity_at'] as String? ?? '') ??
-          DateTime.now(),
+              DateTime.now(),
       status: j['status'] as String? ?? 'active',
       createdAt:
           DateTime.tryParse(j['created_at'] as String? ?? '') ?? DateTime.now(),

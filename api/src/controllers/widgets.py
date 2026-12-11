@@ -8,6 +8,7 @@ import asyncio
 import hmac
 import json
 import logging
+import re
 import secrets
 import uuid
 from typing import Any
@@ -37,7 +38,7 @@ from src.services.agents.response_language import (
     translations_for,
 )
 from src.services.security.advanced_prompt_scanner import advanced_prompt_scanner
-from src.services.security.input_sanitizer import sanitize_suggestion_prompts
+from src.services.security.input_sanitizer import sanitize_list_values, sanitize_suggestion_prompts
 
 logger = logging.getLogger(__name__)
 
@@ -374,6 +375,32 @@ async def list_widgets(
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to list widgets")
 
 
+_HEX_COLOR = re.compile(r"^#[0-9a-fA-F]{6}$")
+
+
+def _accent_colors(value: Any) -> list[str]:
+    """The assistant layout's gradient stops: only plain #rrggbb values, which end up in CSS."""
+    if not isinstance(value, list):
+        return []
+    return [c for c in value if isinstance(c, str) and _HEX_COLOR.match(c)][:6]
+
+
+def _categories(value: Any) -> list[dict[str, str]]:
+    """Category chips for the assistant layout: [{id, label, icon}]."""
+    if not isinstance(value, list):
+        return []
+    items = [
+        {
+            "id": str(c.get("id") or "")[:40],
+            "label": str(c.get("label") or "")[:40],
+            "icon": str(c.get("icon") or "")[:40],
+        }
+        for c in value
+        if isinstance(c, dict) and c.get("id") and c.get("label")
+    ][:8]
+    return sanitize_list_values(items, ["id", "label", "icon"])
+
+
 # Widget Public Config Endpoint
 @widgets_router.get("/widgets/config")
 async def get_widget_config(
@@ -444,6 +471,18 @@ async def get_widget_config(
                 # branding_text can be a string or False to hide the bar entirely
                 "branding_text": theme.get("branding_text"),
                 "branding_url": theme.get("branding_url") or "",
+                # The "assistant" layout: a help panel with a greeting, starter questions grouped by
+                # category, and step-by-step answers. "classic" (the default) is the original look.
+                "layout": "assistant" if theme.get("layout") == "assistant" else "classic",
+                # "none" hides the floating chat button; the host page opens the chat itself
+                "launcher": "none" if theme.get("launcher") == "none" else "bubble",
+                "assistant_name": localized("assistant_name", theme.get("assistant_name") or ""),
+                "badge": localized("badge", theme.get("badge") or ""),
+                "greeting": localized("greeting", theme.get("greeting") or ""),
+                "subtitle": localized("subtitle", theme.get("subtitle") or ""),
+                "disclaimer": localized("disclaimer", theme.get("disclaimer") or ""),
+                "accent_colors": _accent_colors(theme.get("accent_colors")),
+                "categories": _categories(text.get("categories") or theme.get("categories")),
             },
             "pre_chat_form": {
                 "enabled": bool(pre_chat.get("enabled", False)),
@@ -1366,6 +1405,32 @@ class WidgetChatRequest(BaseModel):
         max_length=20,
         description="Language of the client UI as a BCP-47 code (e.g. 'de'); the agent replies in it by default",
     )
+    pages: list[dict[str, Any]] | None = Field(
+        None,
+        max_length=200,
+        description="Pages of the host app this user can open, as {path, title, description}; the assistant "
+        "layout links answers to them",
+    )
+
+
+_PAGE_PATH = re.compile(r"^/(?!/)[^\s<>()\[\]`]{0,199}$")
+
+
+def _site_pages(pages: list[dict[str, Any]] | None) -> list[dict[str, str]]:
+    """The host app's pages the agent may link to. Entries without a usable in-app path or title are dropped."""
+    result: list[dict[str, str]] = []
+    for page in pages or []:
+        if not isinstance(page, dict):
+            continue
+        path = page.get("path")
+        title = " ".join(str(page.get("title") or "").split())[:80]
+        if not isinstance(path, str) or not _PAGE_PATH.match(path) or not title:
+            continue
+        description = " ".join(str(page.get("description") or "").split())[:200]
+        result.append({"path": path, "title": title, "description": description})
+        if len(result) == 100:
+            break
+    return result
 
 
 class PushRegisterRequest(BaseModel):
@@ -1902,6 +1967,7 @@ async def widget_chat(request: WidgetChatRequest, http_request: Request, db: Asy
         await db.close()
 
         # Build the raw stream
+        _assistant_layout = (widget.theme_config or {}).get("layout") == "assistant"
         _widget_shared_state: dict[str, Any] = {}
         if _mcp_user_token:
             _widget_shared_state["mcp_user_token"] = _mcp_user_token
@@ -1917,6 +1983,9 @@ async def widget_chat(request: WidgetChatRequest, http_request: Request, db: Asy
             page_context=page_context,
             tenant_id=widget.tenant_id,
             language=request.language,
+            # The assistant layout draws steps, chips and buttons from a set answer format
+            assistant_layout=_assistant_layout,
+            site_pages=_site_pages(request.pages) if _assistant_layout else None,
         )
 
         # Wrap stream to fire FCM push after done event

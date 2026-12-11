@@ -148,6 +148,15 @@ class SynkoraChatStrings {
   String daysAgo(int days) => _t('days', {'n': '$days'});
   String weeksAgo(int weeks) => _t('weeks', {'n': '$weeks'});
 
+  // Assistant layout
+  String assistantGreeting(String? name) => name == null || name.isEmpty
+      ? _t('assistant_greeting')
+      : _t('assistant_greeting_named', {'name': name});
+  String get assistantSubtitle => _t('assistant_subtitle');
+  String get assistantName => _t('assistant_name');
+  String get close => _t('close');
+  String get send => _t('send');
+
   static final SynkoraChatStrings en = SynkoraChatStrings._('en', {
     'new_chat': 'New chat',
     'nav_home': 'Home',
@@ -217,6 +226,13 @@ class SynkoraChatStrings {
     'hours': '{n}hr',
     'days': '{n}d',
     'weeks': '{n}w',
+    'assistant_greeting': 'How can I help?',
+    'assistant_greeting_named': 'Hi {name}, how can I help?',
+    'assistant_subtitle':
+        'Ask how to do something and I will walk you through it.',
+    'assistant_name': 'Ask AI',
+    'close': 'Close',
+    'send': 'Send',
   });
 
   /// German, formal address ("Sie").
@@ -290,6 +306,13 @@ class SynkoraChatStrings {
     'hours': '{n} Std.',
     'days': '{n} T.',
     'weeks': '{n} Wo.',
+    'assistant_greeting': 'Wie kann ich helfen?',
+    'assistant_greeting_named': 'Hallo {name}, wie kann ich helfen?',
+    'assistant_subtitle':
+        'Fragen Sie, wie etwas geht, und ich führe Sie Schritt für Schritt hindurch.',
+    'assistant_name': 'KI fragen',
+    'close': 'Schließen',
+    'send': 'Senden',
   });
 
   static final Map<String, SynkoraChatStrings> _builtIn = {

@@ -217,3 +217,269 @@ describe("embedded widget and the API", () => {
     expect(shadow.getElementById("snkr-messages")?.textContent).toContain("Entschuldigung, etwas ist schiefgelaufen");
   });
 });
+
+describe("assistant layout", () => {
+  const assistantConfig = () => ({
+    agent_name: "Muse",
+    theme: {
+      layout: "assistant",
+      assistant_name: "Ask AI",
+      badge: "Preview",
+      greeting: "Hi {name}, how can I help?",
+      disclaimer: "Answers may be wrong.",
+      categories: [
+        { id: "setup", label: "Set up", icon: "settings" },
+        { id: "find", label: "Find", icon: "search" },
+      ],
+    },
+    suggestion_prompts: [
+      { title: "How do I add vehicles?", prompt: "How do I add vehicles?", icon: "car", category: "setup" },
+      { title: "How do I find a rider?", prompt: "How do I find a rider?", icon: "user", category: "find" },
+    ],
+  });
+
+  const starters = (shadow: ShadowRoot) =>
+    Array.from(shadow.querySelectorAll(".snkr-ai-starter")).map((b) => b.textContent?.trim());
+
+  function answer(widget: any, markdown: string) {
+    widget._evt(JSON.stringify({ type: "chunk", content: markdown }));
+    widget._finish();
+  }
+
+  it("stays classic unless the widget asks for the assistant layout", async () => {
+    const { shadow } = init();
+    await settle();
+
+    expect(shadow.getElementById("snkr-panel")?.classList.contains("snkr-assistant")).toBe(false);
+    expect(shadow.getElementById("snkr-ai-welcome")).toBeNull();
+  });
+
+  it("greets the user by first name and lists the starters of the first category", async () => {
+    config = assistantConfig();
+    const { shadow } = init({ user: { id: "u1", name: "Maya Lindqvist" } });
+    await settle();
+
+    expect(shadow.getElementById("snkr-panel")?.classList.contains("snkr-assistant")).toBe(true);
+    expect(text(shadow, "snkr-hdr-name")).toBe("Ask AI");
+    expect(text(shadow, "snkr-hdr-status")).toBe("Preview");
+    expect(shadow.querySelector(".snkr-ai-greet")?.textContent).toBe("Hi Maya, how can I help?");
+    expect(text(shadow, "snkr-ai-disclaimer")).toBe("Answers may be wrong.");
+    expect(starters(shadow)).toEqual(["How do I add vehicles?"]);
+  });
+
+  it("uses the plain greeting when there is no name to fill in", async () => {
+    config = assistantConfig();
+    const { shadow } = init();
+    await settle();
+
+    expect(shadow.querySelector(".snkr-ai-greet")?.textContent).toBe("How can I help?");
+  });
+
+  it("switches starters with the category chips", async () => {
+    config = assistantConfig();
+    const { shadow } = init();
+    await settle();
+
+    const find = Array.from(shadow.querySelectorAll<HTMLButtonElement>(".snkr-ai-cat")).find(
+      (b) => b.textContent?.trim() === "Find",
+    );
+    find?.click();
+
+    expect(starters(shadow)).toEqual(["How do I find a rider?"]);
+  });
+
+  it("asks a starter question when it is pressed", async () => {
+    config = assistantConfig();
+    const { shadow } = init();
+    await settle();
+
+    shadow.querySelector<HTMLButtonElement>(".snkr-ai-starter")?.click();
+    await settle();
+
+    const chat = calls.find((c) => c.url.endsWith("/widgets/chat"));
+    expect(chat?.body?.message).toBe("How do I add vehicles?");
+    expect((shadow.getElementById("snkr-ai-welcome") as HTMLElement).hidden).toBe(true);
+  });
+
+  it("turns links on their own line into action buttons and suggested questions", async () => {
+    config = assistantConfig();
+    const onNavigate = vi.fn();
+    const { widget, shadow } = init({ onNavigate });
+    await settle();
+
+    answer(
+      widget,
+      "A **fleet** is a location.\n\n1. Open `Fleets`.\n2. Press `Add`.\n\n[Open Fleets](/fleets)\n\n- [How do I add vehicles?](#ask)",
+    );
+
+    const bubble = shadow.querySelector(".snkr-row.agent .snkr-bubble") as HTMLElement;
+    expect(bubble.querySelectorAll("ol > li")).toHaveLength(2);
+    expect(bubble.querySelector("code")?.textContent).toBe("Fleets");
+    const action = bubble.querySelector<HTMLAnchorElement>(".snkr-ai-action");
+    expect(action?.textContent?.trim()).toBe("Open Fleets");
+    expect(bubble.querySelector("p a")).toBeNull();
+
+    action?.click();
+    expect(onNavigate).toHaveBeenCalledWith("/fleets");
+
+    bubble.querySelector<HTMLButtonElement>(".snkr-ai-q")?.click();
+    await settle();
+    const chat = calls.find((c) => c.url.endsWith("/widgets/chat"));
+    expect(chat?.body?.message).toBe("How do I add vehicles?");
+  });
+
+  it("shows what the agent is doing until the answer arrives", async () => {
+    config = assistantConfig();
+    const { widget, shadow } = init();
+    await settle();
+
+    widget._input.value = "Where are my vehicles?";
+    widget._send();
+    widget._evt(JSON.stringify({ type: "status", content: "📚 Searching knowledge bases..." }));
+    widget._evt(JSON.stringify({ type: "tool_status", tool_name: "live_map", status: "started", description: "Checking the live map" }));
+
+    const steps = () => Array.from(shadow.querySelectorAll(".snkr-ai-step"));
+    expect(steps().map((s) => s.textContent)).toEqual(["Searching knowledge bases…", "Checking the live map"]);
+    expect(steps()[0].classList.contains("done")).toBe(true);
+    expect(steps()[1].classList.contains("done")).toBe(false);
+
+    widget._evt(JSON.stringify({ type: "tool_status", tool_name: "live_map", status: "completed" }));
+    expect(steps()[1].classList.contains("done")).toBe(true);
+
+    answer(widget, "Your vehicles are on the **Live Map**.");
+    expect(steps()).toHaveLength(0);
+  });
+
+  it("keeps a link inside a sentence as a link", async () => {
+    config = assistantConfig();
+    const { widget, shadow } = init();
+    await settle();
+
+    answer(widget, "See [the guide](https://example.com/guide) for more.");
+
+    const bubble = shadow.querySelector(".snkr-row.agent .snkr-bubble") as HTMLElement;
+    expect(bubble.querySelector(".snkr-ai-action")).toBeNull();
+    expect(bubble.querySelector("p a")?.getAttribute("href")).toBe("https://example.com/guide");
+  });
+});
+
+describe("launcher and embedding", () => {
+  const toggleShown = (shadow: ShadowRoot) => (shadow.getElementById("snkr-toggle") as HTMLElement).style.display !== "none";
+  const panelOpen = (shadow: ShadowRoot) => shadow.getElementById("snkr-panel")?.classList.contains("open");
+
+  it("shows the bubble by default", async () => {
+    const { shadow } = init();
+    await settle();
+
+    expect(toggleShown(shadow)).toBe(true);
+  });
+
+  it("hides the bubble when the widget's launcher is none, and the host opens it", async () => {
+    config = { agent_name: "Muse", theme: { launcher: "none" }, suggestion_prompts: [] };
+    const { shadow } = init();
+    await settle();
+
+    expect(toggleShown(shadow)).toBe(false);
+    win.SynkoraWidget.toggle("w1");
+    expect(panelOpen(shadow)).toBe(true);
+    expect(win.SynkoraWidget.isOpen("w1")).toBe(true);
+
+    // a click elsewhere on the page (e.g. the host's own button) does not close it
+    document.body.click();
+    expect(panelOpen(shadow)).toBe(true);
+  });
+
+  it("lets the page override the server's launcher", async () => {
+    config = { agent_name: "Muse", theme: { launcher: "none" }, suggestion_prompts: [] };
+    const { shadow } = init({ launcher: "bubble" });
+    await settle();
+
+    expect(toggleShown(shadow)).toBe(true);
+  });
+
+  it("draws the panel inside the host's element and reports closing", async () => {
+    const box = document.createElement("div");
+    box.id = "ask-ai-box";
+    document.body.appendChild(box);
+    const onOpenChange = vi.fn();
+    win.SynkoraWidget.init({
+      widgetId: "w1",
+      apiKey: "wk_test",
+      apiUrl: "https://api.test/api/v1",
+      container: "ask-ai-box",
+      onOpenChange,
+    });
+    await settle();
+
+    const host = box.querySelector("#snkr-w1") as HTMLElement;
+    const shadow = host.shadowRoot as ShadowRoot;
+    expect(shadow.getElementById("snkr-panel")?.classList.contains("snkr-embedded")).toBe(true);
+    expect(toggleShown(shadow)).toBe(false);
+    expect(panelOpen(shadow)).toBe(true);
+
+    (shadow.getElementById("snkr-close") as HTMLButtonElement).click();
+    expect(onOpenChange).toHaveBeenLastCalledWith(false);
+  });
+});
+
+describe("host pages", () => {
+  const pages = [
+    { path: "/fleets", title: "Fleets", description: "Operating locations" },
+    { path: "https://evil.example", title: "Not a page" },
+  ];
+
+  function assistant() {
+    config = { agent_name: "Muse", theme: { layout: "assistant" }, suggestion_prompts: [] };
+  }
+
+  it("sends the valid pages with each message", async () => {
+    assistant();
+    const { widget } = init({ pages });
+    await settle();
+
+    widget._ask("Where are my fleets?");
+    await settle();
+
+    const chat = calls.find((c) => c.url.endsWith("/widgets/chat"));
+    expect(chat?.body?.pages).toEqual([{ path: "/fleets", title: "Fleets", description: "Operating locations" }]);
+  });
+
+  it("makes buttons only for listed pages", async () => {
+    assistant();
+    const { widget, shadow } = init({ pages });
+    await settle();
+
+    widget._evt(JSON.stringify({ type: "chunk", content: "Open it here.\n\n[Open Fleets](/fleets)\n\n[Open Secret](/admin/secret)\n\nOr see [billing](/billing) first." }));
+    widget._finish();
+
+    const bubble = shadow.querySelector(".snkr-row.agent .snkr-bubble") as HTMLElement;
+    expect(Array.from(bubble.querySelectorAll(".snkr-ai-action")).map((a) => a.textContent?.trim())).toEqual(["Open Fleets"]);
+    expect(bubble.textContent).not.toContain("Open Secret");
+    expect(bubble.querySelector('a[href="/billing"]')).toBeNull();
+    expect(bubble.textContent).toContain("Or see billing first.");
+  });
+
+  it("lets the host replace the pages", async () => {
+    assistant();
+    const { widget } = init({ pages });
+    await settle();
+
+    win.SynkoraWidget.setPages("w1", [{ path: "/riders", title: "Riders" }]);
+    widget._ask("Find a rider");
+    await settle();
+
+    const chat = calls.find((c) => c.url.endsWith("/widgets/chat"));
+    expect(chat?.body?.pages).toEqual([{ path: "/riders", title: "Riders", description: "" }]);
+  });
+
+  it("keeps every in-app link when the host gives no pages", async () => {
+    assistant();
+    const { widget, shadow } = init();
+    await settle();
+
+    widget._evt(JSON.stringify({ type: "chunk", content: "[Open Fleets](/fleets)" }));
+    widget._finish();
+
+    expect(shadow.querySelector(".snkr-ai-action")?.textContent?.trim()).toBe("Open Fleets");
+  });
+});

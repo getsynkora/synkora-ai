@@ -57,6 +57,15 @@ interface Agent {
   agent_name: string;
 }
 
+// "id | Label | icon" per line → [{ id, label, icon }] for the assistant layout's category chips.
+function parseCategories(text: string) {
+  return text
+    .split("\n")
+    .map((line) => line.split("|").map((part) => part.trim()))
+    .filter(([id, label]) => id && label)
+    .map(([id, label, icon]) => ({ id, label, icon: icon || "" }));
+}
+
 export default function WidgetEditPage() {
   const params = useParams();
   const agentName = params.agentName as string;
@@ -99,6 +108,18 @@ export default function WidgetEditPage() {
   const [fcmServerKey, setFcmServerKey] = useState("");
   const [showFcmKey, setShowFcmKey] = useState(false);
 
+  // Layout and launcher (assistant layout: a help panel with categories and step answers)
+  const [layout, setLayout] = useState<"classic" | "assistant">("classic");
+  const [showBubble, setShowBubble] = useState(true);
+  const [assistantName, setAssistantName] = useState("");
+  const [assistantBadge, setAssistantBadge] = useState("");
+  const [assistantGreeting, setAssistantGreeting] = useState("");
+  const [assistantSubtitle, setAssistantSubtitle] = useState("");
+  const [assistantDisclaimer, setAssistantDisclaimer] = useState("");
+  // One category per line: "id | Label | icon"
+  const [categoriesText, setCategoriesText] = useState("");
+  const [accentColorsText, setAccentColorsText] = useState("");
+
   // Pre-chat form
   const [preChatEnabled, setPreChatEnabled] = useState(false);
   const [preChatShowName, setPreChatShowName] = useState(true);
@@ -133,6 +154,19 @@ export default function WidgetEditPage() {
       setWelcomeMessage(theme.chat_welcome_message || "");
       setChatPlaceholder(theme.chat_placeholder || "");
       setTranslations(readTranslations(theme.translations));
+      setLayout(theme.layout === "assistant" ? "assistant" : "classic");
+      setShowBubble(theme.launcher !== "none");
+      setAssistantName(theme.assistant_name || "");
+      setAssistantBadge(theme.badge || "");
+      setAssistantGreeting(theme.greeting || "");
+      setAssistantSubtitle(theme.subtitle || "");
+      setAssistantDisclaimer(theme.disclaimer || "");
+      setCategoriesText(
+        (Array.isArray(theme.categories) ? theme.categories : [])
+          .map((c: any) => [c.id, c.label, c.icon].filter(Boolean).join(" | "))
+          .join("\n"),
+      );
+      setAccentColorsText((Array.isArray(theme.accent_colors) ? theme.accent_colors : []).join(", "));
       setEnableAgentRouting(widgetData.enable_agent_routing ?? false);
       setMobileAllowed(widgetData.mobile_allowed ?? false);
       setFcmServerKey("");
@@ -185,6 +219,18 @@ export default function WidgetEditPage() {
           chat_primary_color: primaryColor,
           chat_welcome_message: welcomeMessage,
           chat_placeholder: chatPlaceholder,
+          layout,
+          launcher: showBubble ? "bubble" : "none",
+          assistant_name: assistantName.trim(),
+          badge: assistantBadge.trim(),
+          greeting: assistantGreeting.trim(),
+          subtitle: assistantSubtitle.trim(),
+          disclaimer: assistantDisclaimer.trim(),
+          categories: parseCategories(categoriesText),
+          accent_colors: accentColorsText
+            .split(",")
+            .map((c) => c.trim())
+            .filter((c) => /^#[0-9a-f]{6}$/i.test(c)),
           pre_chat_form: {
             enabled: preChatEnabled,
             show_name: preChatShowName,
@@ -510,6 +556,129 @@ export default function WidgetEditPage() {
             </p>
 
             <div className="space-y-4">
+              {/* Layout */}
+              <div>
+                <label className="block text-sm font-semibold text-ink-soft mb-1.5">Layout</label>
+                <select
+                  value={layout}
+                  onChange={(e) => setLayout(e.target.value as "classic" | "assistant")}
+                  className={`w-60 ${compactInputClass}`}
+                >
+                  <option value="classic">Classic chat</option>
+                  <option value="assistant">Assistant panel</option>
+                </select>
+                <p className="mt-1 text-xs text-ink-mute">
+                  The assistant panel greets the user, lists the agent&apos;s suggestion prompts by category and
+                  answers in steps with buttons to the right page.
+                </p>
+              </div>
+
+              <div>
+                <label className="flex items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={showBubble}
+                    onChange={(e) => setShowBubble(e.target.checked)}
+                    className="h-4 w-4 rounded border-taupe text-leaf focus:ring-mint"
+                  />
+                  <span className="text-sm text-ink-soft">Show the chat bubble</span>
+                </label>
+                <p className="mt-1 text-xs text-ink-mute ml-6">
+                  Turn off to open the chat from your own button with <code>SynkoraWidget.toggle()</code>, or to embed
+                  it in your page with the <code>container</code> option
+                </p>
+              </div>
+
+              {layout === "assistant" && (
+                <div className="space-y-4 rounded-xl border border-line p-4">
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    <div>
+                      <label className="block text-sm font-semibold text-ink-soft mb-1.5">Panel title</label>
+                      <input
+                        type="text"
+                        value={assistantName}
+                        onChange={(e) => setAssistantName(e.target.value)}
+                        placeholder="Ask AI"
+                        className={inputClass}
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-sm font-semibold text-ink-soft mb-1.5">Badge</label>
+                      <input
+                        type="text"
+                        value={assistantBadge}
+                        onChange={(e) => setAssistantBadge(e.target.value)}
+                        placeholder="Preview"
+                        className={inputClass}
+                      />
+                    </div>
+                  </div>
+                  <div>
+                    <label className="block text-sm font-semibold text-ink-soft mb-1.5">
+                      Greeting <span className="font-normal text-ink-mute">({"{name}"} is the user&apos;s first name)</span>
+                    </label>
+                    <input
+                      type="text"
+                      value={assistantGreeting}
+                      onChange={(e) => setAssistantGreeting(e.target.value)}
+                      placeholder="Hi {name}, how can I help?"
+                      className={inputClass}
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-sm font-semibold text-ink-soft mb-1.5">Subtitle</label>
+                    <input
+                      type="text"
+                      value={assistantSubtitle}
+                      onChange={(e) => setAssistantSubtitle(e.target.value)}
+                      placeholder="Ask how to do something and I will walk you through it."
+                      className={inputClass}
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-sm font-semibold text-ink-soft mb-1.5">
+                      Categories <span className="font-normal text-ink-mute">(one per line: id | Label | icon)</span>
+                    </label>
+                    <textarea
+                      value={categoriesText}
+                      onChange={(e) => setCategoriesText(e.target.value)}
+                      rows={3}
+                      placeholder={"setup | Set up | settings\nfind | Find | search\nanalyze | Analyze | chart"}
+                      className={`${inputClass} resize-none font-mono text-sm`}
+                    />
+                    <p className="mt-1 text-xs text-ash">
+                      Give each of the agent&apos;s suggestion prompts a matching <code>category</code> id. Icons:
+                      settings, search, chart, building, car, coins, pin, map, users, user, wallet, navigation, help,
+                      or an emoji.
+                    </p>
+                  </div>
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    <div>
+                      <label className="block text-sm font-semibold text-ink-soft mb-1.5">Disclaimer</label>
+                      <input
+                        type="text"
+                        value={assistantDisclaimer}
+                        onChange={(e) => setAssistantDisclaimer(e.target.value)}
+                        placeholder="Answers are generated by AI and may be inaccurate."
+                        className={inputClass}
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-sm font-semibold text-ink-soft mb-1.5">
+                        Accent colors <span className="font-normal text-ink-mute">(comma-separated hex)</span>
+                      </label>
+                      <input
+                        type="text"
+                        value={accentColorsText}
+                        onChange={(e) => setAccentColorsText(e.target.value)}
+                        placeholder="#2ea8ff, #6d6bf6, #c44fe0, #f0569a, #ff9a4d"
+                        className={`${inputClass} font-mono text-sm`}
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
+
               {/* Primary color */}
               <div>
                 <label className="block text-sm font-semibold text-ink-soft mb-1.5">Brand color</label>
