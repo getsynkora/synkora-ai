@@ -474,6 +474,8 @@ async def get_widget_config(
                 # The "assistant" layout: a help panel with a greeting, starter questions grouped by
                 # category, and step-by-step answers. "classic" (the default) is the original look.
                 "layout": "assistant" if theme.get("layout") == "assistant" else "classic",
+                # "none" hides the floating chat button; the host page opens the chat itself
+                "launcher": "none" if theme.get("launcher") == "none" else "bubble",
                 "assistant_name": localized("assistant_name", theme.get("assistant_name") or ""),
                 "badge": localized("badge", theme.get("badge") or ""),
                 "greeting": localized("greeting", theme.get("greeting") or ""),

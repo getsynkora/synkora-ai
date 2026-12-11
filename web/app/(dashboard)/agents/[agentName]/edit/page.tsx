@@ -959,7 +959,7 @@ function GeneralTab({ formData, setFormData, isEdit, onAvatarUpload, onAvatarRem
           Suggestion Prompts (Optional)
         </label>
         <p className="text-sm text-ink-soft mb-3">
-          Add suggested prompts as a JSON array. Each prompt can be a string or an object with title, description, prompt, and icon.
+          Add suggested prompts as a JSON array. Each prompt can be a string or an object with title, description, prompt, and icon. Widgets with the assistant layout group prompts by an optional category, the id of one of the widget's categories.
         </p>
         <textarea
           value={formData.suggestion_prompts}

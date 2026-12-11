@@ -1431,6 +1431,13 @@
       #snkr-toggle { right: 16px; bottom: 20px; }
       #snkr-probe { right: 8px; max-width: calc(100vw - 88px); }
     }
+
+    /* ── Embedded (init option container): fills the host element ── */
+    #snkr-panel.snkr-embedded, #snkr-panel.snkr-embedded.snkr-expanded {
+      position: relative; top: auto; right: auto; bottom: auto; left: auto; z-index: auto;
+      width: 100%; height: 100%; border: 0; border-radius: 0; box-shadow: none; animation: none;
+    }
+    .snkr-embedded #snkr-expand-btn { display: none; }
   `;
 
   // ─── Icons ────────────────────────────────────────────────────────────────────
@@ -1541,6 +1548,12 @@
 
   // ─── Widget ───────────────────────────────────────────────────────────────────
 
+  function resolveContainer(c) {
+    if (c && c.nodeType === 1) return c;
+    if (typeof c === "string" && c) return document.getElementById(c);
+    return null;
+  }
+
   function Widget(cfg) {
     this.widgetId       = cfg.widgetId;
     this.apiKey         = cfg.apiKey;
@@ -1550,6 +1563,15 @@
     // Called with an in-app path (e.g. "/fleets") when the visitor presses a link to it in the
     // assistant layout, so the host app can route there itself instead of opening a new tab.
     this._onNavigate    = typeof cfg.onNavigate === "function" ? cfg.onNavigate : null;
+    // Where the panel lives. With a container (an element or its id) the panel is drawn inside
+    // it, always open, with no bubble: the host page shows and hides it. Without one it floats.
+    this._container     = resolveContainer(cfg.container);
+    // "bubble" | "none": the floating chat button. Set per widget on the server; an init
+    // option of the same name overrides it. With "none" the host opens the chat itself.
+    this._launcherOverride = cfg.launcher === "bubble" || cfg.launcher === "none" ? cfg.launcher : null;
+    this._launcher      = this._launcherOverride || "bubble";
+    this._onOpenChange  = typeof cfg.onOpenChange === "function" ? cfg.onOpenChange : null;
+    this._onExpandChange = typeof cfg.onExpandChange === "function" ? cfg.onExpandChange : null;
     this._strings       = buildStrings(this._localeTag, this._customStrings);
     try { _trustedImgOrigins[new URL(this.apiUrl).origin] = true; } catch (e) {}
     _showImageLabel     = this._t("show_image");
@@ -1636,6 +1658,8 @@
 
     this._mount();
     this._loadConfig();
+    // An embedded panel is shown from the start; the host page decides when its element is visible.
+    if (this._container) this.open();
   }
 
   Widget.prototype._authHeaders = function () {
@@ -1661,7 +1685,12 @@
     host.style.setProperty("--snkr-cd",  darkenHex(color, 50));
     host.style.setProperty("--snkr-rgb", hexToRgb(color));
     host.style.setProperty("--snkr-fg",  luminance(color) > 0.4 ? "#0F172A" : "#fff");
-    document.body.appendChild(host);
+    if (this._container) {
+      host.style.cssText += ";display:block;width:100%;height:100%;";
+      this._container.appendChild(host);
+    } else {
+      document.body.appendChild(host);
+    }
     this._host = host;
 
     var shadow = host.attachShadow({ mode: "open" });
@@ -2105,9 +2134,13 @@
       sendBtn.classList.toggle("snkr-send-active", input.value.trim().length > 0);
     });
 
-    // Close panel on outside click, also close dropdown
+    if (this._container) panel.classList.add("snkr-embedded");
+    this._applyLauncher();
+
+    // Close panel on outside click, also close dropdown. Only for the floating panel opened from
+    // the bubble: an embedded panel, or one the host opens from its own button, stays open.
     document.addEventListener("click", function (e) {
-      if (self._isOpen && !panel.contains(e.target) && e.target !== host) {
+      if (self._isOpen && !self._container && self._launcher === "bubble" && !panel.contains(e.target) && e.target !== host) {
         self.close();
       } else {
         var dd = shadow.getElementById("snkr-menu-dropdown");
@@ -3061,6 +3094,7 @@
           brandingText:      theme.branding_text !== undefined ? theme.branding_text : undefined,
           brandingUrl:       theme.branding_url  || "",
           layout:            theme.layout || "classic",
+          launcher:          theme.launcher || "bubble",
           assistant: {
             name:         theme.assistant_name || theme.title || "",
             badge:        theme.badge || "",
@@ -3138,6 +3172,10 @@
     if (this._loading) this._loading.style.display = "none";
     this._messages.style.display = "flex";
     this._buildHomeSuggestions();
+    if (!this._launcherOverride) {
+      this._launcher = c.launcher === "none" ? "none" : "bubble";
+      this._applyLauncher();
+    }
     if (c.layout === "assistant") this._setupAssistant(c.assistant || {});
     // Feature 4: start ambient page observers after config loaded
     this._setupAmbient();
@@ -3288,7 +3326,18 @@
         wideBtn.setAttribute("aria-label", label);
       };
       labelWide();
-      wideBtn.addEventListener("click", function (e) { e.stopPropagation(); self._toggleExpand(); labelWide(); });
+      wideBtn.addEventListener("click", function (e) {
+        e.stopPropagation();
+        if (self._container) {
+          // the host page sizes an embedded panel
+          self._expanded = !self._expanded;
+          try { self._onExpandChange(self._expanded); } catch (err) { console.error("[SynkoraWidget] onExpandChange", err); }
+        } else {
+          self._toggleExpand();
+        }
+        labelWide();
+      });
+      if (this._container && !this._onExpandChange) wideBtn.hidden = true;
       close.parentNode.insertBefore(newBtn, close);
       close.parentNode.insertBefore(wideBtn, close);
     }
@@ -3473,6 +3522,8 @@
     this._toggle.appendChild(this._badge);
     this._toggle.setAttribute("aria-label", this._t("close_chat"));
     this._panel.classList.add("open");
+    if (this._container && !this._onOpenChange) this._host.style.display = "block";
+    if (this._onOpenChange) { try { this._onOpenChange(true); } catch (err) { console.error("[SynkoraWidget] onOpenChange", err); } }
 
     // For identified users: load server history on first open.
     // This restores conversations across devices/browsers automatically.
@@ -3508,6 +3559,15 @@
     // Close dropdown if open
     var dd = this._shadow.getElementById("snkr-menu-dropdown");
     if (dd) dd.classList.remove("open");
+    if (this._container && !this._onOpenChange) this._host.style.display = "none";
+    if (this._onOpenChange) { try { this._onOpenChange(false); } catch (err) { console.error("[SynkoraWidget] onOpenChange", err); } }
+  };
+
+  // Show or hide the floating chat button (and its hint bubble).
+  Widget.prototype._applyLauncher = function () {
+    var hidden = !!this._container || this._launcher === "none";
+    this._toggle.style.display = hidden ? "none" : "";
+    if (this._probe) this._probe.style.display = hidden ? "none" : "";
   };
 
   // ── Messages ──────────────────────────────────────────────────────────────────
@@ -4091,6 +4151,9 @@
     //   SynkoraWidget.open("widget_123", { screen: "chat" });
     open:  function (id, opts) { var w = this._i[id]; if (w) w.open(opts); },
     close: function (id) { var w = this._i[id]; if (w) w.close(); },
+    // Open or close it, e.g. from your own "Ask AI" button when the bubble is off.
+    toggle: function (id, opts) { var w = this._i[id]; if (w) { w._isOpen ? w.close() : w.open(opts); } },
+    isOpen: function (id) { var w = this._i[id]; return !!(w && w._isOpen); },
     // Page-context-awareness: push arbitrary, schema-less context describing what the
     // end user is currently looking at, so the agent understands what they mean by
     // "this" / "that" without the user having to spell it out.

@@ -362,3 +362,62 @@ describe("assistant layout", () => {
     expect(bubble.querySelector("p a")?.getAttribute("href")).toBe("https://example.com/guide");
   });
 });
+
+describe("launcher and embedding", () => {
+  const toggleShown = (shadow: ShadowRoot) => (shadow.getElementById("snkr-toggle") as HTMLElement).style.display !== "none";
+  const panelOpen = (shadow: ShadowRoot) => shadow.getElementById("snkr-panel")?.classList.contains("open");
+
+  it("shows the bubble by default", async () => {
+    const { shadow } = init();
+    await settle();
+
+    expect(toggleShown(shadow)).toBe(true);
+  });
+
+  it("hides the bubble when the widget's launcher is none, and the host opens it", async () => {
+    config = { agent_name: "Muse", theme: { launcher: "none" }, suggestion_prompts: [] };
+    const { shadow } = init();
+    await settle();
+
+    expect(toggleShown(shadow)).toBe(false);
+    win.SynkoraWidget.toggle("w1");
+    expect(panelOpen(shadow)).toBe(true);
+    expect(win.SynkoraWidget.isOpen("w1")).toBe(true);
+
+    // a click elsewhere on the page (e.g. the host's own button) does not close it
+    document.body.click();
+    expect(panelOpen(shadow)).toBe(true);
+  });
+
+  it("lets the page override the server's launcher", async () => {
+    config = { agent_name: "Muse", theme: { launcher: "none" }, suggestion_prompts: [] };
+    const { shadow } = init({ launcher: "bubble" });
+    await settle();
+
+    expect(toggleShown(shadow)).toBe(true);
+  });
+
+  it("draws the panel inside the host's element and reports closing", async () => {
+    const box = document.createElement("div");
+    box.id = "ask-ai-box";
+    document.body.appendChild(box);
+    const onOpenChange = vi.fn();
+    win.SynkoraWidget.init({
+      widgetId: "w1",
+      apiKey: "wk_test",
+      apiUrl: "https://api.test/api/v1",
+      container: "ask-ai-box",
+      onOpenChange,
+    });
+    await settle();
+
+    const host = box.querySelector("#snkr-w1") as HTMLElement;
+    const shadow = host.shadowRoot as ShadowRoot;
+    expect(shadow.getElementById("snkr-panel")?.classList.contains("snkr-embedded")).toBe(true);
+    expect(toggleShown(shadow)).toBe(false);
+    expect(panelOpen(shadow)).toBe(true);
+
+    (shadow.getElementById("snkr-close") as HTMLButtonElement).click();
+    expect(onOpenChange).toHaveBeenLastCalledWith(false);
+  });
+});
