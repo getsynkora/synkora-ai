@@ -252,6 +252,28 @@ class ChatMessage {
 
 sealed class SseEvent {}
 
+/// A page of the host app the user can open. The assistant layout's answers
+/// link to these, and only links to these paths become buttons.
+class SitePage {
+  final String path;
+  final String title;
+  final String description;
+
+  const SitePage(
+      {required this.path, required this.title, this.description = ''});
+
+  static final _path = RegExp(r'^/(?!/)[^\s<>()\[\]`]{0,199}$');
+
+  /// Whether [path] is an in-app path like `/fleets`.
+  static bool isInAppPath(String path) =>
+      path.startsWith('/') && !path.startsWith('//');
+
+  bool get isValid => _path.hasMatch(path) && title.trim().isNotEmpty;
+
+  Map<String, dynamic> toJson() =>
+      {'path': path, 'title': title, 'description': description};
+}
+
 /// One thing the agent did while working on a reply, e.g. "Searching
 /// knowledge bases…". [key] is the tool name for a tool step.
 class AgentStep {

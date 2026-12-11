@@ -108,6 +108,7 @@ class _AssistantLayout extends StatefulWidget {
   final String? userName;
   final VoidCallback? onClose;
   final void Function(String href)? onLinkTap;
+  final List<SitePage> pages;
 
   const _AssistantLayout({
     required this.controller,
@@ -115,6 +116,7 @@ class _AssistantLayout extends StatefulWidget {
     this.userName,
     this.onClose,
     this.onLinkTap,
+    this.pages = const [],
   });
 
   @override
@@ -366,6 +368,7 @@ class _AssistantLayoutState extends State<_AssistantLayout> {
                   busy: _busy,
                   onAsk: _ask,
                   onLinkTap: widget.onLinkTap,
+                  pagePaths: {for (final page in widget.pages) page.path},
                 ),
         );
       },
@@ -747,18 +750,29 @@ class _AnswerParts {
   static final _lineLink =
       RegExp(r'^\s*(?:[-*+]\s+|\d+[.)]\s+)?\[([^\]]+)\]\(([^)\s]+)\)\s*$');
 
-  factory _AnswerParts.parse(String content) {
+  static final _anyLink = RegExp(r'\[([^\]]+)\]\(([^)\s]+)\)');
+
+  /// [pagePaths]: the host's pages. When given, a link to any other in-app
+  /// path is dropped (on a line of its own) or left as plain text.
+  factory _AnswerParts.parse(String content,
+      {Set<String> pagePaths = const {}}) {
+    bool unknownPage(String href) =>
+        pagePaths.isNotEmpty &&
+        SitePage.isInAppPath(href) &&
+        !pagePaths.contains(href.split(RegExp(r'[?#]')).first);
     final kept = <String>[];
     final actions = <({String label, String href})>[];
     final questions = <String>[];
     for (final line in content.split('\n')) {
       final match = _lineLink.firstMatch(line);
       if (match == null) {
-        kept.add(line);
+        kept.add(line.replaceAllMapped(_anyLink,
+            (m) => unknownPage(m.group(2)!) ? m.group(1)! : m.group(0)!));
         continue;
       }
       final label = match.group(1)!.trim();
       final href = match.group(2)!.trim();
+      if (unknownPage(href)) continue;
       if (href == '#ask') {
         questions.add(label);
       } else {
@@ -776,6 +790,7 @@ class _AnswerRow extends StatelessWidget {
   final bool busy;
   final void Function(String question) onAsk;
   final void Function(String href)? onLinkTap;
+  final Set<String> pagePaths;
 
   const _AnswerRow({
     required this.message,
@@ -784,6 +799,7 @@ class _AnswerRow extends StatelessWidget {
     required this.busy,
     required this.onAsk,
     this.onLinkTap,
+    this.pagePaths = const {},
   });
 
   @override
@@ -811,6 +827,7 @@ class _AnswerRow extends StatelessWidget {
                     busy: busy,
                     onAsk: onAsk,
                     onLinkTap: onLinkTap,
+                    pagePaths: pagePaths,
                   ),
           ),
         ],
@@ -825,6 +842,7 @@ class _AnswerBubble extends StatefulWidget {
   final bool busy;
   final void Function(String question) onAsk;
   final void Function(String href)? onLinkTap;
+  final Set<String> pagePaths;
 
   const _AnswerBubble({
     required this.content,
@@ -832,6 +850,7 @@ class _AnswerBubble extends StatefulWidget {
     required this.busy,
     required this.onAsk,
     this.onLinkTap,
+    this.pagePaths = const {},
   });
 
   @override
@@ -871,7 +890,7 @@ class _AnswerBubbleState extends State<_AnswerBubble>
   Widget build(BuildContext context) {
     // Buttons only once the answer is complete, so a half-written link never shows as one.
     final parts = widget.done
-        ? _AnswerParts.parse(widget.content)
+        ? _AnswerParts.parse(widget.content, pagePaths: widget.pagePaths)
         : _AnswerParts(widget.content, const [], const []);
     final pop = CurvedAnimation(
         parent: _arrive,

@@ -199,6 +199,16 @@ class SynkoraChatController extends ChangeNotifier {
   bool get _assistantLayout =>
       _config?.theme.layout == SynkoraChatLayout.assistant;
 
+  /// Pages of the host app this user can open; see [setPages].
+  List<SitePage> get pages => _pages;
+  List<SitePage> _pages = const [];
+
+  /// Tell the assistant which pages of your app it may link to (e.g. after the
+  /// user's permissions change). Invalid entries are dropped; at most 100 kept.
+  void setPages(List<SitePage> pages) {
+    _pages = List.unmodifiable(pages.where((p) => p.isValid).take(100));
+  }
+
   void _addStep(String label, {String? key}) {
     final clean = label
         .replaceFirst(RegExp(r'^[^\p{L}\p{N}]+', unicode: true), '')
@@ -388,6 +398,7 @@ class SynkoraChatController extends ChangeNotifier {
         forceNew: shouldForceNew,
         userEmail: _preChatEmail,
         userPhone: _preChatPhone,
+        pages: _assistantLayout ? _pages : const [],
       );
 
       await for (final event in stream) {

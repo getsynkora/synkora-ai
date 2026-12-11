@@ -421,3 +421,65 @@ describe("launcher and embedding", () => {
     expect(onOpenChange).toHaveBeenLastCalledWith(false);
   });
 });
+
+describe("host pages", () => {
+  const pages = [
+    { path: "/fleets", title: "Fleets", description: "Operating locations" },
+    { path: "https://evil.example", title: "Not a page" },
+  ];
+
+  function assistant() {
+    config = { agent_name: "Muse", theme: { layout: "assistant" }, suggestion_prompts: [] };
+  }
+
+  it("sends the valid pages with each message", async () => {
+    assistant();
+    const { widget } = init({ pages });
+    await settle();
+
+    widget._ask("Where are my fleets?");
+    await settle();
+
+    const chat = calls.find((c) => c.url.endsWith("/widgets/chat"));
+    expect(chat?.body?.pages).toEqual([{ path: "/fleets", title: "Fleets", description: "Operating locations" }]);
+  });
+
+  it("makes buttons only for listed pages", async () => {
+    assistant();
+    const { widget, shadow } = init({ pages });
+    await settle();
+
+    widget._evt(JSON.stringify({ type: "chunk", content: "Open it here.\n\n[Open Fleets](/fleets)\n\n[Open Secret](/admin/secret)\n\nOr see [billing](/billing) first." }));
+    widget._finish();
+
+    const bubble = shadow.querySelector(".snkr-row.agent .snkr-bubble") as HTMLElement;
+    expect(Array.from(bubble.querySelectorAll(".snkr-ai-action")).map((a) => a.textContent?.trim())).toEqual(["Open Fleets"]);
+    expect(bubble.textContent).not.toContain("Open Secret");
+    expect(bubble.querySelector('a[href="/billing"]')).toBeNull();
+    expect(bubble.textContent).toContain("Or see billing first.");
+  });
+
+  it("lets the host replace the pages", async () => {
+    assistant();
+    const { widget } = init({ pages });
+    await settle();
+
+    win.SynkoraWidget.setPages("w1", [{ path: "/riders", title: "Riders" }]);
+    widget._ask("Find a rider");
+    await settle();
+
+    const chat = calls.find((c) => c.url.endsWith("/widgets/chat"));
+    expect(chat?.body?.pages).toEqual([{ path: "/riders", title: "Riders", description: "" }]);
+  });
+
+  it("keeps every in-app link when the host gives no pages", async () => {
+    assistant();
+    const { widget, shadow } = init();
+    await settle();
+
+    widget._evt(JSON.stringify({ type: "chunk", content: "[Open Fleets](/fleets)" }));
+    widget._finish();
+
+    expect(shadow.querySelector(".snkr-ai-action")?.textContent?.trim()).toBe("Open Fleets");
+  });
+});

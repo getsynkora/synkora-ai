@@ -53,3 +53,25 @@ async def test_voice_replies_stay_plain_speech():
 
     assert VOICE_MODE_PROMPT in prompt
     assert ASSISTANT_LAYOUT_PROMPT not in prompt
+
+
+PAGES = [
+    {"path": "/fleets", "title": "Fleets", "description": "Operating locations"},
+    {"path": "/settings/payment", "title": "Payment `settings`"},
+]
+
+
+@pytest.mark.unit
+async def test_the_host_apps_pages_are_listed_for_links():
+    prompt = await _build(assistant_layout=True, site_pages=PAGES)
+
+    assert "# Pages You Can Link To" in prompt
+    assert "- `/fleets` Fleets: Operating locations" in prompt
+    # a backtick in a title cannot break out of the list formatting
+    assert "- `/settings/payment` Payment 'settings'" in prompt
+
+
+@pytest.mark.unit
+async def test_pages_are_not_added_outside_the_assistant_layout():
+    assert "Pages You Can Link To" not in await _build(site_pages=PAGES)
+    assert "Pages You Can Link To" not in await _build(assistant_layout=True, voice_mode=True, site_pages=PAGES)

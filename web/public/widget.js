@@ -1548,6 +1548,20 @@
 
   // ─── Widget ───────────────────────────────────────────────────────────────────
 
+  // The host app's pages the user can open: [{ path: "/fleets", title, description }]. The assistant
+  // layout's answers link to them, and only links to these paths become buttons.
+  var PAGE_PATH = /^\/(?!\/)[^\s<>()\[\]`]{0,199}$/;
+  function normalizePages(pages) {
+    if (!Array.isArray(pages)) return [];
+    var out = [];
+    for (var i = 0; i < pages.length && out.length < 100; i++) {
+      var p = pages[i];
+      if (!p || typeof p.path !== "string" || !PAGE_PATH.test(p.path) || !p.title) continue;
+      out.push({ path: p.path, title: String(p.title).slice(0, 80), description: String(p.description || "").slice(0, 200) });
+    }
+    return out;
+  }
+
   function resolveContainer(c) {
     if (c && c.nodeType === 1) return c;
     if (typeof c === "string" && c) return document.getElementById(c);
@@ -1566,6 +1580,7 @@
     // Where the panel lives. With a container (an element or its id) the panel is drawn inside
     // it, always open, with no bubble: the host page shows and hides it. Without one it floats.
     this._container     = resolveContainer(cfg.container);
+    this._pages         = normalizePages(cfg.pages);
     // "bubble" | "none": the floating chat button. Set per widget on the server; an init
     // option of the same name overrides it. With "none" the host opens the chat itself.
     this._launcherOverride = cfg.launcher === "bubble" || cfg.launcher === "none" ? cfg.launcher : null;
@@ -3463,6 +3478,23 @@
   Widget.prototype._decorateAnswer = function (bubble, arriving) {
     var actions = [];
     var questions = [];
+    // With a page list from the host, an in-app link must be one of its pages; any other is left as text.
+    var known = {};
+    this._pages.forEach(function (p) { known[p.path] = true; });
+    var checkPages = this._pages.length > 0;
+    Array.prototype.slice.call(bubble.querySelectorAll("a")).forEach(function (link) {
+      var href = link.getAttribute("href") || "";
+      if (checkPages && href.charAt(0) === "/" && href.charAt(1) !== "/" && !known[href.split(/[?#]/)[0]]) {
+        var line = link.parentElement;
+        if (line && (line.tagName === "P" || line.tagName === "LI") && line.textContent.trim() === link.textContent.trim()) {
+          var list = line.parentElement;
+          line.parentNode.removeChild(line);
+          if (list && (list.tagName === "UL" || list.tagName === "OL") && !list.children.length) list.parentNode.removeChild(list);
+        } else {
+          link.parentNode.replaceChild(document.createTextNode(link.textContent), link);
+        }
+      }
+    });
     Array.prototype.slice.call(bubble.querySelectorAll("a")).forEach(function (link) {
       var line = link.parentElement;
       if (!line || (line.tagName !== "P" && line.tagName !== "LI")) return;
@@ -3732,6 +3764,7 @@
         identity_token: this._identityToken || undefined,
         session_token: this._sessionToken || undefined,
         page_context: this._pageContext || undefined,
+        pages: this._assistant && this._pages.length ? this._pages : undefined,
       }),
     })
       .then(function (res) {
@@ -4169,6 +4202,11 @@
     setIdentityToken: function (id, token) {
       var w = this._i[id];
       if (w) w._identityToken = token;
+    },
+    // Replace the list of pages the assistant may link to, e.g. after the user's permissions change.
+    setPages: function (id, pages) {
+      var w = this._i[id];
+      if (w) w._pages = normalizePages(pages);
     },
     setContext: function (id, context) {
       var w = this._i[id];

@@ -73,3 +73,33 @@ async def test_assistant_text_and_categories_are_translated():
     assert theme["assistant_name"] == "KI fragen"
     assert theme["badge"] == "Preview"
     assert [c["label"] for c in theme["categories"]] == ["Einrichten"]
+
+
+@pytest.mark.unit
+def test_only_in_app_pages_with_a_title_are_kept():
+    from src.controllers.widgets import _site_pages
+
+    pages = _site_pages(
+        [
+            {"path": "/fleets", "title": "  Fleets ", "description": "Operating\nlocations"},
+            {"path": "https://evil.example/x", "title": "Elsewhere"},
+            {"path": "//evil.example", "title": "Protocol-relative"},
+            {"path": "/no-title"},
+            {"path": "/a b", "title": "Space in path"},
+            {"path": "/x)[y](z", "title": "Markdown breakout"},
+            "not a page",
+            {"path": "/riders", "title": "Riders"},
+        ]
+    )
+
+    assert pages == [
+        {"path": "/fleets", "title": "Fleets", "description": "Operating locations"},
+        {"path": "/riders", "title": "Riders", "description": ""},
+    ]
+
+
+@pytest.mark.unit
+def test_at_most_a_hundred_pages_are_kept():
+    from src.controllers.widgets import _site_pages
+
+    assert len(_site_pages([{"path": f"/p{i}", "title": f"P{i}"} for i in range(150)])) == 100

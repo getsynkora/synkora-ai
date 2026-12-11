@@ -87,6 +87,7 @@ class SynkoraClient {
     bool forceNew = false,
     String? userEmail,
     String? userPhone,
+    List<SitePage> pages = const [],
   }) {
     final controller = StreamController<SseEvent>();
 
@@ -99,6 +100,7 @@ class SynkoraClient {
       forceNew: forceNew,
       userEmail: userEmail,
       userPhone: userPhone,
+      pages: pages,
       controller: controller,
     );
 
@@ -115,6 +117,7 @@ class SynkoraClient {
     bool forceNew = false,
     String? userEmail,
     String? userPhone,
+    List<SitePage> pages = const [],
   }) async {
     final cancelToken = CancelToken();
 
@@ -135,6 +138,8 @@ class SynkoraClient {
         if (userEmail != null) 'user_email': userEmail,
         if (userPhone != null) 'user_phone': userPhone,
         if (language != null) 'language': language,
+        if (pages.isNotEmpty)
+          'pages': [for (final page in pages) page.toJson()],
       };
 
       final response = await _dio.post<ResponseBody>(

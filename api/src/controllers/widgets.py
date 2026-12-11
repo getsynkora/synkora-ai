@@ -1405,6 +1405,32 @@ class WidgetChatRequest(BaseModel):
         max_length=20,
         description="Language of the client UI as a BCP-47 code (e.g. 'de'); the agent replies in it by default",
     )
+    pages: list[dict[str, Any]] | None = Field(
+        None,
+        max_length=200,
+        description="Pages of the host app this user can open, as {path, title, description}; the assistant "
+        "layout links answers to them",
+    )
+
+
+_PAGE_PATH = re.compile(r"^/(?!/)[^\s<>()\[\]`]{0,199}$")
+
+
+def _site_pages(pages: list[dict[str, Any]] | None) -> list[dict[str, str]]:
+    """The host app's pages the agent may link to. Entries without a usable in-app path or title are dropped."""
+    result: list[dict[str, str]] = []
+    for page in pages or []:
+        if not isinstance(page, dict):
+            continue
+        path = page.get("path")
+        title = " ".join(str(page.get("title") or "").split())[:80]
+        if not isinstance(path, str) or not _PAGE_PATH.match(path) or not title:
+            continue
+        description = " ".join(str(page.get("description") or "").split())[:200]
+        result.append({"path": path, "title": title, "description": description})
+        if len(result) == 100:
+            break
+    return result
 
 
 class PushRegisterRequest(BaseModel):
@@ -1941,6 +1967,7 @@ async def widget_chat(request: WidgetChatRequest, http_request: Request, db: Asy
         await db.close()
 
         # Build the raw stream
+        _assistant_layout = (widget.theme_config or {}).get("layout") == "assistant"
         _widget_shared_state: dict[str, Any] = {}
         if _mcp_user_token:
             _widget_shared_state["mcp_user_token"] = _mcp_user_token
@@ -1957,7 +1984,8 @@ async def widget_chat(request: WidgetChatRequest, http_request: Request, db: Asy
             tenant_id=widget.tenant_id,
             language=request.language,
             # The assistant layout draws steps, chips and buttons from a set answer format
-            assistant_layout=(widget.theme_config or {}).get("layout") == "assistant",
+            assistant_layout=_assistant_layout,
+            site_pages=_site_pages(request.pages) if _assistant_layout else None,
         )
 
         # Wrap stream to fire FCM push after done event

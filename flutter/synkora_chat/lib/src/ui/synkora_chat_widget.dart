@@ -68,6 +68,11 @@ class SynkoraChatWidget extends StatefulWidget {
   /// (`layout` in its theme config); classic until that has loaded.
   final SynkoraChatLayout? layout;
 
+  /// Pages of your app this user can open. In the assistant layout the agent
+  /// links its answers to them, and only those links become buttons; tapping
+  /// one calls [onLinkTap] with the page's path.
+  final List<SitePage>? pages;
+
   const SynkoraChatWidget({
     super.key,
     required this.widgetKey,
@@ -85,6 +90,7 @@ class SynkoraChatWidget extends StatefulWidget {
     this.locale,
     this.strings,
     this.layout,
+    this.pages,
   });
 
   @override
@@ -135,6 +141,7 @@ class _SynkoraChatWidgetState extends State<SynkoraChatWidget> {
     }
     // Before init(), so the first config request already asks for the right language.
     _syncLanguage(useContext: false);
+    if (widget.pages != null) _controller.setPages(widget.pages!);
     _controller.init();
     _controller.addListener(_onControllerUpdate);
     _messageTriggerSub = _controller.messageTriggerStream.listen(_sendPrompt);
@@ -175,6 +182,9 @@ class _SynkoraChatWidgetState extends State<SynkoraChatWidget> {
     if (widget.locale != oldWidget.locale ||
         widget.strings != oldWidget.strings) {
       _syncLanguage();
+    }
+    if (widget.pages != null && widget.pages != oldWidget.pages) {
+      _controller.setPages(widget.pages!);
     }
     // Only relevant when this widget owns the controller (built its own via
     // initState above) -- if the caller passed their own controller, they're
@@ -378,6 +388,7 @@ class _SynkoraChatWidgetState extends State<SynkoraChatWidget> {
               userName: widget.user?.name,
               onClose: widget.onClose,
               onLinkTap: widget.onLinkTap,
+              pages: _controller.pages,
             ),
           );
         }
