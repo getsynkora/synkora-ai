@@ -294,5 +294,4 @@ media/
 **/.env.*.local
 !**/.env.example
 .claude
-!.claude/agents/
 agent-docs/

@@ -649,9 +649,12 @@
       color: #111827; outline: none; transition: border-color .15s, background .15s, color .15s;
       white-space: nowrap;
     }
-    .snkr-topic-chip:hover { border-color: #6d6bf6; background: rgba(109,107,246,0.05); }
+    .snkr-topic-chip:hover { border-color: #c7c5fc; background: #fafafa; }
     .snkr-topic-chip.active {
-      border-color: #6d6bf6; background: rgba(109,107,246,0.07); color: #4f46e5;
+      color: #181d27;
+      background: linear-gradient(#fff, #fff) padding-box,
+        linear-gradient(135deg, #2ea8ff 0%, #6d6bf6 34%, #c44fe0 60%, #f0569a 80%, #ff9a4d 100%) border-box;
+      border-color: transparent;
     }
     #snkr-home-branding {
       text-align: center; padding: 8px; font-size: 11px; color: #64748B;
@@ -762,10 +765,11 @@
       font-size: 14px; line-height: 1.65; word-break: break-word;
     }
     .snkr-row.user .snkr-bubble {
-      background: var(--snkr-c, #79dfbc); color: var(--snkr-fg, #fff); border-bottom-right-radius: 5px;
+      background: #181d27; color: #fff; border-bottom-right-radius: 5px;
     }
     .snkr-row.agent .snkr-bubble {
-      background: #F1F5F9; color: #0F172A; border-bottom-left-radius: 5px;
+      background: transparent; color: #414651; border-bottom-left-radius: 5px;
+      border-color: transparent; padding: 10px 12px 14px; line-height: 1.6;
     }
     .snkr-row.error .snkr-bubble {
       background: #fef2f2; color: #991b1b; border: 1px solid #fecaca; border-radius: 12px;
@@ -779,7 +783,7 @@
     /* ── Bubble Rich Content ─────────── */
     .snkr-bubble p { margin: 0 0 7px; }
     .snkr-bubble p:last-child { margin-bottom: 0; }
-    .snkr-bubble strong { font-weight: 600; }
+    .snkr-bubble strong { font-weight: 600; color: #181d27; }
     .snkr-bubble em { font-style: italic; }
     .snkr-bubble del { text-decoration: line-through; opacity: 0.65; }
     .snkr-bubble h1, .snkr-bubble h2, .snkr-bubble h3,
@@ -791,8 +795,29 @@
     .snkr-bubble h2 { font-size: 15px; }
     .snkr-bubble h3 { font-size: 14px; }
     .snkr-bubble h4, .snkr-bubble h5, .snkr-bubble h6 { font-size: 13px; }
-    .snkr-bubble ul, .snkr-bubble ol { margin: 4px 0 7px 18px; padding: 0; }
+    .snkr-bubble ul { margin: 4px 0 7px 18px; padding: 0; }
     .snkr-bubble li { margin: 3px 0; }
+    /* ── Numbered step list ── */
+    .snkr-row.agent .snkr-bubble ol {
+      padding: 0; margin: 14px 0 0; list-style: none; counter-reset: snkr-step;
+    }
+    .snkr-row.agent .snkr-bubble ol li {
+      position: relative; padding-left: 30px; counter-increment: snkr-step; margin: 0;
+    }
+    .snkr-row.agent .snkr-bubble ol li::before {
+      position: absolute; top: 1px; left: 0;
+      width: 20px; height: 20px; font-size: 11px; font-weight: 600;
+      line-height: 20px; text-align: center; border-radius: 9999px;
+      content: counter(snkr-step);
+      color: #5b4fd6; background: #efedfd;
+    }
+    .snkr-row.agent .snkr-bubble ol li + li { margin-top: 10px; }
+    /* ── Code chip (screen/button names) ── */
+    .snkr-row.agent .snkr-bubble code {
+      padding: 1px 6px; font-family: inherit; font-size: 13px; font-weight: 500;
+      color: #181d27; white-space: nowrap; background: #fff;
+      border: 1px solid #e4e2f7; border-radius: 6px;
+    }
     .snkr-bubble blockquote {
       border-left: 3px solid var(--snkr-c, #79dfbc);
       padding: 6px 12px; margin: 8px 0; color: #64748B;
@@ -843,9 +868,59 @@
     .snkr-bubble.streaming::after {
       content: '▋'; display: inline;
       animation: snkr-blink 0.7s step-end infinite;
-      color: var(--snkr-c, #79dfbc); font-size: 0.85em; margin-left: 1px;
+      color: #6d6bf6; font-size: 0.85em; margin-left: 1px;
     }
     @keyframes snkr-blink { 0%,100%{opacity:1} 50%{opacity:0} }
+
+    /* ── Completed AI answer shimmer ─── */
+    .snkr-row.agent .snkr-bubble.snkr-done {
+      position: relative; overflow: hidden;
+    }
+    .snkr-row.agent .snkr-bubble.snkr-done::before {
+      content: ''; position: absolute; inset: 0; pointer-events: none;
+      background: linear-gradient(135deg, #f3f9ff 0%, #f8f6ff 40%, #fff5fa 78%, #fff8f1 100%);
+      border-radius: inherit; animation: snkr-wrap 0.6s ease both;
+    }
+    .snkr-row.agent .snkr-bubble.snkr-done::after {
+      content: ''; position: absolute; inset: 0; pointer-events: none;
+      background: linear-gradient(105deg, transparent 35%, rgba(109,107,246,0.14) 45%, rgba(240,86,154,0.16) 52%, rgba(255,154,77,0.12) 58%, transparent 68%);
+      background-size: 300% 100%; border-radius: inherit;
+      animation: snkr-shimmer 1.3s ease-out 0.15s both;
+    }
+    .snkr-row.agent .snkr-bubble.snkr-done > * { position: relative; z-index: 1; }
+    @keyframes snkr-wrap { from{opacity:0} to{opacity:1} }
+    @keyframes snkr-shimmer { from{background-position:100% 0} to{background-position:0 0;opacity:0} }
+    @media (prefers-reduced-motion: reduce) {
+      .snkr-row.agent .snkr-bubble.snkr-done::before,
+      .snkr-row.agent .snkr-bubble.snkr-done::after { animation: none; }
+    }
+
+    /* ── Action button after AI answer ─ */
+    .snkr-action-btn {
+      display: inline-flex; align-items: center; gap: 6px;
+      margin-top: 12px; padding: 7px 14px; border-radius: 10px;
+      border: 1.5px solid rgba(109,107,246,0.35);
+      background: rgba(109,107,246,0.06);
+      color: #4f46e5; font-family: inherit; font-size: 13px; font-weight: 600;
+      cursor: pointer; outline: none; text-decoration: none;
+      transition: background .15s, border-color .15s;
+      animation: snkr-pop 0.36s cubic-bezier(0.2,0.9,0.3,1.3) both;
+    }
+    .snkr-action-btn:hover { background: rgba(109,107,246,0.12); border-color: rgba(109,107,246,0.6); }
+    @keyframes snkr-pop { from{opacity:0;transform:translateY(6px) scale(0.94)} to{opacity:1;transform:none} }
+
+    /* ── Post-answer suggestion chips ── */
+    .snkr-after-chips {
+      display: flex; flex-direction: column; gap: 6px; margin-top: 12px;
+      animation: snkr-pop 0.3s ease both;
+    }
+    .snkr-after-chip {
+      padding: 7px 11px; font-family: inherit; font-size: 13px; font-weight: 500;
+      color: #4f46e5; background: #fff; border: 1px solid #e9eaeb;
+      border-radius: 8px; cursor: pointer; text-align: left; outline: none;
+      transition: background .12s, border-color .12s;
+    }
+    .snkr-after-chip:hover { background: #f0eeff; border-color: #c7d2fe; }
 
     /* ── Typing indicator ────────────── */
     #snkr-typing {
@@ -874,8 +949,10 @@
       transition: border-color 0.15s, box-shadow 0.15s; overflow: hidden;
     }
     #snkr-input-box:focus-within {
-      border-color: #6d6bf6;
-      box-shadow: 0 0 0 3px rgba(109,107,246,0.14);
+      background: linear-gradient(#fff, #fff) padding-box,
+        linear-gradient(135deg, #2ea8ff 0%, #6d6bf6 34%, #c44fe0 60%, #f0569a 80%, #ff9a4d 100%) border-box;
+      border-color: transparent;
+      box-shadow: 0 0 0 3px rgba(109,107,246,0.14), 0 6px 16px -8px rgba(196,79,224,0.5);
     }
     #snkr-input {
       display: block; width: 100%; border: none; outline: none; background: transparent;
@@ -3321,7 +3398,50 @@
       this._showHandoffBanner(evt);
     } else if (evt.type === "handoff_resolved") {
       this._hideHandoffBanner();
+    } else if (evt.type === "action_button" && evt.label && evt.url) {
+      this._showActionButton(evt);
+    } else if (evt.type === "suggestions" && evt.suggestions) {
+      this._showAfterChips(evt.suggestions);
     }
+  };
+
+  Widget.prototype._showActionButton = function (evt) {
+    var self = this;
+    var row = this._messages.lastElementChild;
+    if (!row) return;
+    var bubble = row.querySelector(".snkr-bubble");
+    if (!bubble) return;
+    var btn = document.createElement("a");
+    btn.className = "snkr-action-btn";
+    btn.href = evt.url;
+    btn.target = "_blank";
+    btn.rel = "noopener noreferrer";
+    btn.innerHTML = esc(evt.label) + I.chevron;
+    bubble.appendChild(btn);
+  };
+
+  Widget.prototype._showAfterChips = function (suggestions) {
+    var self = this;
+    var row = this._messages.lastElementChild;
+    if (!row) return;
+    var bubble = row.querySelector(".snkr-bubble");
+    if (!bubble) return;
+    var wrap = document.createElement("div");
+    wrap.className = "snkr-after-chips";
+    suggestions.forEach(function (s) {
+      var text = typeof s === "string" ? s : (s.text || s.title || "");
+      if (!text) return;
+      var btn = document.createElement("button");
+      btn.className = "snkr-after-chip";
+      btn.textContent = text;
+      btn.addEventListener("click", function (e) {
+        e.stopPropagation();
+        self._input.value = typeof s === "string" ? s : (s.prompt || text);
+        self._send();
+      });
+      wrap.appendChild(btn);
+    });
+    bubble.appendChild(wrap);
   };
 
   Widget.prototype._finish = function () {
@@ -3338,6 +3458,7 @@
     if (this._agentBubble) {
       this._agentBubble.innerHTML = mdParse(this._agentText, false, this._t("copy"));
       this._agentBubble.classList.remove("streaming");
+      this._agentBubble.classList.add("snkr-done");
     }
     // Save text before nulling (needed for Feature 5 notification body)
     var _lastAgentText = this._agentText;
