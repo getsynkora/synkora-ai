@@ -47,7 +47,7 @@ flutter test
 ## Branch naming
 
 Branches must match `(feat|fix|chore|ci|docs|refactor|hotfix|infra|perf)/<description>`.
-Automated Kokoro agent branches use `synkora/<task-id>/<slug>` — both patterns are accepted by CI.
+Always use one of these prefixes — the CI `branch-name-check` enforces this on PRs to master.
 
 ## Commit messages
 
