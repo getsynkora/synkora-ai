@@ -651,6 +651,7 @@ class _SynkoraChatWidgetState extends State<SynkoraChatWidget> {
             agentName: _formatAgentName(config?.agentName ?? ''),
             showAvatar: msg.role != MessageRole.user && isLastInGroup,
             onLinkTap: widget.onLinkTap,
+            onChipTap: _sendPrompt,
           ),
         );
       },

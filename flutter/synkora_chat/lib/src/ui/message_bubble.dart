@@ -22,6 +22,7 @@ class MessageBubble extends StatelessWidget {
   final String? agentName;
   final bool showAvatar;
   final void Function(String href)? onLinkTap;
+  final void Function(String text)? onChipTap;
 
   const MessageBubble({
     super.key,
@@ -31,6 +32,7 @@ class MessageBubble extends StatelessWidget {
     this.agentName,
     this.showAvatar = true,
     this.onLinkTap,
+    this.onChipTap,
   });
 
   bool get _isUser => message.role == MessageRole.user;
@@ -66,6 +68,7 @@ class MessageBubble extends StatelessWidget {
       showAvatar: showAvatar,
       timeLabel: _formatTime(message.timestamp, s),
       onLinkTap: onLinkTap,
+      onChipTap: onChipTap,
     );
   }
 }
@@ -82,6 +85,7 @@ class _AgentBubble extends StatelessWidget {
   final bool showAvatar;
   final String timeLabel;
   final void Function(String href)? onLinkTap;
+  final void Function(String text)? onChipTap;
 
   const _AgentBubble({
     required this.message,
@@ -91,6 +95,7 @@ class _AgentBubble extends StatelessWidget {
     required this.showAvatar,
     required this.timeLabel,
     this.onLinkTap,
+    this.onChipTap,
   });
 
   @override
@@ -143,6 +148,16 @@ class _AgentBubble extends StatelessWidget {
                           onLinkTap: onLinkTap,
                         ),
                 ),
+                if (message.actionButton != null) ...[
+                  const SizedBox(height: 8),
+                  _ActionBtn(
+                      btn: message.actionButton!, onLinkTap: onLinkTap),
+                ],
+                if (message.afterChips?.isNotEmpty == true) ...[
+                  const SizedBox(height: 8),
+                  _AfterChipsRow(
+                      chips: message.afterChips!, onChipTap: onChipTap),
+                ],
                 if (showAvatar) ...[
                   const SizedBox(height: 4),
                   Text(
@@ -520,6 +535,82 @@ class _ScrollableTableState extends State<_ScrollableTable> {
 // ---------------------------------------------------------------------------
 // Typing dots
 // ---------------------------------------------------------------------------
+
+// Action button that opens a URL — matches the web widget .snkr-action-btn style
+class _ActionBtn extends StatelessWidget {
+  final ActionButton btn;
+  final void Function(String href)? onLinkTap;
+  const _ActionBtn({required this.btn, this.onLinkTap});
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTap: () => onLinkTap?.call(btn.url),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+        decoration: BoxDecoration(
+          color: const Color(0xFFF5F3FF),
+          border: Border.all(color: const Color(0xFFE4E2F7)),
+          borderRadius: BorderRadius.circular(10),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              btn.label,
+              style: const TextStyle(
+                fontSize: 14,
+                fontWeight: FontWeight.w600,
+                color: Color(0xFF4B46D6),
+              ),
+            ),
+            const SizedBox(width: 6),
+            const Icon(Icons.arrow_forward, size: 14, color: Color(0xFF4B46D6)),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+// After-answer suggestion chip row
+class _AfterChipsRow extends StatelessWidget {
+  final List<String> chips;
+  final void Function(String text)? onChipTap;
+  const _AfterChipsRow({required this.chips, this.onChipTap});
+
+  @override
+  Widget build(BuildContext context) {
+    return Wrap(
+      spacing: 6,
+      runSpacing: 6,
+      children: chips
+          .map(
+            (chip) => GestureDetector(
+              onTap: () => onChipTap?.call(chip),
+              child: Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  border: Border.all(color: const Color(0xFFE4E2F7)),
+                  borderRadius: BorderRadius.circular(20),
+                ),
+                child: Text(
+                  chip,
+                  style: const TextStyle(
+                    fontSize: 13,
+                    color: Color(0xFF4B46D6),
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+              ),
+            ),
+          )
+          .toList(),
+    );
+  }
+}
 
 class _TypingDots extends StatefulWidget {
   final Color color;

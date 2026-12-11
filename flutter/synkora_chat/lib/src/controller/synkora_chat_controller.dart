@@ -455,6 +455,11 @@ class SynkoraChatController extends ChangeNotifier {
             MessageRole.operator,
           );
           _notify();
+        } else if (event is ActionButtonEvent) {
+          _attachActionButton(
+              streamingId, ActionButton(label: event.label, url: event.url));
+        } else if (event is SuggestionsEvent) {
+          _attachAfterChips(streamingId, event.suggestions);
         }
       }
     } catch (e) {
@@ -520,6 +525,22 @@ class SynkoraChatController extends ChangeNotifier {
 
   void _removeMessage(String id) {
     _messages = _messages.where((m) => m.id != id).toList();
+  }
+
+  void _attachActionButton(String id, ActionButton btn) {
+    _messages = _messages.map((m) {
+      if (m.id == id) return m.copyWith(actionButton: btn);
+      return m;
+    }).toList();
+    _notify();
+  }
+
+  void _attachAfterChips(String id, List<String> chips) {
+    _messages = _messages.map((m) {
+      if (m.id == id) return m.copyWith(afterChips: chips);
+      return m;
+    }).toList();
+    _notify();
   }
 
   void _appendSystemMessage(String id, String content, MessageRole role) {

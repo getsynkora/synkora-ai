@@ -154,12 +154,20 @@ class WidgetChatHistory {
 
 enum MessageRole { user, assistant, operator }
 
+class ActionButton {
+  final String label;
+  final String url;
+  const ActionButton({required this.label, required this.url});
+}
+
 class ChatMessage {
   final String id;
   final MessageRole role;
   final String content;
   final DateTime timestamp;
   final bool isStreaming;
+  final ActionButton? actionButton;
+  final List<String>? afterChips;
 
   const ChatMessage({
     required this.id,
@@ -167,16 +175,25 @@ class ChatMessage {
     required this.content,
     required this.timestamp,
     this.isStreaming = false,
+    this.actionButton,
+    this.afterChips,
   });
 
   bool get isOperator => role == MessageRole.operator;
 
-  ChatMessage copyWith({String? content, bool? isStreaming}) => ChatMessage(
+  ChatMessage copyWith({
+    String? content,
+    bool? isStreaming,
+    ActionButton? actionButton,
+    List<String>? afterChips,
+  }) => ChatMessage(
     id: id,
     role: role,
     content: content ?? this.content,
     timestamp: timestamp,
     isStreaming: isStreaming ?? this.isStreaming,
+    actionButton: actionButton ?? this.actionButton,
+    afterChips: afterChips ?? this.afterChips,
   );
 }
 
@@ -245,6 +262,17 @@ class OperatorMessageEvent extends SseEvent {
 class StatusEvent extends SseEvent {
   final String content;
   StatusEvent(this.content);
+}
+
+class ActionButtonEvent extends SseEvent {
+  final String label;
+  final String url;
+  ActionButtonEvent({required this.label, required this.url});
+}
+
+class SuggestionsEvent extends SseEvent {
+  final List<String> suggestions;
+  SuggestionsEvent(this.suggestions);
 }
 
 // ---------------------------------------------------------------------------

@@ -246,6 +246,21 @@ class SynkoraClient {
         );
       case 'status':
         return StatusEvent(json['content'] as String? ?? '');
+      case 'action_button':
+        final label = json['label'] as String? ?? '';
+        final url = json['url'] as String? ?? '';
+        if (label.isEmpty || url.isEmpty) return null;
+        return ActionButtonEvent(label: label, url: url);
+      case 'suggestions':
+        final raw = json['suggestions'] as List<dynamic>? ?? [];
+        final chips = raw
+            .map<String>((e) => e is String
+                ? e
+                : (e['text'] as String? ?? e['title'] as String? ?? ''))
+            .where((s) => s.isNotEmpty)
+            .toList();
+        if (chips.isEmpty) return null;
+        return SuggestionsEvent(chips);
       default:
         return null;
     }
