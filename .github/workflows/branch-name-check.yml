@@ -12,7 +12,9 @@ jobs:
       - name: Check branch naming convention
         run: |
           BRANCH="${{ github.head_ref }}"
-          PATTERN="^(feat|fix|chore|ci|docs|refactor|hotfix|infra|perf)/.+"
+          # Standard convention: type/description
+          # Also allow: synkora/<task-id>/<slug> created by the Kokoro AI agent
+          PATTERN="^(feat|fix|chore|ci|docs|refactor|hotfix|infra|perf|synkora)/.+"
 
           echo "Branch: $BRANCH"
 
@@ -22,6 +24,7 @@ jobs:
             echo "❌ Branch name '$BRANCH' does not follow the naming convention."
             echo ""
             echo "Branch names must match: (feat|fix|chore|ci|docs|refactor|hotfix|infra|perf)/<description>"
+            echo "Automated agent branches: synkora/<task-id>/<slug>"
             echo ""
             echo "Examples:"
             echo "  feat/slack-integration"
@@ -33,5 +36,6 @@ jobs:
             echo "  hotfix/payment-webhook"
             echo "  infra/pgbouncer-redis-sentinel"
             echo "  perf/performance-optimizations"
+            echo "  synkora/abc123/feat-description"
             exit 1
           fi
