@@ -1,7 +1,9 @@
 import 'dart:async';
+import 'dart:math' as math;
 import 'dart:ui' show PlatformDispatcher;
 
 import 'package:flutter/material.dart';
+import 'package:flutter_markdown/flutter_markdown.dart';
 import 'package:lottie/lottie.dart';
 
 import '../client/models.dart';
@@ -11,6 +13,8 @@ import '../l10n/synkora_chat_strings.dart';
 import '../theme/chat_text_styles.dart';
 import 'message_bubble.dart';
 // suggestion_chips.dart intentionally kept for custom emptyStateWidget use
+
+part 'assistant_layout.dart';
 
 // Brand palette
 const _kTeal = Color(0xFF10717C);
@@ -60,6 +64,10 @@ class SynkoraChatWidget extends StatefulWidget {
   /// strings. See [SynkoraChatStrings.custom].
   final SynkoraChatStrings? strings;
 
+  /// Which layout to show. Leave null to use the widget's own setting
+  /// (`layout` in its theme config); classic until that has loaded.
+  final SynkoraChatLayout? layout;
+
   const SynkoraChatWidget({
     super.key,
     required this.widgetKey,
@@ -76,6 +84,7 @@ class SynkoraChatWidget extends StatefulWidget {
     this.onLinkTap,
     this.locale,
     this.strings,
+    this.layout,
   });
 
   @override
@@ -357,6 +366,21 @@ class _SynkoraChatWidgetState extends State<SynkoraChatWidget> {
         final hasInitError = !_controller.isLoading &&
             config == null &&
             _controller.error != null;
+
+        final layout =
+            widget.layout ?? config?.theme.layout ?? SynkoraChatLayout.classic;
+        if (layout == SynkoraChatLayout.assistant) {
+          return SynkoraChatStringsScope(
+            strings: _controller.strings,
+            child: _AssistantLayout(
+              controller: _controller,
+              baseUrl: widget.baseUrl,
+              userName: widget.user?.name,
+              onClose: widget.onClose,
+              onLinkTap: widget.onLinkTap,
+            ),
+          );
+        }
 
         final isOverlay = _overlay != _OverlayView.none;
         final inMessages = _overlay == _OverlayView.chatMessages;

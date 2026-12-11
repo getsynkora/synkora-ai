@@ -15,10 +15,7 @@ class ExampleApp extends StatelessWidget {
   Widget build(BuildContext context) {
     return MaterialApp(
       title: 'Synkora Chat Example',
-      theme: ThemeData(
-        colorSchemeSeed: Colors.indigo,
-        useMaterial3: true,
-      ),
+      theme: ThemeData(colorSchemeSeed: Colors.indigo, useMaterial3: true),
       home: const ConfigScreen(),
     );
   }
@@ -41,12 +38,15 @@ class _ConfigScreenState extends State<ConfigScreen> {
     return 'http://127.0.0.1:5001';
   }
 
-  late final TextEditingController _keyCtrl =
-      TextEditingController(text: 'widget_kdxEpFd7CANxcYwIK8_Z3hQ9mEpHGkksZEusuerGba8');
-  late final TextEditingController _urlCtrl =
-      TextEditingController(text: _defaultBase);
+  late final TextEditingController _keyCtrl = TextEditingController(
+    text: const String.fromEnvironment('SYNKORA_WIDGET_KEY'),
+  );
+  late final TextEditingController _urlCtrl = TextEditingController(
+    text: _defaultBase,
+  );
   late final TextEditingController _userCtrl =
-      TextEditingController(text: 'test_user_001');
+      // Empty: an anonymous visitor. A user ID needs a signed user hash or identity token.
+      TextEditingController(text: '');
   String? _connectionMessage;
   bool _isChecking = false;
 
@@ -81,7 +81,9 @@ class _ConfigScreenState extends State<ConfigScreen> {
           builder: (_) => ChatScreen(
             widgetKey: key,
             baseUrl: url,
-            userId: _userCtrl.text.trim().isEmpty ? null : _userCtrl.text.trim(),
+            userId: _userCtrl.text.trim().isEmpty
+                ? null
+                : _userCtrl.text.trim(),
           ),
         ),
       );
@@ -169,7 +171,8 @@ class _ConfigScreenState extends State<ConfigScreen> {
               const SizedBox(height: 16),
               _StatusCard(
                 message: _connectionMessage!,
-                isError: _connectionMessage!.startsWith('Cannot reach') ||
+                isError:
+                    _connectionMessage!.startsWith('Cannot reach') ||
                     _connectionMessage!.startsWith('Synkora rejected') ||
                     _connectionMessage!.startsWith('Synkora responded'),
               ),
@@ -200,14 +203,22 @@ class _InfoCard extends StatelessWidget {
         children: [
           Text('Local dev tips', style: TextStyle(fontWeight: FontWeight.w600)),
           SizedBox(height: 4),
-          Text('Flutter talks directly to the API, not the Next.js app.',
-              style: TextStyle(fontSize: 12, color: Color(0xFF6D675F))),
-          Text('Android emulator  →  http://10.0.2.2:5001',
-              style: TextStyle(fontSize: 12, color: Color(0xFF6D675F))),
-          Text('iOS Simulator/macOS →  http://127.0.0.1:5001',
-              style: TextStyle(fontSize: 12, color: Color(0xFF6D675F))),
-          Text('Start the API before opening chat.',
-              style: TextStyle(fontSize: 12, color: Color(0xFF6D675F))),
+          Text(
+            'Flutter talks directly to the API, not the Next.js app.',
+            style: TextStyle(fontSize: 12, color: Color(0xFF6D675F)),
+          ),
+          Text(
+            'Android emulator  →  http://10.0.2.2:5001',
+            style: TextStyle(fontSize: 12, color: Color(0xFF6D675F)),
+          ),
+          Text(
+            'iOS Simulator/macOS →  http://127.0.0.1:5001',
+            style: TextStyle(fontSize: 12, color: Color(0xFF6D675F)),
+          ),
+          Text(
+            'Start the API before opening chat.',
+            style: TextStyle(fontSize: 12, color: Color(0xFF6D675F)),
+          ),
         ],
       ),
     );
@@ -218,10 +229,7 @@ class _StatusCard extends StatelessWidget {
   final String message;
   final bool isError;
 
-  const _StatusCard({
-    required this.message,
-    required this.isError,
-  });
+  const _StatusCard({required this.message, required this.isError});
 
   @override
   Widget build(BuildContext context) {
@@ -238,7 +246,9 @@ class _StatusCard extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Icon(
-            isError ? Icons.wifi_off_rounded : Icons.check_circle_outline_rounded,
+            isError
+                ? Icons.wifi_off_rounded
+                : Icons.check_circle_outline_rounded,
             size: 18,
             color: isError ? const Color(0xFFC45F34) : const Color(0xFF2D8B69),
           ),
@@ -249,7 +259,9 @@ class _StatusCard extends StatelessWidget {
               style: TextStyle(
                 fontSize: 12,
                 height: 1.5,
-                color: isError ? const Color(0xFF8B3F1E) : const Color(0xFF225446),
+                color: isError
+                    ? const Color(0xFF8B3F1E)
+                    : const Color(0xFF225446),
               ),
             ),
           ),
@@ -305,55 +317,74 @@ class _ChatScreenState extends State<ChatScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      body: Stack(
-        children: [
-          // The chat widget — using the shared controller
-          SynkoraChatWidget(
-            widgetKey: widget.widgetKey,
-            baseUrl: widget.baseUrl,
-            userId: widget.userId,
-            controller: _controller,
-            primaryColor: const Color(0xFF10717C),
-            onClose: () => Navigator.pop(context),
-            onLinkTap: (href) async {
-              final uri = Uri.tryParse(href);
-              if (uri != null && await canLaunchUrl(uri)) {
-                await launchUrl(uri, mode: LaunchMode.externalApplication);
-              }
-            },
-          ),
-
-          // Floating button row at the bottom — triggers triggerMessage()
-          Positioned(
-            bottom: 100,
-            left: 0,
-            right: 0,
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: _testPrompts.map((entry) {
-                final (label, prompt) = entry;
-                return Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 4),
-                  child: ElevatedButton(
-                    onPressed: () => _controller.triggerMessage(prompt),
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: const Color(0xFF10717C), // matches primaryColor
-                      foregroundColor: Colors.white,
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 12, vertical: 8),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(20),
-                      ),
-                      elevation: 4,
-                    ),
-                    child: Text(label, style: const TextStyle(fontSize: 12)),
-                  ),
-                );
-              }).toList(),
+    return ListenableBuilder(
+      listenable: _controller,
+      builder: (context, _) => Scaffold(
+        body: Stack(
+          children: [
+            // The chat widget — using the shared controller
+            SynkoraChatWidget(
+              widgetKey: widget.widgetKey,
+              baseUrl: widget.baseUrl,
+              userId: widget.userId,
+              controller: _controller,
+              primaryColor: const Color(0xFF10717C),
+              onClose: () => Navigator.pop(context),
+              onLinkTap: (href) async {
+                // A path inside the app: a real app would navigate to its own page here.
+                if (href.startsWith('/')) {
+                  ScaffoldMessenger.of(
+                    context,
+                  ).showSnackBar(SnackBar(content: Text('Navigate to $href')));
+                  return;
+                }
+                final uri = Uri.tryParse(href);
+                if (uri != null && await canLaunchUrl(uri)) {
+                  await launchUrl(uri, mode: LaunchMode.externalApplication);
+                }
+              },
             ),
-          ),
-        ],
+
+            // Floating button row at the bottom — triggers triggerMessage()
+            // (left out in the assistant layout, which has its own starters)
+            if (_controller.config?.theme.layout != SynkoraChatLayout.assistant)
+              Positioned(
+                bottom: 100,
+                left: 0,
+                right: 0,
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: _testPrompts.map((entry) {
+                    final (label, prompt) = entry;
+                    return Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 4),
+                      child: ElevatedButton(
+                        onPressed: () => _controller.triggerMessage(prompt),
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: const Color(
+                            0xFF10717C,
+                          ), // matches primaryColor
+                          foregroundColor: Colors.white,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 8,
+                          ),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(20),
+                          ),
+                          elevation: 4,
+                        ),
+                        child: Text(
+                          label,
+                          style: const TextStyle(fontSize: 12),
+                        ),
+                      ),
+                    );
+                  }).toList(),
+                ),
+              ),
+          ],
+        ),
       ),
     );
   }

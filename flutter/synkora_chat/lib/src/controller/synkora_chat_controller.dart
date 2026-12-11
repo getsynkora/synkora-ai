@@ -190,6 +190,36 @@ class SynkoraChatController extends ChangeNotifier {
   bool get isLoading => _isLoading;
   String? get conversationId => _conversationId;
   WidgetConfig? get config => _config;
+
+  /// What the agent is doing for the current reply (searching, using a tool),
+  /// newest last. Filled in the assistant layout; cleared when a reply starts.
+  List<AgentStep> get activity => List.unmodifiable(_activity);
+  List<AgentStep> _activity = const [];
+
+  bool get _assistantLayout =>
+      _config?.theme.layout == SynkoraChatLayout.assistant;
+
+  void _addStep(String label, {String? key}) {
+    final clean = label
+        .replaceFirst(RegExp(r'^[^\p{L}\p{N}]+', unicode: true), '')
+        .replaceFirst(RegExp(r'\.{3}$'), '…')
+        .trim();
+    if (clean.isEmpty) return;
+    _activity = [
+      // a plain status is over once the next step starts
+      for (final step in _activity) step.key == null ? step.finished() : step,
+      AgentStep(label: clean, key: key),
+    ];
+    _notify();
+  }
+
+  void _finishStep(String key) {
+    _activity = [
+      for (final step in _activity) step.key == key ? step.finished() : step
+    ];
+    _notify();
+  }
+
   String? get error => _error;
   bool get isHandoffActive => _isHandoffActive;
   ApprovalRequiredEvent? get pendingApproval => _pendingApproval;
@@ -323,6 +353,7 @@ class SynkoraChatController extends ChangeNotifier {
     );
     _messages = [..._messages, userMsg, streamingMsg];
     _isStreaming = true;
+    _activity = const [];
     _notify(); // immediate — user sees their message + dots in the same frame
 
     // Persist user message to local cache async — non-blocking, cache is not
@@ -429,10 +460,22 @@ class SynkoraChatController extends ChangeNotifier {
           _startHandoffPolling();
           return;
         } else if (event is StatusEvent) {
-          // Status events are rare (one per tool/RAG call) — render immediately,
-          // not subject to the chunk throttle.
-          if (event.content.isNotEmpty) {
+          if (_assistantLayout) {
+            _addStep(event.content);
+          } else if (event.content.isNotEmpty) {
+            // Status events are rare (one per tool/RAG call) — render immediately,
+            // not subject to the chunk throttle.
             _updateStreamingMessage(streamingId, event.content);
+          }
+        } else if (event is ToolStatusEvent) {
+          if (_assistantLayout) {
+            event.status == 'started'
+                ? _addStep(
+                    event.description.isNotEmpty
+                        ? event.description
+                        : event.toolName.replaceAll('_', ' '),
+                    key: event.toolName)
+                : _finishStep(event.toolName);
           }
         } else if (event is OperatorMessageEvent) {
           // Operator messages pushed via SSE during handoff (deduped by message_id).

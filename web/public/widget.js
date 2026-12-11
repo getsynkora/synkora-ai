@@ -95,6 +95,12 @@
       "send": "Send",
       "greeting": "Hi there 👋",
       "greeting_sub": "How can we help?",
+      "ai_title": "Ask AI",
+      "ai_greeting": "How can I help?",
+      "ai_greeting_named": "Hi {name}, how can I help?",
+      "ai_subtitle": "Ask how to do something and I will walk you through it.",
+      "ai_widen": "Widen panel",
+      "ai_narrow": "Narrow panel",
       "send_us_a_message": "Send us a message",
       "powered_by_ai": "Powered by AI",
       "powered_by_prefix": "Powered by ",
@@ -170,6 +176,12 @@
       "send": "Senden",
       "greeting": "Hallo 👋",
       "greeting_sub": "Wie können wir helfen?",
+      "ai_title": "KI fragen",
+      "ai_greeting": "Wie kann ich helfen?",
+      "ai_greeting_named": "Hallo {name}, wie kann ich helfen?",
+      "ai_subtitle": "Fragen Sie, wie etwas geht, und ich führe Sie Schritt für Schritt hindurch.",
+      "ai_widen": "Bereich verbreitern",
+      "ai_narrow": "Bereich verkleinern",
       "send_us_a_message": "Schreiben Sie uns",
       "powered_by_ai": "Bereitgestellt von KI",
       "powered_by_prefix": "Bereitgestellt von ",
@@ -331,6 +343,10 @@
 
     // Links
     s = s.replace(/\[([^\]]+)\]\(([^)]+)\)/g, function (_, label, href) {
+      if (href === "#ask") {
+        ph.push('<a href="#ask" class="snkr-ask-link">' + esc(label) + '</a>');
+        return "\x00" + (ph.length - 1) + "\x00";
+      }
       if (!/^(https?:\/\/|mailto:|\/)/i.test(href)) return esc(label);
       ph.push('<a href="' + esc(href) + '" target="_blank" rel="noopener noreferrer">' + esc(label) + '</a>');
       return "\x00" + (ph.length - 1) + "\x00";
@@ -1206,6 +1222,208 @@
     .snkr-hist-ol-time { font-size: 11px; color: #9e9690; margin-top: 2px; }
     .snkr-hist-ol-chevron { opacity: 0.22; flex-shrink: 0; }
 
+    /* ── Assistant layout (theme layout: "assistant") ──────────────────────
+       A help panel: gradient accents taken from --snkr-ai-grad, a greeting with
+       starter questions by category, and step-by-step answers with buttons. */
+    #snkr-panel.snkr-assistant {
+      --ai-ink: #181D27; --ai-body: #414651; --ai-muted: #717680; --ai-subtle: #A4A7AE;
+      --ai-border: #E9EAEB; --ai-border-strong: #D5D7DA; --ai-hover: #FAFAFA;
+      --ai-step-bg: #EFEDFD; --ai-step-fg: #5B4FD6; --ai-chip-bg: #F4F3FF; --ai-link: #2B5BD7;
+      background: #fff; border-radius: 16px; color: var(--ai-body);
+    }
+    .snkr-assistant::before {
+      content: ""; position: absolute; top: 0; left: 0; right: 0; height: 3px; z-index: 2;
+      background: var(--snkr-ai-line);
+    }
+    .snkr-assistant #snkr-chat { position: relative; }
+    .snkr-assistant #snkr-header { height: 56px; padding: 3px 8px 0 16px; gap: 8px; border-bottom-color: var(--ai-border); }
+    .snkr-assistant #snkr-back, .snkr-assistant #snkr-menu-wrap, .snkr-assistant #snkr-attach-btn,
+    .snkr-assistant .snkr-ts, .snkr-assistant #snkr-privacy-bar { display: none !important; }
+    .snkr-assistant #snkr-avatar { width: 24px; height: 24px; background: none; border: 0; border-radius: 0; overflow: visible; }
+    .snkr-assistant #snkr-avatar svg { width: 24px; height: 24px; }
+    .snkr-assistant #snkr-hdr-info { flex: 0 1 auto; display: flex; align-items: center; gap: 8px; }
+    .snkr-assistant #snkr-hdr-name { font-size: 16px; font-weight: 600; color: var(--ai-ink); }
+    .snkr-assistant #snkr-hdr-status {
+      font-size: 11px; font-weight: 600; line-height: 18px; color: #535862;
+      background: #F5F5F5; border-radius: 999px; padding: 0 8px; margin: 0;
+    }
+    .snkr-assistant #snkr-hdr-status::before { display: none; }
+    .snkr-ai-hdr-btn, .snkr-assistant #snkr-close {
+      width: 32px; height: 32px; border-radius: 8px; border: 0; background: transparent; color: #717680;
+      display: inline-flex; align-items: center; justify-content: center; cursor: pointer; padding: 0; outline: none;
+      transition: background-color 0.12s ease, color 0.12s ease;
+    }
+    #snkr-ai-new { margin-left: auto; }
+    .snkr-ai-hdr-btn[hidden] { display: none; }
+    .snkr-ai-hdr-btn:hover, .snkr-ai-hdr-btn:focus-visible,
+    .snkr-assistant #snkr-close:hover, .snkr-assistant #snkr-close:focus-visible { background: #F5F5F5; color: var(--ai-ink); }
+    .snkr-assistant #snkr-close { margin-left: 2px; }
+    #snkr-ai-new[hidden] + #snkr-ai-wide { margin-left: auto; }
+
+    .snkr-assistant #snkr-messages { background: #fff; padding: 16px; gap: 0; }
+    #snkr-ai-welcome {
+      position: relative; display: flex; flex-direction: column; align-items: center; text-align: center;
+      padding: 28px 16px 16px; overflow-y: auto; flex: 1;
+    }
+    #snkr-ai-welcome[hidden] { display: none; }
+    .snkr-ai-hero { position: relative; width: 64px; height: 64px; }
+    .snkr-ai-hero::before {
+      content: ""; position: absolute; left: 50%; top: 50%; width: 260px; height: 180px; pointer-events: none;
+      transform: translate(-50%, -55%);
+      background: radial-gradient(closest-side, rgba(240,86,154,0.14), transparent) 60% 40% / 220px 160px no-repeat,
+                  radial-gradient(closest-side, rgba(46,168,255,0.16), transparent) 30% 60% / 200px 150px no-repeat;
+    }
+    .snkr-ai-hero svg { position: relative; width: 64px; height: 64px; filter: drop-shadow(0 6px 14px rgba(109,107,246,0.28)); }
+    .snkr-ai-greet {
+      margin: 14px 0 0; font-size: 24px; font-weight: 600; line-height: 32px; color: var(--ai-ink);
+      background: var(--snkr-ai-grad); -webkit-background-clip: text; background-clip: text; -webkit-text-fill-color: transparent;
+    }
+    .snkr-ai-sub { margin: 6px 0 0; max-width: 420px; font-size: 14px; line-height: 20px; color: var(--ai-muted); text-wrap: balance; }
+    .snkr-ai-starters { display: flex; flex-direction: column; gap: 6px; width: 100%; margin-top: 20px; }
+    .snkr-ai-starter {
+      display: flex; align-items: center; gap: 10px; width: 100%; min-height: 44px; padding: 8px 10px 8px 12px;
+      font: inherit; font-size: 14px; font-weight: 500; color: var(--ai-ink); text-align: left;
+      background: #fff; border: 1px solid var(--ai-border); border-radius: 10px; cursor: pointer; outline: none;
+      transition: background-color 0.12s ease, border-color 0.12s ease;
+    }
+    .snkr-ai-starter:hover, .snkr-ai-starter:focus-visible { background: var(--ai-hover); border-color: var(--ai-border-strong); }
+    .snkr-ai-starter-label { flex: 1; min-width: 0; text-align: left; line-height: 20px; }
+    .snkr-ai-ic { display: inline-flex; flex: none; color: var(--ai-muted); }
+    .snkr-ai-ic svg { width: 18px; height: 18px; }
+    .snkr-ai-chev { display: inline-flex; flex: none; color: var(--ai-muted); transition: transform 0.12s ease; }
+    .snkr-ai-starter:hover .snkr-ai-chev { transform: translateX(2px); }
+
+    /* conversation */
+    .snkr-assistant .snkr-row { margin-bottom: 14px; }
+    .snkr-assistant .snkr-row-inner { align-items: flex-start; max-width: 92%; }
+    .snkr-assistant .snkr-row.agent .snkr-row-inner { max-width: 100%; }
+    .snkr-assistant .snkr-user-avatar { display: none; }
+    .snkr-assistant .snkr-agent-avatar { width: 28px; height: 28px; background: none; margin-top: 6px; }
+    .snkr-assistant .snkr-agent-avatar svg { width: 28px; height: 28px; }
+    .snkr-assistant .snkr-row-inner:has(.snkr-bubble.streaming) .snkr-agent-avatar svg,
+    .snkr-assistant .snkr-row-inner:has(#snkr-typing) .snkr-agent-avatar svg { animation: snkr-ai-turn 1.6s linear infinite; }
+    @keyframes snkr-ai-turn { to { transform: rotate(360deg); } }
+    .snkr-assistant .snkr-row.user .snkr-bubble {
+      background: var(--ai-ink); color: #fff; font-size: 14px; line-height: 20px;
+      padding: 10px 12px; border-radius: 12px 4px 12px 12px;
+    }
+    .snkr-assistant .snkr-row.agent .snkr-bubble {
+      position: relative; background: transparent; color: var(--ai-body);
+      padding: 12px 16px 16px; border-radius: 16px; line-height: 22px; font-size: 14px;
+    }
+    .snkr-assistant .snkr-row.agent .snkr-bubble > * { position: relative; z-index: 1; }
+    .snkr-assistant .snkr-bubble.snkr-ai-done::before {
+      content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none;
+      background: linear-gradient(135deg, #f3f9ff 0%, #f8f6ff 40%, #fff5fa 78%, #fff8f1 100%);
+    }
+    .snkr-assistant .snkr-bubble.snkr-ai-arrive::before { animation: snkr-ai-fade 0.6s ease both; }
+    .snkr-assistant .snkr-bubble.snkr-ai-arrive::after {
+      content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none;
+      background: linear-gradient(105deg, transparent 35%, rgba(109,107,246,0.14) 45%, rgba(240,86,154,0.16) 52%, rgba(255,154,77,0.12) 58%, transparent 68%) no-repeat;
+      background-size: 300% 100%; animation: snkr-ai-shimmer 1.3s ease-out 0.15s both;
+    }
+    @keyframes snkr-ai-fade { from { opacity: 0; } to { opacity: 1; } }
+    @keyframes snkr-ai-shimmer { from { background-position: 100% 0; } to { background-position: 0 0; opacity: 0; } }
+    .snkr-assistant .snkr-bubble.streaming::after { display: none; }
+    .snkr-assistant .snkr-row.agent .snkr-bubble strong { color: var(--ai-ink); }
+    .snkr-assistant .snkr-row.agent .snkr-bubble code {
+      font-family: inherit; font-size: 13px; font-weight: 500; color: var(--ai-ink); white-space: nowrap;
+      background: #fff; border: 1px solid #E4E2F7; border-radius: 6px; padding: 1px 6px;
+    }
+    .snkr-assistant .snkr-row.agent .snkr-bubble pre code { white-space: pre; border: 0; background: none; padding: 0; color: inherit; }
+    .snkr-assistant .snkr-row.agent .snkr-bubble a { color: var(--ai-link); border-bottom: 0; }
+    /* steps: numbered badges down the left */
+    .snkr-assistant .snkr-row.agent .snkr-bubble ol { list-style: none; margin: 14px 0 0; padding: 0; counter-reset: snkr-step; }
+    .snkr-assistant .snkr-row.agent .snkr-bubble ol > li { position: relative; padding-left: 30px; counter-increment: snkr-step; margin: 0; }
+    .snkr-assistant .snkr-row.agent .snkr-bubble ol > li + li { margin-top: 12px; }
+    .snkr-assistant .snkr-row.agent .snkr-bubble ol > li::before {
+      content: counter(snkr-step); position: absolute; left: 0; top: 1px; width: 20px; height: 20px;
+      font-size: 11px; font-weight: 600; line-height: 20px; text-align: center;
+      color: var(--ai-step-fg); background: var(--ai-step-bg); border-radius: 999px;
+    }
+    .snkr-assistant #snkr-typing { margin-top: 10px; }
+    .snkr-assistant .snkr-row-inner:has(.snkr-ai-steps) #snkr-typing { display: none; }
+    .snkr-ai-steps { display: flex; flex-direction: column; gap: 6px; padding: 10px 4px 4px; font-size: 13px; line-height: 18px; color: var(--ai-muted); }
+    .snkr-row > .snkr-ai-steps { padding-left: 40px; }
+    .snkr-ai-step { display: flex; align-items: center; gap: 8px; }
+    .snkr-ai-step i {
+      width: 12px; height: 12px; flex: none; border-radius: 50%;
+      border: 2px solid var(--ai-border); border-top-color: var(--snkr-ai-2); animation: snkr-ai-turn 0.8s linear infinite;
+    }
+    .snkr-ai-step.done i {
+      border: 0; animation: none; background: var(--ai-step-bg);
+      -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 6.2l2.2 2.2 4.8-4.8' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / 12px no-repeat;
+      mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 6.2l2.2 2.2 4.8-4.8' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / 12px no-repeat;
+      background: var(--ai-step-fg);
+    }
+    .snkr-ai-step:not(.done) span {
+      color: var(--ai-body);
+      background: linear-gradient(90deg, var(--ai-body) 0%, var(--ai-body) 40%, var(--snkr-ai-2) 50%, var(--ai-body) 60%, var(--ai-body) 100%);
+      background-size: 250% 100%; -webkit-background-clip: text; background-clip: text; -webkit-text-fill-color: transparent;
+      animation: snkr-ai-shimmer-text 1.6s linear infinite;
+    }
+    @keyframes snkr-ai-shimmer-text { from { background-position: 100% 0; } to { background-position: 0 0; } }
+    .snkr-assistant #snkr-typing span { background: var(--ai-subtle); }
+    .snkr-ai-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 18px; }
+    .snkr-ai-actions a.snkr-ai-action {
+      display: inline-flex; align-items: center; gap: 4px; height: 36px; padding: 0 10px 0 14px;
+      font-size: 14px; font-weight: 600; color: var(--ai-ink); text-decoration: none;
+      background: #fff; border: 1px solid var(--ai-border-strong); border-radius: 10px;
+      box-shadow: 0 1px 2px rgba(10,13,18,0.05); transition: background-color 0.12s ease;
+    }
+    .snkr-ai-actions a.snkr-ai-action:hover, .snkr-ai-actions a.snkr-ai-action:focus-visible { background: var(--ai-hover); text-decoration: none; }
+    .snkr-ai-qs { display: flex; flex-direction: column; gap: 4px; margin-top: 14px; }
+    .snkr-ai-q {
+      padding: 6px 10px; font: inherit; font-size: 13px; font-weight: 500; text-align: left; color: var(--ai-link);
+      background: #fff; border: 1px solid var(--ai-border); border-radius: 8px; cursor: pointer; outline: none;
+    }
+    .snkr-ai-q:hover, .snkr-ai-q:focus-visible { background: #F3F6FD; }
+    .snkr-ai-arrive .snkr-ai-actions, .snkr-ai-arrive .snkr-ai-qs { animation: snkr-ai-pop 0.36s cubic-bezier(0.2,0.9,0.3,1.3) 0.2s both; }
+    @keyframes snkr-ai-pop { from { opacity: 0; transform: translateY(8px) scale(0.94); } to { opacity: 1; transform: none; } }
+
+    /* footer: categories, composer, disclaimer */
+    .snkr-assistant #snkr-footer { padding: 10px 16px 12px; border-top-color: var(--ai-border); }
+    #snkr-ai-cats { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+    #snkr-ai-cats:empty { display: none; }
+    .snkr-ai-cat {
+      display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 12px 0 10px;
+      font: inherit; font-size: 13px; font-weight: 500; color: var(--ai-body); cursor: pointer; outline: none;
+      background: #fff; border: 1px solid var(--ai-border); border-radius: 999px;
+      transition: background-color 0.12s ease, border-color 0.12s ease;
+    }
+    .snkr-ai-cat .snkr-ai-ic svg { width: 15px; height: 15px; }
+    .snkr-ai-cat:hover, .snkr-ai-cat:focus-visible { background: var(--ai-hover); border-color: var(--ai-border-strong); }
+    .snkr-ai-cat.is-active {
+      color: var(--ai-ink); border-color: transparent;
+      background: linear-gradient(#fff, #fff) padding-box, var(--snkr-ai-grad) border-box;
+    }
+    .snkr-ai-cat.is-active .snkr-ai-ic { color: var(--snkr-ai-2); }
+    .snkr-assistant #snkr-input-box {
+      border: 1px solid var(--ai-border-strong); border-radius: 12px;
+      box-shadow: 0 1px 2px rgba(10,13,18,0.05); overflow: visible;
+    }
+    .snkr-assistant #snkr-input-box:focus-within {
+      border-color: transparent;
+      background: linear-gradient(#fff, #fff) padding-box, var(--snkr-ai-grad) border-box;
+      box-shadow: 0 0 0 4px rgba(109,107,246,0.14), 0 6px 16px -8px rgba(196,79,224,0.5);
+    }
+    .snkr-assistant #snkr-input { padding: 10px 12px 4px; font-size: 14px; color: var(--ai-ink); }
+    .snkr-assistant #snkr-input::placeholder { color: var(--ai-muted); }
+    .snkr-assistant #snkr-footer-row { justify-content: flex-end; padding: 2px 8px 8px; }
+    .snkr-assistant #snkr-send { width: 32px; height: 32px; background: var(--ai-border-strong); box-shadow: none; }
+    .snkr-assistant #snkr-send.snkr-send-active { background: var(--snkr-ai-grad); box-shadow: none; }
+    .snkr-assistant #snkr-send.snkr-send-active:hover { transform: none; filter: brightness(1.08); }
+    #snkr-ai-disclaimer { margin: 8px 0 0; font-size: 11px; line-height: 16px; color: var(--ai-subtle); text-align: center; }
+    #snkr-ai-disclaimer:empty { display: none; }
+    .snkr-assistant #snkr-branding { padding-bottom: 8px; }
+    .snkr-assistant button:focus-visible, .snkr-assistant a:focus-visible { outline: 2px solid var(--snkr-ai-2); outline-offset: 2px; }
+    @media (prefers-reduced-motion: reduce) {
+      .snkr-assistant .snkr-agent-avatar svg, .snkr-assistant .snkr-bubble.snkr-ai-arrive::before,
+      .snkr-ai-arrive .snkr-ai-actions, .snkr-ai-arrive .snkr-ai-qs,
+      .snkr-ai-step i, .snkr-ai-step span { animation: none !important; }
+      .snkr-assistant .snkr-bubble.snkr-ai-arrive::after { display: none; }
+    }
+
     /* ── Mobile ──────────────────────── */
     @media (max-width: 480px) {
       #snkr-panel { width: calc(100vw - 16px); height: calc(100dvh - 100px); right: 8px; bottom: 88px; border-radius: 16px; }
@@ -1329,6 +1547,9 @@
     this.apiUrl         = (cfg.apiUrl || "http://localhost:5001/api/v1").replace(/\/$/, "");
     this._localeTag     = pickLocale(cfg.locale);   // e.g. "de-AT", sent to the API
     this._customStrings = cfg.strings || null;
+    // Called with an in-app path (e.g. "/fleets") when the visitor presses a link to it in the
+    // assistant layout, so the host app can route there itself instead of opening a new tab.
+    this._onNavigate    = typeof cfg.onNavigate === "function" ? cfg.onNavigate : null;
     this._strings       = buildStrings(this._localeTag, this._customStrings);
     try { _trustedImgOrigins[new URL(this.apiUrl).origin] = true; } catch (e) {}
     _showImageLabel     = this._t("show_image");
@@ -1756,6 +1977,17 @@
       if (e.target.classList.contains("snkr-img")) {
         window.open(e.target.src, "_blank");
       }
+      var link = e.target.closest && e.target.closest("a, .snkr-ai-q");
+      if (link) {
+        var href = link.getAttribute("href") || "";
+        if (link.classList.contains("snkr-ai-q") || href === "#ask") {
+          e.preventDefault();
+          self._ask(link.getAttribute("data-q") || link.textContent);
+        } else if (self._onNavigate && href.charAt(0) === "/" && href.charAt(1) !== "/") {
+          e.preventDefault();
+          try { self._onNavigate(href); } catch (err) { console.error("[SynkoraWidget] onNavigate", err); }
+        }
+      }
       // Click-to-load image from an untrusted host (src was scheme-checked in inlineMd)
       if (e.target.classList.contains("snkr-img-show")) {
         var img = document.createElement("img");
@@ -1887,6 +2119,7 @@
   };
 
   Widget.prototype._showHome = function () {
+    if (this._assistant) { this._showChat(); return; }
     this._home.style.display = "flex";
     this._chat.classList.remove("active");
     this._buildHistorySection();
@@ -2002,6 +2235,7 @@
     }
     bubble.innerHTML = html;
     bubble._snkrRaw = { text: text, fmt: fmt === "md" ? "md" : "text", op: !!op };
+    if (this._assistant && fmt === "md" && !op) this._decorateAnswer(bubble, false);
   };
 
   Widget.prototype._resumeConversation = function (item) {
@@ -2214,6 +2448,7 @@
 
   Widget.prototype._updateChatChips = function () {
     var chips = this._chatChips;
+    if (this._assistant) { chips.classList.remove("show"); this._renderWelcome(); return; }
     // Only show if no messages yet and suggestions configured
     var hasMessages = this._messages.querySelectorAll(".snkr-row").length > 0;
     var suggestions = this._cfg.suggestions || [];
@@ -2825,6 +3060,16 @@
           // branding_text can be a string OR false (to hide the bar entirely)
           brandingText:      theme.branding_text !== undefined ? theme.branding_text : undefined,
           brandingUrl:       theme.branding_url  || "",
+          layout:            theme.layout || "classic",
+          assistant: {
+            name:         theme.assistant_name || theme.title || "",
+            badge:        theme.badge || "",
+            greeting:     theme.greeting || "",
+            subtitle:     theme.subtitle || "",
+            disclaimer:   theme.disclaimer || "",
+            accentColors: Array.isArray(theme.accent_colors) ? theme.accent_colors : [],
+            categories:   Array.isArray(theme.categories) ? theme.categories : [],
+          },
         });
       })
       .catch(function () { self._applyConfig({}); });
@@ -2893,6 +3138,7 @@
     if (this._loading) this._loading.style.display = "none";
     this._messages.style.display = "flex";
     this._buildHomeSuggestions();
+    if (c.layout === "assistant") this._setupAssistant(c.assistant || {});
     // Feature 4: start ambient page observers after config loaded
     this._setupAmbient();
   };
@@ -2939,6 +3185,273 @@
     if (startBtn && startBtn.parentNode) {
       startBtn.parentNode.insertBefore(grid, startBtn.nextSibling);
     }
+  };
+
+  // ── Assistant layout ──────────────────────────────────────────────────────────
+  // Chosen by the widget's theme `layout: "assistant"`. It reuses the chat screen
+  // (sending, streaming, approvals, handoff, history) and changes how it looks:
+  // a greeting with starter questions by category, step-by-step answers, and
+  // buttons made from links in the answer:
+  //   [Open Fleets](/fleets)          on a line of its own  → an action button
+  //   - [How do I add vehicles?](#ask)                       → a suggested question
+
+  var AI_ACCENTS = ["#2ea8ff", "#6d6bf6", "#c44fe0", "#f0569a", "#ff9a4d"];
+  var AI_ICON_PATHS = {
+    settings: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>',
+    search: '<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>',
+    chart: '<path d="M3 3v18h18"/><path d="M18 17V9"/><path d="M13 17V5"/><path d="M8 17v-3"/>',
+    building: '<rect x="4" y="2" width="16" height="20" rx="2"/><path d="M9 22v-4h6v4"/><path d="M8 6h.01M12 6h.01M16 6h.01M8 10h.01M12 10h.01M16 10h.01M8 14h.01M12 14h.01M16 14h.01"/>',
+    car: '<path d="M5 17h14v-5l-2-5H7l-2 5v5z"/><path d="M5 12h14"/><circle cx="7.5" cy="17.5" r="1.5"/><circle cx="16.5" cy="17.5" r="1.5"/>',
+    coins: '<circle cx="8" cy="8" r="6"/><path d="M18.09 10.37A6 6 0 1 1 10.34 18"/><path d="M7 6h1v4"/>',
+    pin: '<path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z"/><circle cx="12" cy="10" r="3"/>',
+    users: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>',
+    user: '<path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/>',
+    wallet: '<path d="M19 7V4a1 1 0 0 0-1-1H5a2 2 0 0 0 0 4h15a1 1 0 0 1 1 1v4h-3a2 2 0 0 0 0 4h3a1 1 0 0 0 1-1v-2"/><path d="M3 5v14a2 2 0 0 0 2 2h15a1 1 0 0 0 1-1v-4"/>',
+    navigation: '<polygon points="3 11 22 2 13 21 11 13 3 11"/>',
+    map: '<polygon points="3 6 9 3 15 6 21 3 21 18 15 21 9 18 3 21"/><path d="M9 3v15M15 6v15"/>',
+    help: '<circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><path d="M12 17h.01"/>',
+  };
+  var AI_ICON_ALIASES = {
+    setup: "settings", find: "search", analyze: "chart", fleet: "building", vehicle: "car",
+    pricing: "coins", team: "users", payment: "wallet",
+  };
+  var AI_CHEVRON = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>';
+  var _aiMarkSeq = 0;
+
+  // An icon by name, or a short text icon (an emoji); anything else is left out.
+  function aiIcon(name) {
+    var key = String(name || "").trim().toLowerCase();
+    var path = AI_ICON_PATHS[AI_ICON_ALIASES[key] || key];
+    if (path) {
+      return '<span class="snkr-ai-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + path + '</svg></span>';
+    }
+    var text = String(name || "").trim();
+    return text && Array.from(text).length <= 2 ? '<span class="snkr-ai-ic" aria-hidden="true">' + esc(text) + '</span>' : "";
+  }
+
+  // The assistant's mark: petals in the accent gradient around a white sparkle.
+  Widget.prototype._mark = function () {
+    var a = this._assistant;
+    var colors = (a && a.accents) || AI_ACCENTS;
+    var id = "snkr-ai-g" + (++_aiMarkSeq);
+    var stops = colors.map(function (c, i) {
+      return '<stop offset="' + (i / (colors.length - 1)) + '" stop-color="' + c + '"/>';
+    }).join("");
+    var petals = [[12, 6.96], [16.79, 10.44], [14.96, 16.08], [9.04, 16.08], [7.21, 10.44], [12, 12]]
+      .map(function (p) { return '<circle cx="' + p[0] + '" cy="' + p[1] + '" r="6"/>'; }).join("");
+    return '<svg viewBox="0 0 24 24" aria-hidden="true"><defs><linearGradient id="' + id + '" x1="0" y1="0" x2="1" y2="1">' +
+      stops + '</linearGradient></defs><g fill="url(#' + id + ')">' + petals + '</g>' +
+      '<path fill="#fff" d="M12 7.7Q12.6 11.4 16.3 12Q12.6 12.6 12 16.3Q11.4 12.6 7.7 12Q11.4 11.4 12 7.7Z"/></svg>';
+  };
+
+  Widget.prototype._setupAssistant = function (a) {
+    var self = this;
+    var sh = this._shadow;
+    var accents = (a.accentColors || []).filter(function (c) { return /^#[0-9a-f]{6}$/i.test(c); });
+    if (accents.length < 2) accents = AI_ACCENTS;
+    this._assistant = {
+      name: a.name || this._t("ai_title"),
+      badge: a.badge || "",
+      greeting: a.greeting || "",
+      subtitle: a.subtitle || "",
+      accents: accents,
+      categories: (a.categories || []).filter(function (c) { return c && c.id && c.label; }),
+      active: null,
+    };
+    this._panel.classList.add("snkr-assistant");
+    this._host.style.setProperty("--snkr-ai-grad", "linear-gradient(135deg," + accents.join(",") + ")");
+    this._host.style.setProperty("--snkr-ai-line", "linear-gradient(90deg," + accents.join(",") + ")");
+    this._host.style.setProperty("--snkr-ai-2", accents[1]);
+
+    // Header: mark, name, badge, then new chat, widen and close
+    sh.getElementById("snkr-avatar").innerHTML = this._mark();
+    sh.getElementById("snkr-hdr-name").textContent = this._assistant.name;
+    var badge = sh.getElementById("snkr-hdr-status");
+    badge.textContent = this._assistant.badge;
+    badge.style.display = this._assistant.badge ? "" : "none";
+    if (!sh.getElementById("snkr-ai-new")) {
+      var close = sh.getElementById("snkr-close");
+      var newBtn = document.createElement("button");
+      newBtn.id = "snkr-ai-new";
+      newBtn.className = "snkr-ai-hdr-btn";
+      newBtn.title = this._t("new_chat");
+      newBtn.setAttribute("aria-label", this._t("new_chat"));
+      newBtn.innerHTML = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>';
+      newBtn.addEventListener("click", function (e) { e.stopPropagation(); if (!self.streaming) self._newChat(); });
+      var wideBtn = document.createElement("button");
+      wideBtn.id = "snkr-ai-wide";
+      wideBtn.className = "snkr-ai-hdr-btn";
+      wideBtn.innerHTML = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M15 3v18"/></svg>';
+      var labelWide = function () {
+        var label = self._t(self._expanded ? "ai_narrow" : "ai_widen");
+        wideBtn.title = label;
+        wideBtn.setAttribute("aria-label", label);
+      };
+      labelWide();
+      wideBtn.addEventListener("click", function (e) { e.stopPropagation(); self._toggleExpand(); labelWide(); });
+      close.parentNode.insertBefore(newBtn, close);
+      close.parentNode.insertBefore(wideBtn, close);
+    }
+
+    // Welcome (above the messages), categories (above the composer), disclaimer (below it)
+    if (!this._aiWelcome) {
+      this._aiWelcome = document.createElement("div");
+      this._aiWelcome.id = "snkr-ai-welcome";
+      this._body.insertBefore(this._aiWelcome, this._messages);
+      this._aiCats = document.createElement("div");
+      this._aiCats.id = "snkr-ai-cats";
+      var inputBox = sh.getElementById("snkr-input-box");
+      inputBox.parentNode.insertBefore(this._aiCats, inputBox);
+      this._aiDisclaimer = document.createElement("p");
+      this._aiDisclaimer.id = "snkr-ai-disclaimer";
+      inputBox.parentNode.appendChild(this._aiDisclaimer);
+    }
+    this._aiDisclaimer.textContent = a.disclaimer || "";
+    this._renderWelcome();
+    if (this._isOpen) this._showChat();
+  };
+
+  // What the agent is doing right now (searching, using a tool), shown under its mark while
+  // the answer is on its way. A step with a key finishes when that tool reports back; a
+  // plain status finishes when the next step starts.
+  Widget.prototype._aiStep = function (label, key, done) {
+    if (!this.streaming) return;
+    label = String(label || "").replace(/^[^\p{L}\p{N}]+/u, "").replace(/\.{3}$/, "…").trim();
+    var steps = this._aiStepEls || (this._aiStepEls = {});
+    if (done) {
+      if (key && steps[key]) steps[key].classList.add("done");
+      return;
+    }
+    if (!label) return;
+    var list = this._messages.querySelector(".snkr-ai-steps");
+    if (!list) {
+      list = document.createElement("div");
+      list.className = "snkr-ai-steps";
+      list.setAttribute("role", "status");
+      var inner = this._typingEl && this._typingEl.querySelector(".snkr-row-inner");
+      var row = inner ? null : this._agentBubble && this._agentBubble.closest(".snkr-row");
+      if (inner) inner.appendChild(list);
+      else if (row) row.appendChild(list);
+      else return;
+    }
+    Array.prototype.slice.call(list.querySelectorAll(".snkr-ai-step:not([data-key])")).forEach(function (el) {
+      el.classList.add("done");
+    });
+    var step = document.createElement("div");
+    step.className = "snkr-ai-step";
+    if (key) step.setAttribute("data-key", key);
+    step.innerHTML = '<i aria-hidden="true"></i><span>' + esc(label) + '</span>';
+    list.appendChild(step);
+    if (key) steps[key] = step;
+    this._scroll();
+  };
+
+  Widget.prototype._ask = function (text) {
+    text = String(text || "").trim();
+    if (!text || this.streaming) return;
+    this._input.value = text;
+    this._send();
+  };
+
+  Widget.prototype._renderWelcome = function () {
+    var a = this._assistant;
+    if (!a || !this._aiWelcome) return;
+    var self = this;
+    var empty = !this._messages.querySelector(".snkr-row") && !this._chatEnded;
+    this._aiWelcome.hidden = !empty;
+    this._messages.style.display = empty ? "none" : "flex";
+    var newBtn = this._shadow.getElementById("snkr-ai-new");
+    if (newBtn) newBtn.hidden = empty;
+
+    var cats = a.categories;
+    var active = cats.some(function (c) { return c.id === a.active; }) ? a.active : (cats[0] ? cats[0].id : "");
+
+    // Categories: quick filters for the starter questions
+    this._aiCats.innerHTML = "";
+    cats.forEach(function (c) {
+      var btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "snkr-ai-cat" + (c.id === active ? " is-active" : "");
+      btn.setAttribute("aria-pressed", c.id === active ? "true" : "false");
+      btn.innerHTML = aiIcon(c.icon) + esc(c.label);
+      btn.addEventListener("click", function (e) {
+        e.stopPropagation();
+        a.active = c.id;
+        // with a chat open, a category takes you back to its starter questions
+        if (self._messages.querySelector(".snkr-row") && !self.streaming) self._newChat();
+        else self._renderWelcome();
+      });
+      self._aiCats.appendChild(btn);
+    });
+    if (!empty) return;
+
+    var first = String((this._user && this._user.name) || "").trim().split(/\s+/)[0] || "";
+    // A greeting with {name} needs a name; without one, the plain greeting is used.
+    var greeting = a.greeting && (first || a.greeting.indexOf("{name}") === -1)
+      ? a.greeting.split("{name}").join(first)
+      : first ? this._t("ai_greeting_named", { name: first }) : this._t("ai_greeting");
+    this._aiWelcome.innerHTML =
+      '<div class="snkr-ai-hero">' + this._mark() + '</div>' +
+      '<h3 class="snkr-ai-greet">' + esc(greeting) + '</h3>' +
+      '<p class="snkr-ai-sub">' + esc(a.subtitle || this._t("ai_subtitle")) + '</p>' +
+      '<div class="snkr-ai-starters"></div>';
+    var list = this._aiWelcome.querySelector(".snkr-ai-starters");
+    (this._cfg.suggestions || []).forEach(function (s) {
+      if (!s || typeof s !== "object") return;
+      if (active && s.category && s.category !== active) return;
+      var prompt = s.prompt || s.title;
+      if (!prompt) return;
+      var btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "snkr-ai-starter";
+      btn.innerHTML = aiIcon(s.icon) + '<span class="snkr-ai-starter-label">' + esc(s.title || prompt) + '</span><span class="snkr-ai-chev">' + AI_CHEVRON + '</span>';
+      btn.addEventListener("click", function (e) { e.stopPropagation(); self._ask(prompt); });
+      list.appendChild(btn);
+    });
+  };
+
+  // Turn links that stand on a line of their own into buttons below the answer.
+  Widget.prototype._decorateAnswer = function (bubble, arriving) {
+    var actions = [];
+    var questions = [];
+    Array.prototype.slice.call(bubble.querySelectorAll("a")).forEach(function (link) {
+      var line = link.parentElement;
+      if (!line || (line.tagName !== "P" && line.tagName !== "LI")) return;
+      if (line.textContent.trim() !== link.textContent.trim()) return;
+      var href = link.getAttribute("href") || "";
+      if (href === "#ask") questions.push(link.textContent.trim());
+      else actions.push(link);
+      var list = line.parentElement;
+      line.parentNode.removeChild(line);
+      if (list && (list.tagName === "UL" || list.tagName === "OL") && !list.children.length) {
+        list.parentNode.removeChild(list);
+      }
+    });
+    if (actions.length) {
+      var row = document.createElement("div");
+      row.className = "snkr-ai-actions";
+      actions.forEach(function (link) {
+        link.className = "snkr-ai-action";
+        link.insertAdjacentHTML("beforeend", AI_CHEVRON);
+        row.appendChild(link);
+      });
+      bubble.appendChild(row);
+    }
+    if (questions.length) {
+      var qs = document.createElement("div");
+      qs.className = "snkr-ai-qs";
+      questions.forEach(function (q) {
+        var btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "snkr-ai-q";
+        btn.setAttribute("data-q", q);
+        btn.textContent = q;
+        qs.appendChild(btn);
+      });
+      bubble.appendChild(qs);
+    }
+    bubble.classList.add("snkr-ai-done");
+    if (arriving) bubble.classList.add("snkr-ai-arrive");
   };
 
   // ── Open / Close ──────────────────────────────────────────────────────────────
@@ -3021,7 +3534,7 @@
     if (type === "agent") {
       var agentAv = document.createElement("div");
       agentAv.className = "snkr-msg-avatar snkr-agent-avatar";
-      agentAv.innerHTML = I.sparkle;
+      agentAv.innerHTML = this._assistant ? this._mark() : I.sparkle;
       inner.appendChild(agentAv);
       inner.appendChild(bubble);
     } else if (type === "user") {
@@ -3048,6 +3561,7 @@
     }
 
     this._messages.appendChild(row);
+    if (this._assistant) this._renderWelcome();
     this._scroll();
     return bubble;
   };
@@ -3075,7 +3589,7 @@
     inner.className = "snkr-row-inner";
     var agentAv = document.createElement("div");
     agentAv.className = "snkr-msg-avatar snkr-agent-avatar";
-    agentAv.innerHTML = I.sparkle;
+    agentAv.innerHTML = this._assistant ? this._mark() : I.sparkle;
     inner.appendChild(agentAv);
     var dots = document.createElement("div");
     dots.id = "snkr-typing";
@@ -3129,6 +3643,7 @@
     this._toolsUsed = 0;
     this._sherlockEl = null;
     this._sherlockSteps = {};
+    this._aiStepEls = {};
     // Feature 5: track if tab goes hidden during streaming
     this._backgrounded = false;
     if (this._visHandler) document.removeEventListener("visibilitychange", this._visHandler);
@@ -3229,9 +3744,16 @@
       }
 
     } else if (evt.type === "tool_status") {
-      // Feature 1: Sherlock mode — live investigation steps
-      this._sherlockStep(evt.tool_name || "tool", evt.status, evt.description, evt.duration_ms);
+      if (this._assistant) {
+        this._aiStep(evt.description || (evt.tool_name || "").replace(/_/g, " "), evt.tool_name || "tool", evt.status !== "started");
+      } else {
+        // Feature 1: Sherlock mode — live investigation steps
+        this._sherlockStep(evt.tool_name || "tool", evt.status, evt.description, evt.duration_ms);
+      }
       if (evt.status === "started") { this._toolsUsed++; }
+
+    } else if (evt.type === "status") {
+      if (this._assistant && evt.content) this._aiStep(evt.content, null, false);
 
     } else if ((evt.type === "done" || evt.type === "session")) {
       if (evt.metadata && evt.metadata.session_token) {
@@ -3277,7 +3799,12 @@
     if (this._agentBubble) {
       this._agentBubble.innerHTML = mdParse(this._agentText, false, this._t("copy"));
       this._agentBubble.classList.remove("streaming");
+      if (this._assistant) this._decorateAnswer(this._agentBubble, true);
     }
+    // What the agent was doing is only shown until the answer is in
+    Array.prototype.slice.call(this._messages.querySelectorAll(".snkr-ai-steps")).forEach(function (el) {
+      el.parentNode.removeChild(el);
+    });
     // Save text before nulling (needed for Feature 5 notification body)
     var _lastAgentText = this._agentText;
     this._busy(false);
