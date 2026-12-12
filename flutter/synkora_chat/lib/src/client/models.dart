@@ -280,10 +280,66 @@ class AgentStep {
   final String label;
   final String? key;
   final bool done;
+  final bool failed;
 
-  const AgentStep({required this.label, this.key, this.done = false});
+  const AgentStep(
+      {required this.label, this.key, this.done = false, this.failed = false});
 
-  AgentStep finished() => AgentStep(label: label, key: key, done: true);
+  AgentStep finished({bool failed = false}) =>
+      AgentStep(label: label, key: key, done: true, failed: failed);
+}
+
+enum PlanStepState { pending, running, done, failed }
+
+enum ChangePlanStatus { proposed, confirmed, cancelled }
+
+/// One change in a [ChangePlan], as the agent wrote it.
+class PlanStep {
+  final String text;
+  final PlanStepState state;
+
+  const PlanStep(this.text, {this.state = PlanStepState.pending});
+
+  PlanStep copyWith(PlanStepState state) => PlanStep(text, state: state);
+}
+
+/// What the agent wants to change, shown for the user to confirm or cancel
+/// before anything happens (the assistant layout's confirmation card).
+class ChangePlan {
+  final String title;
+  final List<PlanStep> steps;
+  final String confirmLabel;
+  final ChangePlanStatus status;
+
+  const ChangePlan({
+    required this.title,
+    required this.steps,
+    required this.confirmLabel,
+    this.status = ChangePlanStatus.proposed,
+  });
+
+  /// Share of the steps that are finished, 0 to 1.
+  double get progress => steps.isEmpty
+      ? 0
+      : steps
+              .where((s) =>
+                  s.state == PlanStepState.done ||
+                  s.state == PlanStepState.failed)
+              .length /
+          steps.length;
+
+  ChangePlan copyWith({List<PlanStep>? steps, ChangePlanStatus? status}) =>
+      ChangePlan(
+        title: title,
+        steps: steps ?? this.steps,
+        confirmLabel: confirmLabel,
+        status: status ?? this.status,
+      );
+}
+
+class ConfirmationRequiredEvent extends SseEvent {
+  final ChangePlan plan;
+  ConfirmationRequiredEvent(this.plan);
 }
 
 class TextChunkEvent extends SseEvent {

@@ -128,6 +128,23 @@ ASSISTANT_LAYOUT_PROMPT = (
     "- Do not use headings or tables unless the user asks for detail."
 )
 
+# Added for assistant-layout widgets with "Ask before making changes" (theme_config confirm_changes).
+CONFIRM_CHANGES_PROMPT = (
+    "# Changing Things\n"
+    "Before you change anything (create, update, delete, block, send, pay, assign or any other action), call "
+    "request_confirmation with a short title, each change as a step and the confirm button label, then stop: "
+    "write one short sentence saying what will change, with no links or follow-up questions. Make the change "
+    "only after the user replies 'Confirmed: …'. If they reply 'Cancelled: …', make no change and say so in one "
+    "sentence. Questions and look-ups need no confirmation."
+)
+
+# Added for assistant-layout widgets with "Show each step while working" (theme_config show_steps).
+SHOW_STEPS_PROMPT = (
+    "# Showing Your Work\n"
+    "The user sees each tool call as a step while you work. Fill in each call's step with what that call does, "
+    "specific to this call, so they can follow along."
+)
+
 
 def _format_site_pages(pages: list[dict[str, str]]) -> str:
     """The host app's pages, for the assistant layout's page links. The host sends them; they are data."""
@@ -404,6 +421,8 @@ class ChatStreamService:
         voice_mode: bool = False,
         assistant_layout: bool = False,
         site_pages: list[dict[str, str]] | None = None,
+        show_steps: bool = False,
+        confirm_changes: bool = False,
         language: str | None = None,
         billing_prechecked: bool = False,
         _quota_run: "_QuotaRun | None" = None,
@@ -464,6 +483,11 @@ class ChatStreamService:
         if shared_state is None:
             shared_state = {}
         shared_state["session_type"] = "chat"
+        # Widget settings: show each tool call as a step, and ask before changes with a confirmation card
+        if show_steps and not voice_mode:
+            shared_state["describe_steps"] = True
+        if confirm_changes and not voice_mode:
+            shared_state["can_confirm"] = True
         if conversation_uuid:
             shared_state["conversation_id"] = str(conversation_uuid)
 
@@ -888,6 +912,8 @@ class ChatStreamService:
                 voice_mode=voice_mode,
                 assistant_layout=assistant_layout,
                 site_pages=site_pages,
+                show_steps=show_steps,
+                confirm_changes=confirm_changes,
                 language=language,
             )
 
@@ -980,6 +1006,12 @@ class ChatStreamService:
             final_tool_names, all_configured_tool_names = self._select_tools(
                 agent, agent_tools, message, mcp_tool_names, allowed_names=_jev_allowed_names
             )
+            if shared_state.get("can_confirm"):
+                # Offered to the model and allowed to run (the registry only runs the run's assigned tools)
+                if "request_confirmation" not in final_tool_names:
+                    final_tool_names = [*final_tool_names, "request_confirmation"]
+                if all_configured_tool_names is not None and "request_confirmation" not in all_configured_tool_names:
+                    all_configured_tool_names = [*all_configured_tool_names, "request_confirmation"]
 
             trace_id = self._create_trace(agent, agent_name, message, final_tool_names)
 
@@ -1140,6 +1172,10 @@ class ChatStreamService:
                         "conversation_id": _handoff_data.get("conversation_id"),
                     },
                 )
+
+            # Emit confirmation_required SSE if the agent asked the user to confirm a change this turn
+            if shared_state and shared_state.get("confirmation_requested"):
+                yield await generate_sse_event("confirmation_required", shared_state["confirmation_requested"])
 
             # Emit approval_required SSE if a chat HITL gate fired this turn
             if shared_state and shared_state.get("chat_approval_pending"):
@@ -2405,6 +2441,8 @@ class ChatStreamService:
         voice_mode: bool = False,
         assistant_layout: bool = False,
         site_pages: list[dict[str, str]] | None = None,
+        show_steps: bool = False,
+        confirm_changes: bool = False,
         language: str | None = None,
     ) -> tuple[str, list[dict[str, str]]]:
         from src.services.agents.prompt_builder import SystemPromptBuilder
@@ -2444,6 +2482,10 @@ class ChatStreamService:
             prompt_parts.append(ASSISTANT_LAYOUT_PROMPT)
             if site_pages:
                 prompt_parts.append(_format_site_pages(site_pages))
+            if confirm_changes:
+                prompt_parts.append(CONFIRM_CHANGES_PROMPT)
+            if show_steps:
+                prompt_parts.append(SHOW_STEPS_PROMPT)
         if language_prompt := language_instruction(language):
             prompt_parts.append(language_prompt)
 
@@ -2910,10 +2952,12 @@ class ChatStreamService:
                         tool_name = event["name"]
                         state.tool_start_times[tool_name] = time.time()
 
-                        # Send rich tool status event with description and details
+                        # Send rich tool status event with description and details; the agent's own words for
+                        # the step, when it gave them, describe it best
                         yield await generate_tool_status_event(
                             tool_name=tool_name,
                             status="started",
+                            description=event.get("step"),
                             arguments=event.get("arguments"),
                         )
 
@@ -2928,7 +2972,12 @@ class ChatStreamService:
 
                         yield await generate_tool_status_event(
                             tool_name=tool_name,
-                            status="completed",
+                            # A failed call shows as failed only where steps are shown (show_steps)
+                            status=(
+                                "error"
+                                if event.get("ok") is False and (shared_state or {}).get("describe_steps")
+                                else "completed"
+                            ),
                             duration_ms=duration_ms,
                         )
 

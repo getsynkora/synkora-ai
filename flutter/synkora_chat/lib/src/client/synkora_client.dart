@@ -251,6 +251,18 @@ class SynkoraClient {
         );
       case 'status':
         return StatusEvent(json['content'] as String? ?? '');
+      case 'confirmation_required':
+        final title = json['title'] as String? ?? '';
+        final steps = [
+          for (final step in (json['steps'] as List? ?? const []))
+            PlanStep('$step')
+        ];
+        if (title.isEmpty || steps.isEmpty) return null;
+        return ConfirmationRequiredEvent(ChangePlan(
+          title: title,
+          steps: steps,
+          confirmLabel: json['confirm_label'] as String? ?? title,
+        ));
       default:
         return null;
     }

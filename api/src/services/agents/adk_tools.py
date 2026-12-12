@@ -526,6 +526,11 @@ class ADKToolRegistry:
 
         register_handoff_tools(self)
 
+        # Ask the user to confirm before a change (widget assistant layout)
+        from src.services.agents.tool_registrations.confirmation_tools_registry import register_confirmation_tools
+
+        register_confirmation_tools(self)
+
         # TypeSafe AI evaluation tools (generic + profile-based + report formatter)
         from src.services.agents.tool_registrations.typesafe_tools_registry import register_typesafe_tools
 

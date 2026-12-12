@@ -25,6 +25,11 @@ const _aHover = Color(0xFFFAFAFA);
 const _aStepBg = Color(0xFFEFEDFD);
 const _aStepFg = Color(0xFF5B4FD6);
 const _aChipBg = Color(0xFFF4F3FF);
+const _aDone = Color(0xFF079455);
+const _aDoneBg = Color(0xFFECFDF3);
+const _aFailed = Color(0xFFB42318);
+const _aFailedBg = Color(0xFFFEF3F2);
+const _aWarn = Color(0xFFDC6803);
 
 /// Default accent gradient: blue, violet, pink, orange.
 const _aDefaultAccents = [
@@ -355,7 +360,8 @@ class _AssistantLayoutState extends State<_AssistantLayout> {
           return const _ChatClosedBanner();
         }
         final msg = messages[i];
-        if (msg.content.isEmpty && !msg.isStreaming)
+        final plan = _c.planFor(msg.id);
+        if (msg.content.isEmpty && !msg.isStreaming && plan == null)
           return const SizedBox.shrink();
         return RepaintBoundary(
           key: ValueKey(msg.id),
@@ -369,6 +375,9 @@ class _AssistantLayoutState extends State<_AssistantLayout> {
                   onAsk: _ask,
                   onLinkTap: widget.onLinkTap,
                   pagePaths: {for (final page in widget.pages) page.path},
+                  plan: plan,
+                  onConfirmPlan: () => _c.confirmPlan(msg.id),
+                  onCancelPlan: () => _c.cancelPlan(msg.id),
                 ),
         );
       },
@@ -791,6 +800,9 @@ class _AnswerRow extends StatelessWidget {
   final void Function(String question) onAsk;
   final void Function(String href)? onLinkTap;
   final Set<String> pagePaths;
+  final ChangePlan? plan;
+  final VoidCallback? onConfirmPlan;
+  final VoidCallback? onCancelPlan;
 
   const _AnswerRow({
     required this.message,
@@ -800,6 +812,9 @@ class _AnswerRow extends StatelessWidget {
     required this.onAsk,
     this.onLinkTap,
     this.pagePaths = const {},
+    this.plan,
+    this.onConfirmPlan,
+    this.onCancelPlan,
   });
 
   @override
@@ -828,6 +843,15 @@ class _AnswerRow extends StatelessWidget {
                     onAsk: onAsk,
                     onLinkTap: onLinkTap,
                     pagePaths: pagePaths,
+                    footer: plan == null
+                        ? null
+                        : _PlanCard(
+                            plan: plan!,
+                            accent: accents[1],
+                            busy: busy,
+                            onConfirm: onConfirmPlan,
+                            onCancel: onCancelPlan,
+                          ),
                   ),
           ),
         ],
@@ -844,6 +868,9 @@ class _AnswerBubble extends StatefulWidget {
   final void Function(String href)? onLinkTap;
   final Set<String> pagePaths;
 
+  /// Shown under the answer, e.g. the card to confirm a change.
+  final Widget? footer;
+
   const _AnswerBubble({
     required this.content,
     required this.done,
@@ -851,6 +878,7 @@ class _AnswerBubble extends StatefulWidget {
     required this.onAsk,
     this.onLinkTap,
     this.pagePaths = const {},
+    this.footer,
   });
 
   @override
@@ -922,6 +950,10 @@ class _AnswerBubbleState extends State<_AnswerBubble>
                     if (href != null) _openLink(href);
                   },
                 ),
+              if (widget.footer != null) ...[
+                if (parts.markdown.isNotEmpty) const SizedBox(height: 14),
+                widget.footer!,
+              ],
               if (parts.actions.isNotEmpty || parts.questions.isNotEmpty)
                 FadeTransition(
                   opacity: pop,
@@ -1066,6 +1098,189 @@ class _AnswerBubbleState extends State<_AnswerBubble>
 
 /// What the agent is doing while the answer is on its way: the current step
 /// turns, finished ones are ticked.
+/// The card for a change the agent wants to make: its title, the steps and the
+/// agent's confirm label. Once confirmed it shows progress and ticks each step
+/// off as the tool call doing it finishes.
+class _PlanCard extends StatelessWidget {
+  final ChangePlan plan;
+  final Color accent;
+  final bool busy;
+  final VoidCallback? onConfirm;
+  final VoidCallback? onCancel;
+
+  const _PlanCard(
+      {required this.plan,
+      required this.accent,
+      required this.busy,
+      this.onConfirm,
+      this.onCancel});
+
+  @override
+  Widget build(BuildContext context) {
+    final s = SynkoraChatStrings.of(context);
+    final proposed = plan.status == ChangePlanStatus.proposed;
+    final confirmed = plan.status == ChangePlanStatus.confirmed;
+    final body = _aText(14,
+        color: plan.status == ChangePlanStatus.cancelled ? _aSubtle : _aBody,
+        height: 1.5);
+    return Container(
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: _aBorder),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.verified_user_outlined, size: 20, color: _aWarn),
+              const SizedBox(width: 10),
+              Expanded(
+                  child: Text(plan.title,
+                      style:
+                          _aText(15, weight: FontWeight.w600, color: _aInk))),
+            ],
+          ),
+          if (confirmed) ...[
+            const SizedBox(height: 14),
+            ClipRRect(
+              borderRadius: BorderRadius.circular(999),
+              child: TweenAnimationBuilder<double>(
+                tween: Tween(end: plan.progress),
+                duration: const Duration(milliseconds: 400),
+                builder: (context, value, _) => LinearProgressIndicator(
+                  value: value,
+                  minHeight: 6,
+                  color: accent,
+                  backgroundColor: _aStepBg,
+                ),
+              ),
+            ),
+          ],
+          const SizedBox(height: 8),
+          for (final step in plan.steps)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 5),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  SizedBox(width: 22, height: 22, child: _mark(step.state)),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: MarkdownBody(
+                      data: step.text,
+                      styleSheet: MarkdownStyleSheet(
+                        p: body,
+                        code:
+                            _aText(13.5, weight: FontWeight.w600, color: _aInk)
+                                .copyWith(backgroundColor: _aChipBg),
+                      ),
+                    ),
+                  ),
+                  if (step.state == PlanStepState.done ||
+                      step.state == PlanStepState.failed)
+                    Padding(
+                      padding: const EdgeInsets.only(left: 8, top: 1),
+                      child: Text(
+                        step.state == PlanStepState.done
+                            ? s.assistantStepDone
+                            : s.assistantStepFailed,
+                        style: _aText(13,
+                            color: step.state == PlanStepState.done
+                                ? _aMuted
+                                : _aFailed),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          if (proposed) ...[
+            const SizedBox(height: 12),
+            Wrap(
+              spacing: 10,
+              runSpacing: 10,
+              children: [
+                FilledButton(
+                  onPressed: busy ? null : onConfirm,
+                  style: FilledButton.styleFrom(
+                    backgroundColor: _aInk,
+                    minimumSize: const Size(0, 40),
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(10)),
+                  ),
+                  child: Text(plan.confirmLabel,
+                      style: _aText(14,
+                          weight: FontWeight.w600, color: Colors.white)),
+                ),
+                OutlinedButton(
+                  onPressed: busy ? null : onCancel,
+                  style: OutlinedButton.styleFrom(
+                    side: const BorderSide(color: _aBorderStrong),
+                    minimumSize: const Size(0, 40),
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(10)),
+                  ),
+                  child: Text(s.assistantCancel,
+                      style: _aText(14, weight: FontWeight.w600, color: _aInk)),
+                ),
+              ],
+            ),
+          ] else ...[
+            const SizedBox(height: 12),
+            const Divider(height: 1, color: _aBorder),
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                if (confirmed) ...[
+                  const Icon(Icons.check_rounded, size: 18, color: _aDone),
+                  const SizedBox(width: 6),
+                ],
+                Text(
+                  confirmed ? s.assistantConfirmed : s.assistantCancelled,
+                  style: _aText(14,
+                      weight: FontWeight.w600,
+                      color: confirmed ? _aDone : _aMuted),
+                ),
+              ],
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _mark(PlanStepState state) {
+    switch (state) {
+      case PlanStepState.running:
+        return Padding(
+          padding: const EdgeInsets.all(4),
+          child: CircularProgressIndicator(
+              strokeWidth: 2, color: accent, backgroundColor: _aBorder),
+        );
+      case PlanStepState.done:
+        return const DecoratedBox(
+          decoration: BoxDecoration(color: _aDoneBg, shape: BoxShape.circle),
+          child: Icon(Icons.check_rounded, size: 14, color: _aDone),
+        );
+      case PlanStepState.failed:
+        return const DecoratedBox(
+          decoration: BoxDecoration(color: _aFailedBg, shape: BoxShape.circle),
+          child: Icon(Icons.close_rounded, size: 14, color: _aFailed),
+        );
+      case PlanStepState.pending:
+        return Center(
+          child: Container(
+              width: 5,
+              height: 5,
+              decoration:
+                  const BoxDecoration(color: _aSubtle, shape: BoxShape.circle)),
+        );
+    }
+  }
+}
+
 class _AssistantSteps extends StatelessWidget {
   final List<AgentStep> steps;
   final Color accent;
@@ -1089,13 +1304,16 @@ class _AssistantSteps extends StatelessWidget {
                     SizedBox(
                       width: 14,
                       height: 14,
-                      child: step.done
-                          ? const Icon(Icons.check_rounded,
-                              size: 14, color: _aStepFg)
-                          : CircularProgressIndicator(
-                              strokeWidth: 2,
-                              color: accent,
-                              backgroundColor: _aBorder),
+                      child: step.failed
+                          ? const Icon(Icons.close_rounded,
+                              size: 14, color: _aFailed)
+                          : step.done
+                              ? const Icon(Icons.check_rounded,
+                                  size: 14, color: _aStepFg)
+                              : CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  color: accent,
+                                  backgroundColor: _aBorder),
                     ),
                     const SizedBox(width: 8),
                     Flexible(
