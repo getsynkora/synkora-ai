@@ -52,6 +52,21 @@ def auth_headers(client: TestClient, db_session: Session):
     return {"Authorization": f"Bearer {token}"}, tenant_id, account_id
 
 
+# Each knowledge base needs a vector database of its own. This one passes the address check without real DNS
+# (see _vector_db_host); nothing listens there, so searches fail fast, which the search test allows.
+QDRANT_URL = "http://qdrant.test:6333"
+
+
+@pytest.fixture(autouse=True)
+def _vector_db_host(monkeypatch):
+    from src.services.security import url_validator
+
+    real = url_validator.resolve_hostname
+    monkeypatch.setattr(
+        url_validator, "resolve_hostname", lambda host: ["34.120.0.1"] if host == "qdrant.test" else real(host)
+    )
+
+
 class TestKnowledgeBasesCRUDIntegration:
     """Test Knowledge Base CRUD operations."""
 
@@ -73,6 +88,7 @@ class TestKnowledgeBasesCRUDIntegration:
                 "embedding_provider": "SENTENCE_TRANSFORMERS",
                 "embedding_model": "all-MiniLM-L6-v2",
                 "vector_db_provider": "QDRANT",
+                "vector_db_config": {"url": QDRANT_URL},
                 "chunking_strategy": "SEMANTIC",
                 "chunk_size": 1500,
                 "chunk_overlap": 150,
@@ -186,6 +202,7 @@ class TestKnowledgeBasesCRUDIntegration:
                 "embedding_provider": "INVALID_PROVIDER",
                 "embedding_model": "test-model",
                 "vector_db_provider": "QDRANT",
+                "vector_db_config": {"url": QDRANT_URL},
                 "chunking_strategy": "SEMANTIC",
             },
             headers=headers,
@@ -211,6 +228,7 @@ class TestKnowledgeBasesCRUDIntegration:
                 "embedding_provider": "SENTENCE_TRANSFORMERS",
                 "embedding_model": "all-MiniLM-L6-v2",
                 "vector_db_provider": "QDRANT",
+                "vector_db_config": {"url": QDRANT_URL},
                 "chunking_strategy": "INVALID_STRATEGY",
             },
             headers=headers,
@@ -237,6 +255,7 @@ class TestKnowledgeBasesCRUDIntegration:
                     "embedding_provider": "SENTENCE_TRANSFORMERS",
                     "embedding_model": "all-MiniLM-L6-v2",
                     "vector_db_provider": "QDRANT",
+                    "vector_db_config": {"url": QDRANT_URL},
                     "chunking_strategy": "SEMANTIC",
                 },
                 headers=headers,
@@ -273,6 +292,7 @@ class TestKnowledgeBasesCRUDIntegration:
                 "embedding_provider": "SENTENCE_TRANSFORMERS",
                 "embedding_model": "all-MiniLM-L6-v2",
                 "vector_db_provider": "QDRANT",
+                "vector_db_config": {"url": QDRANT_URL},
                 "chunking_strategy": "SEMANTIC",
             },
             headers=headers,
@@ -316,6 +336,7 @@ class TestKnowledgeBaseDocumentsIntegration:
                 "embedding_provider": "SENTENCE_TRANSFORMERS",
                 "embedding_model": "all-MiniLM-L6-v2",
                 "vector_db_provider": "QDRANT",
+                "vector_db_config": {"url": QDRANT_URL},
                 "chunking_strategy": "SEMANTIC",
             },
             headers=headers,
@@ -347,6 +368,7 @@ class TestKnowledgeBaseDocumentsIntegration:
                 "embedding_provider": "SENTENCE_TRANSFORMERS",
                 "embedding_model": "all-MiniLM-L6-v2",
                 "vector_db_provider": "QDRANT",
+                "vector_db_config": {"url": QDRANT_URL},
                 "chunking_strategy": "SEMANTIC",
             },
             headers=headers,
@@ -382,6 +404,7 @@ class TestKnowledgeBaseDocumentsIntegration:
                 "embedding_provider": "SENTENCE_TRANSFORMERS",
                 "embedding_model": "all-MiniLM-L6-v2",
                 "vector_db_provider": "QDRANT",
+                "vector_db_config": {"url": QDRANT_URL},
                 "chunking_strategy": "SEMANTIC",
             },
             headers=headers,
@@ -411,6 +434,7 @@ class TestKnowledgeBaseDocumentsIntegration:
                 "embedding_provider": "SENTENCE_TRANSFORMERS",
                 "embedding_model": "all-MiniLM-L6-v2",
                 "vector_db_provider": "QDRANT",
+                "vector_db_config": {"url": QDRANT_URL},
                 "chunking_strategy": "SEMANTIC",
             },
             headers=headers,
@@ -444,6 +468,7 @@ class TestKnowledgeBaseSearchIntegration:
                 "embedding_provider": "SENTENCE_TRANSFORMERS",
                 "embedding_model": "all-MiniLM-L6-v2",
                 "vector_db_provider": "QDRANT",
+                "vector_db_config": {"url": QDRANT_URL},
                 "chunking_strategy": "SEMANTIC",
             },
             headers=headers,
@@ -518,6 +543,7 @@ class TestKnowledgeBaseTenantIsolation:
                 "embedding_provider": "SENTENCE_TRANSFORMERS",
                 "embedding_model": "all-MiniLM-L6-v2",
                 "vector_db_provider": "QDRANT",
+                "vector_db_config": {"url": QDRANT_URL},
                 "chunking_strategy": "SEMANTIC",
             },
             headers=headers1,
