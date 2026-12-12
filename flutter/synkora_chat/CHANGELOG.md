@@ -1,3 +1,15 @@
+## 1.17.1
+
+- **Asking before a change.** When the widget's "Ask before making changes"
+  setting is on, the agent shows what it is about to change on a card (title,
+  steps, its confirm label and Cancel) and waits. Confirming continues the
+  agent without a chat bubble; the card then shows progress and ticks each step
+  to Done (or Failed) as it actually completes. `SynkoraChatController.planFor`,
+  `confirmPlan` and `cancelPlan`, with `ChangePlan` and `PlanStep`.
+- **Steps in the agent's words.** With "Show each step while working" on, each
+  tool the agent uses shows as a step in its own words; a failed call shows as
+  failed (`AgentStep.failed`).
+
 ## 1.17.0
 
 - **Assistant layout.** A help-panel look, turned on per widget with the
