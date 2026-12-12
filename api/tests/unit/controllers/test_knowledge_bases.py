@@ -29,6 +29,14 @@ def setup_db_execute_mock(mock_db, return_value, return_list=False):
     return mock_result
 
 
+@pytest.fixture(autouse=True)
+def _public_dns(monkeypatch):
+    """Vector database hosts in these tests resolve to a public address, without real DNS."""
+    from src.services.security import url_validator
+
+    monkeypatch.setattr(url_validator, "resolve_hostname", lambda host: ["34.120.0.1"])
+
+
 @pytest.fixture
 def mock_db_session():
     db = AsyncMock()
@@ -121,6 +129,7 @@ class TestCreateKnowledgeBase:
                 "embedding_provider": "SENTENCE_TRANSFORMERS",
                 "embedding_model": "all-MiniLM-L6-v2",
                 "vector_db_provider": "QDRANT",
+                "vector_db_config": {"url": "https://qdrant.example.com"},
                 "chunking_strategy": "SEMANTIC",
             },
         )
@@ -140,6 +149,7 @@ class TestCreateKnowledgeBase:
                 "embedding_provider": "invalid_provider",
                 "embedding_model": "model",
                 "vector_db_provider": "QDRANT",
+                "vector_db_config": {"url": "https://qdrant.example.com"},
                 "chunking_strategy": "SEMANTIC",
             },
         )
@@ -192,6 +202,7 @@ class TestCreateKnowledgeBaseIngestionMode:
                 "embedding_provider": "SENTENCE_TRANSFORMERS",
                 "embedding_model": "all-MiniLM-L6-v2",
                 "vector_db_provider": "QDRANT",
+                "vector_db_config": {"url": "https://qdrant.example.com"},
                 "chunking_strategy": "SEMANTIC",
             },
         )
@@ -199,6 +210,31 @@ class TestCreateKnowledgeBaseIngestionMode:
         assert response.status_code == status.HTTP_201_CREATED
         data = response.json()
         assert data["ingestion_mode"] == "standard"
+
+    @pytest.mark.parametrize(
+        ("body", "message"),
+        [
+            ({"name": "KB"}, "Enter a Qdrant URL for this knowledge base."),
+            ({"name": "KB", "vector_db_provider": "PINECONE"}, "Enter a Pinecone API key for this knowledge base."),
+            (
+                {"name": "KB", "vector_db_provider": "PINECONE", "vector_db_config": {"api_key": "  "}},
+                "Enter a Pinecone API key for this knowledge base.",
+            ),
+            (
+                {"name": "KB", "vector_db_provider": "WEAVIATE", "vector_db_config": {"url": "https://w.example.com"}},
+                "Weaviate is not supported for knowledge bases yet. Use Qdrant, Pinecone.",
+            ),
+        ],
+    )
+    def test_create_knowledge_base_needs_its_own_vector_database(self, client, body, message):
+        """No shared default: a knowledge base must name its own vector database."""
+        test_client, tenant_id, mock_db = client
+
+        response = test_client.post("/knowledge-bases", json=body)
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+        assert response.json()["detail"] == message
+        mock_db.add.assert_not_called()
 
     def test_create_knowledge_base_accepts_advanced_ingestion_mode(self, client):
         """Test creating a KB with ingestion_mode=advanced."""
@@ -225,6 +261,7 @@ class TestCreateKnowledgeBaseIngestionMode:
                 "embedding_provider": "SENTENCE_TRANSFORMERS",
                 "embedding_model": "all-MiniLM-L6-v2",
                 "vector_db_provider": "QDRANT",
+                "vector_db_config": {"url": "https://qdrant.example.com"},
                 "chunking_strategy": "SEMANTIC",
                 "ingestion_mode": "advanced",
             },
@@ -245,6 +282,7 @@ class TestCreateKnowledgeBaseIngestionMode:
                 "embedding_provider": "SENTENCE_TRANSFORMERS",
                 "embedding_model": "all-MiniLM-L6-v2",
                 "vector_db_provider": "QDRANT",
+                "vector_db_config": {"url": "https://qdrant.example.com"},
                 "chunking_strategy": "SEMANTIC",
                 "ingestion_mode": "not_a_real_mode",
             },

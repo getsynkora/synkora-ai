@@ -373,14 +373,16 @@ def test_qdrant_tenant_url_to_private_address_rejected(monkeypatch, platform_set
         client.assert_not_called()
 
 
-def test_qdrant_platform_and_managed_default_allowed(monkeypatch, platform_settings):
+def test_qdrant_has_no_shared_default_or_platform_exemption(monkeypatch, platform_settings):
     from src.services.knowledge_base.providers.qdrant_provider import QdrantProvider
 
     monkeypatch.setattr(url_validator, "resolve_hostname", lambda h: ["10.0.0.4"])
     with patch("src.services.knowledge_base.providers.qdrant_provider.QdrantClient") as client:
-        QdrantProvider({"url": "http://qdrant:6333"}).connect()
-        QdrantProvider({}).connect()
-        assert client.call_count == 2
+        with pytest.raises(ConnectionError):
+            QdrantProvider({}).connect()  # no URL of its own
+        with pytest.raises(ConnectionError):
+            QdrantProvider({"url": "http://qdrant:6333"}).connect()  # the platform's Qdrant is checked like any other
+        client.assert_not_called()
 
 
 def test_qdrant_accepts_namespace_kwarg():
@@ -394,18 +396,12 @@ def test_qdrant_accepts_namespace_kwarg():
     provider.delete_vectors(collection_name="kb-1", vector_ids=["a"], namespace="1")
 
 
-def test_pinecone_platform_key_fallback_cannot_delete_shared_indexes(monkeypatch):
+def test_pinecone_never_falls_back_to_the_platform_key(monkeypatch):
     from src.services.knowledge_base.providers.pinecone_provider import PineconeProvider
 
     monkeypatch.setenv("PINECONE_API_KEY", "platform-secret")
-    provider = PineconeProvider({"index_name": "other-tenant"})
-    assert provider.uses_platform_key is True
-    assert provider.api_key == "platform-secret"
-
-    provider.client = MagicMock()
-    with pytest.raises(PermissionError):
-        provider.delete_collection("other-tenant")
-    provider.client.delete_index.assert_not_called()
+    with pytest.raises(ValueError):
+        PineconeProvider({"index_name": "other-tenant"})
 
 
 def test_pinecone_own_key_can_delete_its_index(monkeypatch):
@@ -413,7 +409,6 @@ def test_pinecone_own_key_can_delete_its_index(monkeypatch):
 
     monkeypatch.setenv("PINECONE_API_KEY", "platform-secret")
     provider = PineconeProvider({"index_name": "mine", "api_key": "tenant-key"})
-    assert provider.uses_platform_key is False
     assert provider.api_key == "tenant-key"
 
     provider.client = MagicMock()

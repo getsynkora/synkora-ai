@@ -1016,7 +1016,7 @@ class TestKnowledgeBases:
                 embedding_provider=" openai ",
                 vector_db_provider="qdrant",
                 chunking_strategy="semantic",
-                vector_db_config={"collection": "c"},
+                vector_db_config={"collection": "c", "url": "https://qdrant.example.com"},
                 runtime_context=ctx,
             )
 
@@ -1029,7 +1029,7 @@ class TestKnowledgeBases:
         assert kb.embedding_provider.value == "OPENAI"
         assert kb.vector_db_provider.value == "QDRANT"
         assert kb.chunking_config == {}
-        validate.assert_awaited_once_with(ctx.db_session, {"collection": "c"})
+        validate.assert_awaited_once_with(ctx.db_session, {"collection": "c", "url": "https://qdrant.example.com"})
         ctx.db_session.commit.assert_awaited_once()
 
     @pytest.mark.parametrize(
@@ -1052,9 +1052,16 @@ class TestKnowledgeBases:
             "src.services.knowledge_base.vector_db_config_guard.validate_vector_db_config",
             new=AsyncMock(side_effect=VectorDBConfigError("unsafe host")),
         ):
-            result = await pt.platform_create_knowledge_base(name="Docs", runtime_context=ctx)
+            result = await pt.platform_create_knowledge_base(
+                name="Docs", runtime_context=ctx, vector_db_config={"url": "http://10.0.0.1:6333"}
+            )
 
         assert result == {"success": False, "message": "unsafe host"}
+        ctx.db_session.add.assert_not_called()
+
+    async def test_create_without_its_own_vector_database_is_refused(self, ctx):
+        result = await pt.platform_create_knowledge_base(name="Docs", runtime_context=ctx)
+        assert result == {"success": False, "message": "Enter a Qdrant URL for this knowledge base."}
         ctx.db_session.add.assert_not_called()
 
     @pytest.mark.parametrize("rollback_fails", [False, True])
@@ -1063,7 +1070,9 @@ class TestKnowledgeBases:
         if rollback_fails:
             ctx.db_session.rollback = AsyncMock(side_effect=RuntimeError("rollback failed"))
         with patch("src.services.knowledge_base.vector_db_config_guard.validate_vector_db_config", new=AsyncMock()):
-            result = await pt.platform_create_knowledge_base(name="Docs", runtime_context=ctx)
+            result = await pt.platform_create_knowledge_base(
+                name="Docs", runtime_context=ctx, vector_db_config={"url": "https://qdrant.example.com"}
+            )
         assert result == {"success": False, "message": "boom"}
         ctx.db_session.rollback.assert_awaited_once()
 

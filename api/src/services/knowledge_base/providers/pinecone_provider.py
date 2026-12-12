@@ -1,7 +1,6 @@
 """Pinecone vector database provider implementation."""
 
 import logging
-import os
 import uuid
 from typing import Any
 
@@ -21,17 +20,14 @@ class PineconeProvider(BaseVectorDBProvider):
 
         Args:
             config: Configuration dictionary with keys:
-                - api_key: Pinecone API key (or the platform PINECONE_API_KEY)
+                - api_key: The knowledge base's own Pinecone API key (required; there is no shared key)
                 - environment: Pinecone environment (default: us-east-1)
                 - cloud: Cloud provider (default: aws)
         """
         super().__init__(config)
-        # Knowledge bases without their own key share the platform's Pinecone project. Callers keep each knowledge
-        # base in its own namespace; whole indexes are shared there, so they are never deleted through this provider.
-        self.uses_platform_key = not config.get("api_key")
-        self.api_key = config.get("api_key") or os.getenv("PINECONE_API_KEY")
-        self.environment = config.get("environment") or os.getenv("PINECONE_ENVIRONMENT", "us-east-1")
-        self.cloud = config.get("cloud") or os.getenv("PINECONE_CLOUD", "aws")
+        self.api_key = config.get("api_key")
+        self.environment = config.get("environment") or "us-east-1"
+        self.cloud = config.get("cloud") or "aws"
 
         if not self.api_key:
             raise ValueError("Pinecone API key is required")
@@ -82,8 +78,6 @@ class PineconeProvider(BaseVectorDBProvider):
         """Delete an index from Pinecone."""
         if not self.client:
             raise ConnectionError("Not connected to Pinecone")
-        if self.uses_platform_key:
-            raise PermissionError("Indexes in the shared Pinecone project cannot be deleted by a knowledge base")
 
         try:
             self.client.delete_index(collection_name)

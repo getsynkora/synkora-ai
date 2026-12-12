@@ -20,16 +20,27 @@ def provider():
 
 
 class TestConnect:
-    def test_connect_managed_uses_host_port(self):
+    def test_connect_without_its_own_qdrant_is_refused(self):
+        # No shared default: a knowledge base without a URL or host cannot connect
         p = QdrantProvider({"timeout": 5, "api_key": "k"})
-        with patch.object(mod, "QdrantClient") as qc:
+        with patch.object(mod, "QdrantClient") as qc, pytest.raises(ConnectionError, match="no Qdrant URL"):
             p.connect()
-        qc.assert_called_once_with(host="localhost", port=6333, api_key="k", timeout=5)
+        qc.assert_not_called()
+
+    def test_connect_with_host_and_port(self):
+        p = QdrantProvider({"host": "qdrant.example.com", "port": 7000, "timeout": 5, "api_key": "k"})
+        with (
+            patch.object(mod, "QdrantClient") as qc,
+            patch("src.services.security.url_validator.check_network_target", return_value=None),
+        ):
+            p.connect()
+        qc.assert_called_once_with(host="qdrant.example.com", port=7000, api_key="k", timeout=5)
         assert p.client is qc.return_value
 
     def test_connect_failure_wrapped(self):
-        p = QdrantProvider({})
+        p = QdrantProvider({"url": "https://qdrant.example.com"})
         with (
+            patch("src.services.security.url_validator.check_network_target", return_value=None),
             patch.object(mod, "QdrantClient", side_effect=RuntimeError("refused")),
             pytest.raises(ConnectionError, match="Failed to connect to Qdrant: refused"),
         ):
@@ -64,16 +75,17 @@ class TestConnect:
         check.assert_called_once_with("10.0.0.9", 7000)
         qc.assert_not_called()
 
-    def test_connect_platform_url_skips_network_check(self):
+    def test_the_platform_qdrant_url_gets_no_exemption(self):
         p = QdrantProvider({"url": "http://Platform-Qdrant:6333"})
         with (
             patch.object(mod, "QdrantClient") as qc,
-            patch("src.services.security.url_validator.check_network_target") as check,
+            patch("src.services.security.url_validator.check_network_target", return_value="private address") as check,
             patch("src.config.settings.settings.qdrant_url", "http://platform-qdrant"),
+            pytest.raises(ConnectionError, match="not allowed"),
         ):
             p.connect()
-        check.assert_not_called()
-        qc.assert_called_once()
+        check.assert_called_once_with("platform-qdrant", 6333)
+        qc.assert_not_called()
 
     def test_disconnect_closes_client(self, provider):
         client = provider.client

@@ -122,7 +122,7 @@ class TestCreateKnowledgeBase:
 
     async def test_unexpected_error_rolls_back(self, db):
         db.commit.side_effect = RuntimeError("boom")
-        request = mod.CreateKnowledgeBaseRequest(name="KB")
+        request = mod.CreateKnowledgeBaseRequest(name="KB", vector_db_config={"url": "https://qdrant.example.com"})
         with (
             patch.object(mod, "validate_vector_db_config", new=AsyncMock()),
             patch.object(mod, "KnowledgeBase"),

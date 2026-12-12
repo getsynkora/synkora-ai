@@ -171,7 +171,7 @@ class TestKnowledgeBaseControllerChecks:
         result = MagicMock()
         result.first.return_value = (9,)
         db.execute = AsyncMock(return_value=result)
-        resp = self._create(client, {"collection_name": "taken"})
+        resp = self._create(client, {"collection_name": "taken", "url": "https://34.120.0.1:6333"})
         assert resp.status_code == 409
         db.add.assert_not_called()
 

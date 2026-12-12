@@ -33,11 +33,11 @@ class TestInitAndConnect:
         with pytest.raises(ValueError, match="API key is required"):
             PineconeProvider({})
 
-    def test_platform_key_fallback(self, monkeypatch):
+    def test_no_platform_key_fallback(self, monkeypatch):
+        # A knowledge base must bring its own key; the platform's is never used
         monkeypatch.setenv("PINECONE_API_KEY", "platform-key")
-        p = PineconeProvider({})
-        assert p.api_key == "platform-key"
-        assert p.uses_platform_key is True
+        with pytest.raises(ValueError, match="API key is required"):
+            PineconeProvider({})
 
     def test_connect_creates_client(self):
         p = _disconnected()
@@ -103,14 +103,6 @@ class TestCollections:
     def test_delete_collection(self, provider):
         provider.delete_collection("idx")
         provider.client.delete_index.assert_called_once_with("idx")
-
-    def test_delete_collection_blocked_for_platform_key(self, monkeypatch):
-        monkeypatch.setenv("PINECONE_API_KEY", "platform-key")
-        p = PineconeProvider({})
-        p.client = MagicMock()
-        with pytest.raises(PermissionError):
-            p.delete_collection("idx")
-        p.client.delete_index.assert_not_called()
 
     def test_delete_collection_failure_reraises(self, provider):
         provider.client.delete_index.side_effect = RuntimeError("nope")

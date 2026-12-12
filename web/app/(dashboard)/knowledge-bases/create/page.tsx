@@ -19,58 +19,52 @@ import {
   AlertCircle,
   Loader2,
   Bot,
-  Hexagon,
   Orbit,
-  Palette,
   Search,
   TreePine,
   Zap
 } from 'lucide-react'
 import { apiClient } from '@/lib/api/client'
 
-// Provider configurations (kept for advanced options)
+// Where a knowledge base keeps its vectors. Each knowledge base brings its own database: there is no shared
+// default, so one must be chosen and connected. Only the providers the API can store into are offered.
 const VECTOR_DB_PROVIDERS = [
   {
     value: 'QDRANT',
     label: 'Qdrant',
-    description: 'High-performance vector search engine',
+    description: 'Your Qdrant cluster or Qdrant Cloud',
     icon: Search,
     fields: ['url', 'collection_name', 'api_key'],
-    defaults: { url: 'http://localhost:6333' },
+    required: ['url'],
+    placeholders: { url: 'https://your-cluster.qdrant.io:6333' } as Record<string, string>,
   },
   {
     value: 'PINECONE',
     label: 'Pinecone',
-    description: 'Managed vector database',
+    description: 'Your Pinecone project',
     icon: TreePine,
     fields: ['api_key', 'environment', 'index_name'],
-    defaults: { environment: 'us-east-1-aws' },
-  },
-  {
-    value: 'WEAVIATE',
-    label: 'Weaviate',
-    description: 'Open-source vector database',
-    icon: Hexagon,
-    fields: ['url', 'api_key'],
-    defaults: { url: 'http://localhost:8080' },
-  },
-  {
-    value: 'CHROMA',
-    label: 'Chroma',
-    description: 'AI-native embedding database',
-    icon: Palette,
-    fields: ['url', 'collection_name'],
-    defaults: { url: 'http://localhost:8000' },
-  },
-  {
-    value: 'MILVUS',
-    label: 'Milvus',
-    description: 'Open-source vector database',
-    icon: Zap,
-    fields: ['url', 'collection_name'],
-    defaults: { url: 'http://localhost:19530' },
+    required: ['api_key'],
+    placeholders: { environment: 'e.g., us-east-1' } as Record<string, string>,
   },
 ]
+
+const VECTOR_DB_FIELD_LABELS: Record<string, string> = {
+  url: 'Database URL',
+  api_key: 'API key',
+  environment: 'Environment',
+  collection_name: 'Collection name',
+  index_name: 'Index name',
+}
+
+// What is still missing before this vector database can be used, or null when it is ready.
+function missingVectorDBSettings(provider: string, config: Record<string, string>): string | null {
+  const selected = VECTOR_DB_PROVIDERS.find((p) => p.value === provider)
+  if (!selected) return 'Choose where to store this knowledge base.'
+  const missing = selected.required.filter((field) => !(config[field] || '').trim())
+  if (!missing.length) return null
+  return `Enter the ${missing.map((field) => VECTOR_DB_FIELD_LABELS[field].toLowerCase()).join(' and ')} for ${selected.label}.`
+}
 
 const EMBEDDING_PROVIDERS = [
   {
@@ -142,9 +136,9 @@ export default function CreateKnowledgeBasePage() {
   const [formData, setFormData] = useState({
     name: '',
     description: '',
-    // Default to Qdrant with local defaults
-    vector_db_provider: 'QDRANT',
-    vector_db_config: { url: 'http://localhost:6333' } as Record<string, string>,
+    // No default: every knowledge base is stored in a vector database of its own (chosen on step 2)
+    vector_db_provider: '',
+    vector_db_config: {} as Record<string, string>,
     // Default to Sentence Transformers (no API key needed)
     embedding_config: {
       provider: 'SENTENCE_TRANSFORMERS',
@@ -172,8 +166,14 @@ export default function CreateKnowledgeBasePage() {
   const compactLabelClass = 'mb-1.5 block text-sm font-semibold text-ink-soft'
   const helpClass = 'mt-2 text-xs leading-relaxed text-ink-mute'
 
+  const vectorDBMissing = missingVectorDBSettings(formData.vector_db_provider, formData.vector_db_config)
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
+    if (vectorDBMissing) {
+      setError(vectorDBMissing)
+      return
+    }
     setLoading(true)
     setError(null)
 
@@ -223,7 +223,7 @@ export default function CreateKnowledgeBasePage() {
     setFormData(prev => ({
       ...prev,
       vector_db_provider: provider,
-      vector_db_config: selected?.defaults || {},
+      vector_db_config: {},
     }))
   }
 
@@ -465,6 +465,66 @@ export default function CreateKnowledgeBasePage() {
                     </div>
                   </div>
 
+                  {/* Where to store it: required, every knowledge base brings its own vector database */}
+                  <div className="rounded-[2rem] border border-black/10 bg-white/78 p-6 shadow-soft sm:p-8">
+                    <h3 className="font-semibold text-ink">
+                      Vector database <span className="text-leaf">*</span>
+                    </h3>
+                    <p className="mb-4 text-sm text-ink-mute">
+                      Where this knowledge base keeps its search index. Connect your own Qdrant or Pinecone.
+                    </p>
+                    <div className="mb-4 grid grid-cols-2 gap-3">
+                      {VECTOR_DB_PROVIDERS.map((provider) => (
+                        <button
+                          key={provider.value}
+                          type="button"
+                          aria-pressed={formData.vector_db_provider === provider.value}
+                          onClick={() => handleProviderChange(provider.value)}
+                          className={`rounded-[1.1rem] border p-3 text-left transition-[color,background-color,border-color,box-shadow,opacity,transform] ${
+                            formData.vector_db_provider === provider.value
+                              ? 'border-black/10 bg-paper shadow-soft'
+                              : 'border-black/10 bg-white hover:bg-cream'
+                          }`}
+                        >
+                          <provider.icon className="mb-1 h-5 w-5" aria-hidden="true" />
+                          <div className="font-medium text-sm text-ink">{provider.label}</div>
+                          <div className="text-xs text-ink-mute">{provider.description}</div>
+                        </button>
+                      ))}
+                    </div>
+
+                    {selectedVectorDB && (
+                      <div className="space-y-3">
+                        {selectedVectorDB.fields.map((field) => (
+                          <div key={field}>
+                            <label className={compactLabelClass} htmlFor={`vector-db-${field}`}>
+                              {VECTOR_DB_FIELD_LABELS[field]}{' '}
+                              {selectedVectorDB.required.includes(field) ? (
+                                <span className="text-leaf">*</span>
+                              ) : (
+                                <span className="font-normal text-ink-mute">(optional)</span>
+                              )}
+                            </label>
+                            <input
+                              id={`vector-db-${field}`}
+                              type={field === 'api_key' ? 'password' : 'text'}
+                              autoComplete="off"
+                              value={formData.vector_db_config[field] || ''}
+                              onChange={(e) => updateVectorDBConfig(field, e.target.value)}
+                              className={compactFieldClass}
+                              placeholder={
+                                selectedVectorDB.placeholders[field] ||
+                                (field === 'collection_name' || field === 'index_name'
+                                  ? 'Created for you if left empty'
+                                  : '')
+                              }
+                            />
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
                   {/* Advanced Options (Collapsible) */}
                   <div className="overflow-hidden rounded-[2rem] border border-black/10 bg-white/78 shadow-soft">
                     <button
@@ -478,7 +538,7 @@ export default function CreateKnowledgeBasePage() {
                         </div>
                         <div className="text-left">
                           <p className="font-semibold text-ink">Advanced Settings</p>
-                          <p className="text-sm text-ink-mute">Configure storage and processing options (optional)</p>
+                          <p className="text-sm text-ink-mute">Ingestion, embedding and chunking options (optional)</p>
                         </div>
                       </div>
                       {showAdvanced ? (
@@ -521,105 +581,6 @@ export default function CreateKnowledgeBasePage() {
                               </div>
                             </button>
                           </div>
-                        </div>
-
-                        {/* Vector Database Section */}
-                        <div className="border-b border-black/10 py-5">
-                          <h3 className="mb-4 font-semibold text-ink">Vector Database</h3>
-                          <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 mb-4">
-                            {VECTOR_DB_PROVIDERS.map((provider) => (
-                              <button
-                                key={provider.value}
-                                type="button"
-                                onClick={() => handleProviderChange(provider.value)}
-                                className={`rounded-[1.1rem] border p-3 text-left transition-[color,background-color,border-color,box-shadow,opacity,transform] ${
-                                  formData.vector_db_provider === provider.value
-                                    ? 'border-black/10 bg-paper shadow-soft'
-                                    : 'border-black/10 bg-white hover:bg-cream'
-                                }`}
-                              >
-                                <provider.icon className="mb-1 h-5 w-5" aria-hidden="true" />
-                                <div className="font-medium text-sm text-ink">{provider.label}</div>
-                              </button>
-                            ))}
-                          </div>
-
-                          {/* Dynamic Vector DB Fields */}
-                          {selectedVectorDB && (
-                            <div className="space-y-3 mt-4">
-                              {selectedVectorDB.fields.includes('url') && (
-                                <div>
-                                  <label className={compactLabelClass}>
-                                    Database URL
-                                  </label>
-                                  <input
-                                    type="text"
-                                    value={formData.vector_db_config.url || ''}
-                                    onChange={(e) => updateVectorDBConfig('url', e.target.value)}
-                                    className={compactFieldClass}
-                                    placeholder={selectedVectorDB.defaults?.url || 'http://localhost:6333'}
-                                  />
-                                </div>
-                              )}
-                              {selectedVectorDB.fields.includes('api_key') && (
-                                <div>
-                                  <label className={compactLabelClass}>
-                                    API Key {selectedVectorDB.value === 'PINECONE' && <span className="text-leaf">*</span>}
-                                  </label>
-                                  <input
-                                    type="password"
-                                    required={selectedVectorDB.value === 'PINECONE'}
-                                    value={formData.vector_db_config.api_key || ''}
-                                    onChange={(e) => updateVectorDBConfig('api_key', e.target.value)}
-                                    className={compactFieldClass}
-                                    placeholder="Enter your API key"
-                                  />
-                                </div>
-                              )}
-                              {selectedVectorDB.fields.includes('environment') && (
-                                <div>
-                                  <label className={compactLabelClass}>
-                                    Environment
-                                  </label>
-                                  <input
-                                    type="text"
-                                    value={formData.vector_db_config.environment || ''}
-                                    onChange={(e) => updateVectorDBConfig('environment', e.target.value)}
-                                    className={compactFieldClass}
-                                    placeholder="e.g., us-east-1-aws"
-                                  />
-                                </div>
-                              )}
-                              {selectedVectorDB.fields.includes('collection_name') && (
-                                <div>
-                                  <label className={compactLabelClass}>
-                                    Collection Name
-                                  </label>
-                                  <input
-                                    type="text"
-                                    value={formData.vector_db_config.collection_name || ''}
-                                    onChange={(e) => updateVectorDBConfig('collection_name', e.target.value)}
-                                    className={compactFieldClass}
-                                    placeholder="Auto-generated if not provided"
-                                  />
-                                </div>
-                              )}
-                              {selectedVectorDB.fields.includes('index_name') && (
-                                <div>
-                                  <label className={compactLabelClass}>
-                                    Index Name
-                                  </label>
-                                  <input
-                                    type="text"
-                                    value={formData.vector_db_config.index_name || ''}
-                                    onChange={(e) => updateVectorDBConfig('index_name', e.target.value)}
-                                    className={compactFieldClass}
-                                    placeholder="Enter index name"
-                                  />
-                                </div>
-                              )}
-                            </div>
-                          )}
                         </div>
 
                         {/* Embedding Model Section */}
