@@ -204,6 +204,9 @@ class FunctionCallingHandler:
     5. Repeat until LLM provides final answer
     """
 
+    # Set in __init__ from the run's shared state; off for handlers built any other way
+    describe_steps = False
+
     def __init__(
         self,
         llm_client,
