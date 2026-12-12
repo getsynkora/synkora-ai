@@ -1,3 +1,24 @@
+## 1.17.0
+
+- **Assistant layout.** A help-panel look, turned on per widget with the
+  widget's `layout: "assistant"` setting (or `SynkoraChatWidget(layout:
+  SynkoraChatLayout.assistant)`). It greets the user by first name, lists the
+  agent's suggestion prompts under category chips, and answers with numbered
+  steps, name chips and buttons: a link on its own line becomes an action button
+  (tapping it calls `onLinkTap`), and a `#ask` link becomes a suggested question.
+  The title, badge, greeting, subtitle, categories, accent colours and
+  disclaimer come from the widget's settings. Widgets without the setting keep
+  the classic layout.
+- **What the agent is doing.** In the assistant layout, the agent's progress
+  (knowledge search, tools) shows as a live list of steps until the answer
+  starts. `SynkoraChatController.activity` exposes the steps as `AgentStep`s.
+- **Links to your app's pages.** Pass `pages: [SitePage(path: '/fleets', title:
+  'Fleets')]` (or call `controller.setPages`) with the pages the user can open.
+  The agent links its answers to them, and only those links become buttons.
+- `SuggestionPrompt.category`, and `WidgetTheme` fields for the assistant
+  layout (`layout`, `assistantName`, `badge`, `greeting`, `subtitle`,
+  `disclaimer`, `accentColors`, `categories`).
+
 ## 1.16.1
 
 - **Fix: replies with a table were cut off on phones.** When a reply contained
