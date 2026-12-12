@@ -75,3 +75,26 @@ async def test_the_host_apps_pages_are_listed_for_links():
 async def test_pages_are_not_added_outside_the_assistant_layout():
     assert "Pages You Can Link To" not in await _build(site_pages=PAGES)
     assert "Pages You Can Link To" not in await _build(assistant_layout=True, voice_mode=True, site_pages=PAGES)
+
+
+@pytest.mark.unit
+async def test_the_two_widget_settings_add_their_instructions_only_when_on():
+    from src.services.agents.chat_stream_service import CONFIRM_CHANGES_PROMPT, SHOW_STEPS_PROMPT
+
+    plain = await _build(assistant_layout=True)
+    both = await _build(assistant_layout=True, confirm_changes=True, show_steps=True)
+
+    assert CONFIRM_CHANGES_PROMPT not in plain and SHOW_STEPS_PROMPT not in plain
+    assert CONFIRM_CHANGES_PROMPT in both and SHOW_STEPS_PROMPT in both
+    assert "request_confirmation" not in ASSISTANT_LAYOUT_PROMPT
+
+
+@pytest.mark.unit
+async def test_the_widget_settings_need_the_assistant_layout_and_no_voice():
+    from src.services.agents.chat_stream_service import CONFIRM_CHANGES_PROMPT, SHOW_STEPS_PROMPT
+
+    other_chat = await _build(confirm_changes=True, show_steps=True)
+    voice = await _build(assistant_layout=True, confirm_changes=True, show_steps=True, voice_mode=True)
+
+    for prompt in (other_chat, voice):
+        assert CONFIRM_CHANGES_PROMPT not in prompt and SHOW_STEPS_PROMPT not in prompt

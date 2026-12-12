@@ -215,6 +215,15 @@ class SynkoraChatController extends ChangeNotifier {
         .replaceFirst(RegExp(r'\.{3}$'), '…')
         .trim();
     if (clean.isEmpty) return;
+    // The same thing again (e.g. two tool searches in a row) stays one step
+    if (_activity.isNotEmpty && _activity.last.label == clean) {
+      _activity = [
+        ..._activity.take(_activity.length - 1),
+        AgentStep(label: clean, key: key)
+      ];
+      _notify();
+      return;
+    }
     _activity = [
       // a plain status is over once the next step starts
       for (final step in _activity) step.key == null ? step.finished() : step,
@@ -223,9 +232,10 @@ class SynkoraChatController extends ChangeNotifier {
     _notify();
   }
 
-  void _finishStep(String key) {
+  void _finishStep(String key, {bool failed = false}) {
     _activity = [
-      for (final step in _activity) step.key == key ? step.finished() : step
+      for (final step in _activity)
+        step.key == key ? step.finished(failed: failed) : step
     ];
     _notify();
   }
@@ -339,7 +349,9 @@ class SynkoraChatController extends ChangeNotifier {
   // Send
   // ---------------------------------------------------------------------------
 
-  Future<void> send(String text) async {
+  /// Send [text]. A [quiet] message (an answer to a confirmation card) gets no
+  /// chat bubble of its own.
+  Future<void> send(String text, {bool quiet = false}) async {
     if (_isStreaming || text.trim().isEmpty) return;
     _lastMessage = text;
     _error = null;
@@ -361,21 +373,25 @@ class SynkoraChatController extends ChangeNotifier {
       timestamp: DateTime.now(),
       isStreaming: true,
     );
-    _messages = [..._messages, userMsg, streamingMsg];
+    _messages = quiet
+        ? [..._messages, streamingMsg]
+        : [..._messages, userMsg, streamingMsg];
     _isStreaming = true;
     _activity = const [];
     _notify(); // immediate — user sees their message + dots in the same frame
 
     // Persist user message to local cache async — non-blocking, cache is not
     // the source of truth (server history is fetched on reload).
-    unawaited(
-      _cache.upsertMessage(
-        _client.widgetKey,
-        _identityKey,
-        userMsg,
-        convId: _conversationId,
-      ),
-    );
+    if (!quiet) {
+      unawaited(
+        _cache.upsertMessage(
+          _client.widgetKey,
+          _identityKey,
+          userMsg,
+          convId: _conversationId,
+        ),
+      );
+    }
 
     final buffer = StringBuffer();
 
@@ -479,15 +495,11 @@ class SynkoraChatController extends ChangeNotifier {
             _updateStreamingMessage(streamingId, event.content);
           }
         } else if (event is ToolStatusEvent) {
-          if (_assistantLayout) {
-            event.status == 'started'
-                ? _addStep(
-                    event.description.isNotEmpty
-                        ? event.description
-                        : event.toolName.replaceAll('_', ' '),
-                    key: event.toolName)
-                : _finishStep(event.toolName);
-          }
+          if (_assistantLayout) _onToolStatus(event);
+        } else if (event is ConfirmationRequiredEvent) {
+          // shown on a card under this answer
+          _plans[streamingId] = event.plan;
+          _notify();
         } else if (event is OperatorMessageEvent) {
           // Operator messages pushed via SSE during handoff (deduped by message_id).
           if (event.messageId.isNotEmpty &&
@@ -519,8 +531,127 @@ class SynkoraChatController extends ChangeNotifier {
       _appendAssistantErrorMessage(_error!);
     } finally {
       _isStreaming = false;
+      // a confirmed plan only follows the run that carries it out
+      _activePlanId = null;
+      _runningPlanSteps.clear();
       _notify();
     }
+  }
+
+  /// The confirmation card shown under the assistant message [messageId], if any.
+  ChangePlan? planFor(String messageId) => _plans[messageId];
+  final Map<String, ChangePlan> _plans = {};
+  String? _activePlanId;
+  final Map<String, int> _runningPlanSteps = {};
+
+  /// Go ahead with the changes on the card under [messageId].
+  Future<void> confirmPlan(String messageId) =>
+      _answerPlan(messageId, confirmed: true);
+
+  /// Make none of the changes on the card under [messageId].
+  Future<void> cancelPlan(String messageId) =>
+      _answerPlan(messageId, confirmed: false);
+
+  Future<void> _answerPlan(String messageId, {required bool confirmed}) async {
+    final plan = _plans[messageId];
+    if (plan == null ||
+        plan.status != ChangePlanStatus.proposed ||
+        _isStreaming) return;
+    _plans[messageId] = plan.copyWith(
+        status: confirmed
+            ? ChangePlanStatus.confirmed
+            : ChangePlanStatus.cancelled);
+    _notify();
+    final send = this.send(
+        '${confirmed ? 'Confirmed' : 'Cancelled'}: ${plan.title}',
+        quiet: true);
+    if (confirmed) _activePlanId = messageId;
+    await send;
+  }
+
+  /// The plan step a tool call carries out: the step number it starts with
+  /// ("2. …"), or else the step that shares most of its words with the call's
+  /// description. -1 when none.
+  static int _planStepFor(ChangePlan plan, String description) {
+    bool open(int i) => plan.steps[i].state == PlanStepState.pending;
+    final numbered = RegExp(r'^\s*(\d+)[.):]\s*').firstMatch(description);
+    if (numbered != null) {
+      final index = int.parse(numbered.group(1)!) - 1;
+      if (index >= 0 && index < plan.steps.length && open(index)) return index;
+    }
+    final words = _planWords(description);
+    if (words.isEmpty) return -1;
+    var best = -1;
+    var bestScore = 0.0;
+    for (var i = 0; i < plan.steps.length; i++) {
+      if (!open(i)) continue;
+      final stepWords = _planWords(plan.steps[i].text);
+      if (stepWords.isEmpty) continue;
+      final shared = words.where(stepWords.contains).length;
+      final score = shared /
+          (words.length < stepWords.length ? words.length : stepWords.length);
+      if (score > bestScore) {
+        best = i;
+        bestScore = score;
+      }
+    }
+    return bestScore >= 0.6 ? best : -1;
+  }
+
+  static List<String> _planWords(String text) => _planKey(text)
+      .replaceFirst(RegExp(r'^\d+[.):]\s*'), '')
+      .split(RegExp(r'[^\p{L}\p{N}]+', unicode: true))
+      .where((w) => w.length > 2)
+      .map((w) => w.replaceFirst(RegExp(r'(ing|ed|es|s)$'), ''))
+      .toList();
+
+  static String _planKey(String text) => text
+      .replaceAll(RegExp(r'[`*_]'), '')
+      .replaceAll(RegExp(r'\s+'), ' ')
+      .replaceFirst(RegExp(r'[.\s]+$'), '')
+      .trim()
+      .toLowerCase();
+
+  /// A tool call: a step of the confirmed plan ticks on its card; anything
+  /// else joins the live step list. The step text is the agent's own
+  /// description of the call, else the tool's.
+  void _onToolStatus(ToolStatusEvent event) {
+    final key = event.toolName;
+    final planId = _activePlanId;
+    final plan = planId == null ? null : _plans[planId];
+    if (event.status == 'started') {
+      if (plan != null) {
+        final index = _planStepFor(plan, event.description);
+        if (index >= 0) {
+          _runningPlanSteps[key] = index;
+          _setPlanStep(planId!, index, PlanStepState.running);
+          return;
+        }
+      }
+      _addStep(
+          event.description.isNotEmpty
+              ? event.description
+              : key.replaceAll('_', ' '),
+          key: key);
+      return;
+    }
+    final failed = event.status == 'error';
+    final index = _runningPlanSteps.remove(key);
+    if (plan != null && index != null) {
+      _setPlanStep(
+          planId!, index, failed ? PlanStepState.failed : PlanStepState.done);
+      return;
+    }
+    _finishStep(key, failed: failed);
+  }
+
+  void _setPlanStep(String planId, int index, PlanStepState state) {
+    final plan = _plans[planId]!;
+    _plans[planId] = plan.copyWith(steps: [
+      for (var i = 0; i < plan.steps.length; i++)
+        i == index ? plan.steps[i].copyWith(state) : plan.steps[i],
+    ]);
+    _notify();
   }
 
   /// Called when the user submits or skips the pre-chat form.

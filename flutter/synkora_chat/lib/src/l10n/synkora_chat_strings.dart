@@ -156,6 +156,11 @@ class SynkoraChatStrings {
   String get assistantName => _t('assistant_name');
   String get close => _t('close');
   String get send => _t('send');
+  String get assistantCancel => _t('assistant_cancel');
+  String get assistantConfirmed => _t('assistant_confirmed');
+  String get assistantCancelled => _t('assistant_cancelled');
+  String get assistantStepDone => _t('assistant_step_done');
+  String get assistantStepFailed => _t('assistant_step_failed');
 
   static final SynkoraChatStrings en = SynkoraChatStrings._('en', {
     'new_chat': 'New chat',
@@ -233,6 +238,11 @@ class SynkoraChatStrings {
     'assistant_name': 'Ask AI',
     'close': 'Close',
     'send': 'Send',
+    'assistant_cancel': 'Cancel',
+    'assistant_confirmed': 'Confirmed',
+    'assistant_cancelled': 'Cancelled',
+    'assistant_step_done': 'Done',
+    'assistant_step_failed': 'Failed',
   });
 
   /// German, formal address ("Sie").
@@ -313,6 +323,11 @@ class SynkoraChatStrings {
     'assistant_name': 'KI fragen',
     'close': 'Schließen',
     'send': 'Senden',
+    'assistant_cancel': 'Abbrechen',
+    'assistant_confirmed': 'Bestätigt',
+    'assistant_cancelled': 'Abgebrochen',
+    'assistant_step_done': 'Erledigt',
+    'assistant_step_failed': 'Fehlgeschlagen',
   });
 
   static final Map<String, SynkoraChatStrings> _builtIn = {

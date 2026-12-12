@@ -343,11 +343,106 @@ describe("assistant layout", () => {
     expect(steps()[0].classList.contains("done")).toBe(true);
     expect(steps()[1].classList.contains("done")).toBe(false);
 
-    widget._evt(JSON.stringify({ type: "tool_status", tool_name: "live_map", status: "completed" }));
-    expect(steps()[1].classList.contains("done")).toBe(true);
+    widget._evt(JSON.stringify({ type: "tool_status", tool_name: "live_map", status: "error" }));
+    expect(steps()[1].classList.contains("failed")).toBe(true);
 
     answer(widget, "Your vehicles are on the **Live Map**.");
     expect(steps()).toHaveLength(0);
+  });
+
+  it("shows the same step once when it happens twice in a row", async () => {
+    config = assistantConfig();
+    const { widget, shadow } = init();
+    await settle();
+
+    widget._input.value = "How do I add vehicles?";
+    widget._send();
+    for (const tool of ["internal_search_available_tools", "internal_list_tool_categories"]) {
+      widget._evt(JSON.stringify({ type: "tool_status", tool_name: tool, status: "started", description: "Finding the right tool" }));
+      widget._evt(JSON.stringify({ type: "tool_status", tool_name: tool, status: "completed" }));
+    }
+
+    const steps = Array.from(shadow.querySelectorAll(".snkr-ai-step"));
+    expect(steps.map((s) => s.textContent)).toEqual(["Finding the right tool"]);
+    expect(steps[0].classList.contains("done")).toBe(true);
+  });
+
+  describe("asking before a change", () => {
+    const plan = {
+      type: "confirmation_required",
+      title: "Block 20 riders",
+      steps: ["Set 20 riders to `Blocked`, with the reason `Fraud hold`.", "Add a review flag to each rider."],
+      confirm_label: "Block 20 riders",
+    };
+
+    async function proposed() {
+      config = assistantConfig();
+      const { widget, shadow } = init();
+      await settle();
+      widget._input.value = "Block all 20 and flag for review";
+      widget._send();
+      widget._evt(JSON.stringify({ type: "chunk", content: "This changes **20 rider accounts**. Check it before I go ahead:" }));
+      widget._evt(JSON.stringify(plan));
+      widget._finish();
+      calls = [];
+      return { widget, shadow, card: shadow.querySelector(".snkr-ai-plan") as HTMLElement };
+    }
+
+    it("shows the agent's title, steps and confirm label on a card", async () => {
+      const { card } = await proposed();
+
+      expect(card.querySelector("strong")?.textContent).toBe("Block 20 riders");
+      expect(Array.from(card.querySelectorAll(".snkr-ai-plan-text")).map((s) => s.textContent)).toEqual([
+        "Set 20 riders to Blocked, with the reason Fraud hold.",
+        "Add a review flag to each rider.",
+      ]);
+      expect(card.querySelectorAll(".snkr-ai-plan-text code")).toHaveLength(2);
+      expect(card.querySelector(".snkr-ai-plan-yes")?.textContent).toBe("Block 20 riders");
+      expect(card.querySelector(".snkr-ai-plan-no")?.textContent).toBe("Cancel");
+    });
+
+    it("confirms without a chat bubble and ticks each step off as it is done", async () => {
+      const { widget, shadow, card } = await proposed();
+      const userRows = shadow.querySelectorAll(".snkr-row.user").length;
+
+      card.querySelector<HTMLButtonElement>(".snkr-ai-plan-yes")?.click();
+      const tracker = widget._plan;
+      await settle();
+
+      expect(calls.find((c) => c.url.endsWith("/widgets/chat"))?.body?.message).toBe("Confirmed: Block 20 riders");
+      expect(shadow.querySelectorAll(".snkr-row.user")).toHaveLength(userRows);
+      expect(card.querySelector(".snkr-ai-plan-foot")?.textContent).toBe("Confirmed");
+      expect(card.querySelector(".snkr-ai-plan-actions")).toBeNull();
+
+      // the run that carries out the plan (the mocked request ended at once, so replay it as a live run)
+      widget._busy(true);
+      widget._plan = tracker;
+      const steps = card.querySelectorAll(".snkr-ai-plan-step");
+      widget._evt(JSON.stringify({ type: "tool_status", tool_name: "block_riders", status: "started", description: "Set 20 riders to Blocked, with the reason Fraud hold" }));
+      expect(steps[0].classList.contains("running")).toBe(true);
+      widget._evt(JSON.stringify({ type: "tool_status", tool_name: "block_riders", status: "completed" }));
+      expect(steps[0].classList.contains("done")).toBe(true);
+      expect(steps[0].querySelector(".snkr-ai-plan-state")?.textContent).toBe("Done");
+      expect(steps[1].classList.contains("done")).toBe(false);
+
+      // the agent numbers the call by plan step, in its own words
+      widget._evt(JSON.stringify({ type: "tool_status", tool_name: "flag_riders", status: "started", description: "2. Flagging them for review" }));
+      widget._evt(JSON.stringify({ type: "tool_status", tool_name: "flag_riders", status: "completed" }));
+      expect(steps[1].classList.contains("done")).toBe(true);
+      expect(card.querySelector<HTMLElement>(".snkr-ai-plan-bar i")?.style.transform).toBe("scaleX(1)");
+    });
+
+    it("cancels without making the change", async () => {
+      const { shadow, card } = await proposed();
+
+      card.querySelector<HTMLButtonElement>(".snkr-ai-plan-no")?.click();
+      await settle();
+
+      expect(calls.find((c) => c.url.endsWith("/widgets/chat"))?.body?.message).toBe("Cancelled: Block 20 riders");
+      expect(card.classList.contains("is-cancelled")).toBe(true);
+      expect(card.querySelector(".snkr-ai-plan-foot")?.textContent).toBe("Cancelled");
+      expect(shadow.querySelector(".snkr-ai-plan-bar")?.hasAttribute("hidden")).toBe(true);
+    });
   });
 
   it("keeps a link inside a sentence as a link", async () => {

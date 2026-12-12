@@ -140,6 +140,34 @@ def _compact_schema(schema: dict) -> dict:
     return result
 
 
+# Where the chat shows each tool call as a step (the widget's assistant layout), every tool gets this extra
+# argument for the agent to say what the call does. It is taken out before the tool runs.
+STEP_ARGUMENT = "step"
+STEP_ARGUMENT_SCHEMA = {
+    "type": "string",
+    "description": (
+        "Shown to the user while this runs: what this call does, in a few plain words and specific to this call, "
+        "e.g. 'Finding riders with failed payments'. When carrying out steps the user confirmed, start with the "
+        "number of the step this call performs, e.g. '1. Setting 20 riders to Blocked'."
+    ),
+}
+
+
+WAITING_FOR_CONFIRMATION = (
+    "Not run: the user has been asked to confirm. Make no changes and call no other tool until they reply."
+)
+
+
+def _with_step_argument(schema: dict) -> dict:
+    """The tool's parameters plus the step argument (the original schema is not changed)."""
+    schema = dict(schema or {"type": "object", "properties": {}})
+    properties = dict(schema.get("properties") or {})
+    properties.setdefault(STEP_ARGUMENT, STEP_ARGUMENT_SCHEMA)
+    schema["properties"] = properties
+    schema.setdefault("type", "object")
+    return schema
+
+
 def _scrub_for_observability(data: dict) -> dict:
     """Remove message content from observability payloads to avoid PII in traces."""
     import copy
@@ -221,6 +249,13 @@ class FunctionCallingHandler:
         self.agentic_config = agentic_config or AgenticConfig()
         self.pii_redactor = pii_redactor
         self._on_answer_delta = None
+        shared = getattr(runtime_context, "shared_state", None)
+        self.describe_steps = isinstance(shared, dict) and shared.get("describe_steps") is True
+
+    def _tool_parameters(self, tool: dict[str, Any]) -> dict:
+        """The parameters sent to the model for this tool."""
+        params = _compact_schema(tool["parameters"])
+        return _with_step_argument(params) if self.describe_steps else params
 
     async def _generate_model_events(self, history, temperature, max_tokens):
         """Forward deltas with bounded backpressure; cancel the provider on close."""
@@ -286,7 +321,7 @@ class FunctionCallingHandler:
             function_declaration = types.FunctionDeclaration(
                 name=tool["name"],
                 description=tool["description"],
-                parameters=_compact_schema(tool["parameters"]),
+                parameters=self._tool_parameters(tool),
             )
             google_tools.append(types.Tool(function_declarations=[function_declaration]))
 
@@ -300,7 +335,7 @@ class FunctionCallingHandler:
                 "function": {
                     "name": tool["name"],
                     "description": tool["description"],
-                    "parameters": _compact_schema(tool["parameters"]),
+                    "parameters": self._tool_parameters(tool),
                 },
             }
             for tool in self.available_tools
@@ -313,7 +348,7 @@ class FunctionCallingHandler:
                 "type": "custom",
                 "name": tool["name"],
                 "description": tool["description"],
-                "input_schema": _compact_schema(tool["parameters"]),
+                "input_schema": self._tool_parameters(tool),
             }
             for tool in self.available_tools
         ]
@@ -726,7 +761,16 @@ class FunctionCallingHandler:
             # Bound runs with the deadline/iteration budget and error tracker instead.
             # Yield function calls
             for func_call in function_calls:
-                yield {"type": "function_call", "name": func_call["name"], "arguments": func_call["arguments"]}
+                # The step text is for the user, not the tool: take it out before the tool runs
+                step = None
+                if isinstance(func_call.get("arguments"), dict):
+                    step = func_call["arguments"].pop(STEP_ARGUMENT, None)
+                yield {
+                    "type": "function_call",
+                    "name": func_call["name"],
+                    "arguments": func_call["arguments"],
+                    "step": step if isinstance(step, str) and step.strip() else None,
+                }
 
             # Repeated reads may observe writes, and repeated actions may be intentional.
             # Argument equality is not an idempotency contract. Always execute the call.
@@ -833,7 +877,7 @@ class FunctionCallingHandler:
             for exec_result in execution_results:
                 func_name = exec_result.name
                 result = exec_result.result
-                yield {"type": "function_result", "name": func_name, "result": result}
+                yield {"type": "function_result", "name": func_name, "result": result, "ok": exec_result.success}
 
                 # If this was a chart creation tool, also emit a chart event
                 # Handle internal_generate_chart, internal_query_and_chart, and generate_chart_from_data
@@ -2009,12 +2053,44 @@ class FunctionCallingHandler:
         multiple parallel calls to the same tool (e.g. internal_web_fetch with different
         URLs) would overwrite each other in a name-keyed dict.
         """
+        # The step text is for the user; no tool ever receives it
+        for fc in function_calls:
+            if isinstance(fc.get("arguments"), dict):
+                fc["arguments"].pop(STEP_ARGUMENT, None)
+
         # Check if tool tracing is enabled
         should_trace = (
             self.observability_config
             and self.observability_config.get("trace_tools", True)
             and self.langfuse_service.should_trace(self.observability_config)
         )
+
+        # Once the agent asks the user to confirm a change, nothing else runs in this turn: not the change
+        # itself, not another tool, not a second card. The user's answer comes as the next message.
+        shared = getattr(self.runtime_context, "shared_state", None)
+        if (
+            isinstance(shared, dict)
+            and shared.get("can_confirm") is True
+            and (
+                shared.get("confirmation_requested") or any(c["name"] == "request_confirmation" for c in function_calls)
+            )
+        ):
+            results = []
+            for call in function_calls:
+                if call["name"] == "request_confirmation" and not shared.get("confirmation_requested"):
+                    results.append(
+                        await self._execute_single_tool_with_retry(call["name"], call["arguments"], should_trace)
+                    )
+                else:
+                    results.append(
+                        ToolExecutionResult(
+                            name=call["name"],
+                            result={"error": WAITING_FOR_CONFIRMATION},
+                            success=False,
+                            error=WAITING_FOR_CONFIRMATION,
+                        )
+                    )
+            return results
 
         definitions = [self.tool_registry.get_tool(call["name"]) for call in function_calls]
         use_parallel = (

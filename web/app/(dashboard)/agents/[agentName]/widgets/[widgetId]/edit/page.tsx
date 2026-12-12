@@ -119,6 +119,9 @@ export default function WidgetEditPage() {
   // One category per line: "id | Label | icon"
   const [categoriesText, setCategoriesText] = useState("");
   const [accentColorsText, setAccentColorsText] = useState("");
+  // Assistant panel behaviour, off unless turned on for this widget
+  const [showSteps, setShowSteps] = useState(false);
+  const [confirmChanges, setConfirmChanges] = useState(false);
 
   // Pre-chat form
   const [preChatEnabled, setPreChatEnabled] = useState(false);
@@ -167,6 +170,8 @@ export default function WidgetEditPage() {
           .join("\n"),
       );
       setAccentColorsText((Array.isArray(theme.accent_colors) ? theme.accent_colors : []).join(", "));
+      setShowSteps(theme.show_steps === true);
+      setConfirmChanges(theme.confirm_changes === true);
       setEnableAgentRouting(widgetData.enable_agent_routing ?? false);
       setMobileAllowed(widgetData.mobile_allowed ?? false);
       setFcmServerKey("");
@@ -227,6 +232,8 @@ export default function WidgetEditPage() {
           subtitle: assistantSubtitle.trim(),
           disclaimer: assistantDisclaimer.trim(),
           categories: parseCategories(categoriesText),
+          show_steps: showSteps,
+          confirm_changes: confirmChanges,
           accent_colors: accentColorsText
             .split(",")
             .map((c) => c.trim())
@@ -591,6 +598,38 @@ export default function WidgetEditPage() {
 
               {layout === "assistant" && (
                 <div className="space-y-4 rounded-xl border border-line p-4">
+                  <div className="space-y-3">
+                    <label className="flex items-start gap-2">
+                      <input
+                        type="checkbox"
+                        checked={showSteps}
+                        onChange={(e) => setShowSteps(e.target.checked)}
+                        className="mt-0.5 h-4 w-4 rounded border-taupe text-leaf focus:ring-mint"
+                      />
+                      <span>
+                        <span className="block text-sm font-semibold text-ink-soft">Show each step while working</span>
+                        <span className="block text-xs text-ink-mute">
+                          While the agent works, each tool it uses shows as a step in its own words, e.g. &ldquo;Finding
+                          riders with failed payments&rdquo;.
+                        </span>
+                      </span>
+                    </label>
+                    <label className="flex items-start gap-2">
+                      <input
+                        type="checkbox"
+                        checked={confirmChanges}
+                        onChange={(e) => setConfirmChanges(e.target.checked)}
+                        className="mt-0.5 h-4 w-4 rounded border-taupe text-leaf focus:ring-mint"
+                      />
+                      <span>
+                        <span className="block text-sm font-semibold text-ink-soft">Ask before making changes</span>
+                        <span className="block text-xs text-ink-mute">
+                          Before it changes anything, the agent shows what it will do with a confirm and a cancel
+                          button, and acts only after the user confirms.
+                        </span>
+                      </span>
+                    </label>
+                  </div>
                   <div className="grid gap-4 sm:grid-cols-2">
                     <div>
                       <label className="block text-sm font-semibold text-ink-soft mb-1.5">Panel title</label>

@@ -356,7 +356,7 @@ class TestStreamBasics:
 
         events = await _run(handler, [first, final])
 
-        assert {"type": "function_call", "name": "test_tool", "arguments": {"arg": "v"}} in events
+        assert {"type": "function_call", "name": "test_tool", "arguments": {"arg": "v"}, "step": None} in events
         assert events[-1] == {"type": "text", "content": "done"}
         assistant = next(m for m in _history(handler) if m.get("tool_calls"))
         assert assistant["_google_parts"] is parts

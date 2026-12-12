@@ -1986,6 +1986,9 @@ async def widget_chat(request: WidgetChatRequest, http_request: Request, db: Asy
             # The assistant layout draws steps, chips and buttons from a set answer format
             assistant_layout=_assistant_layout,
             site_pages=_site_pages(request.pages) if _assistant_layout else None,
+            # Assistant-layout widget settings, both off unless the widget turns them on
+            show_steps=_assistant_layout and bool((widget.theme_config or {}).get("show_steps")),
+            confirm_changes=_assistant_layout and bool((widget.theme_config or {}).get("confirm_changes")),
         )
 
         # Wrap stream to fire FCM push after done event

@@ -100,6 +100,11 @@
       "ai_greeting_named": "Hi {name}, how can I help?",
       "ai_subtitle": "Ask how to do something and I will walk you through it.",
       "ai_widen": "Widen panel",
+      "ai_cancel": "Cancel",
+      "ai_confirmed": "Confirmed",
+      "ai_cancelled": "Cancelled",
+      "ai_step_done": "Done",
+      "ai_step_failed": "Failed",
       "ai_narrow": "Narrow panel",
       "send_us_a_message": "Send us a message",
       "powered_by_ai": "Powered by AI",
@@ -181,6 +186,11 @@
       "ai_greeting_named": "Hallo {name}, wie kann ich helfen?",
       "ai_subtitle": "Fragen Sie, wie etwas geht, und ich führe Sie Schritt für Schritt hindurch.",
       "ai_widen": "Bereich verbreitern",
+      "ai_cancel": "Abbrechen",
+      "ai_confirmed": "Bestätigt",
+      "ai_cancelled": "Abgebrochen",
+      "ai_step_done": "Erledigt",
+      "ai_step_failed": "Fehlgeschlagen",
       "ai_narrow": "Bereich verkleinern",
       "send_us_a_message": "Schreiben Sie uns",
       "powered_by_ai": "Bereitgestellt von KI",
@@ -1350,6 +1360,54 @@
       width: 12px; height: 12px; flex: none; border-radius: 50%;
       border: 2px solid var(--ai-border); border-top-color: var(--snkr-ai-2); animation: snkr-ai-turn 0.8s linear infinite;
     }
+    .snkr-ai-step.failed i { border: 0; animation: none; background: #F04438; border-radius: 50%; }
+    .snkr-ai-step.failed span { color: #B42318; }
+    /* the card for a change the agent wants to make */
+    .snkr-ai-plan {
+      margin-top: 14px; padding: 16px 18px; background: #fff; border: 1px solid var(--ai-border); border-radius: 14px;
+      box-shadow: 0 1px 2px rgba(10,13,18,0.04);
+    }
+    .snkr-ai-plan-head { display: flex; align-items: center; gap: 10px; font-size: 15px; color: var(--ai-ink); }
+    .snkr-ai-plan-head strong { font-weight: 600; }
+    .snkr-ai-plan-icon { display: inline-flex; color: #DC6803; }
+    .snkr-ai-plan-bar { height: 6px; margin: 14px 0 4px; border-radius: 999px; background: var(--ai-step-bg); overflow: hidden; }
+    .snkr-ai-plan-bar[hidden] { display: none; }
+    .snkr-ai-plan-bar i {
+      display: block; height: 100%; border-radius: inherit; background: var(--snkr-ai-2);
+      transform: scaleX(0); transform-origin: left; transition: transform 0.4s ease;
+    }
+    .snkr-ai-plan-steps { list-style: none; margin: 12px 0 0; padding: 0; }
+    .snkr-ai-plan-step { display: flex; align-items: flex-start; gap: 10px; padding: 5px 0; font-size: 14px; line-height: 22px; color: var(--ai-body); }
+    .snkr-ai-plan-mark {
+      flex: none; display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px;
+    }
+    .snkr-ai-plan-mark::before { content: ""; width: 5px; height: 5px; border-radius: 50%; background: var(--ai-subtle); }
+    .snkr-ai-plan-text { flex: 1; min-width: 0; }
+    .snkr-ai-plan-state { flex: none; font-size: 13px; color: var(--ai-muted); }
+    .snkr-ai-plan-step.running .snkr-ai-plan-mark::before {
+      width: 12px; height: 12px; background: none; border: 2px solid var(--ai-border); border-top-color: var(--snkr-ai-2);
+      animation: snkr-ai-turn 0.8s linear infinite;
+    }
+    .snkr-ai-plan-step.done .snkr-ai-plan-mark { border-radius: 50%; background: #ECFDF3; color: #079455; }
+    .snkr-ai-plan-step.done .snkr-ai-plan-mark::before, .snkr-ai-plan-step.failed .snkr-ai-plan-mark::before { display: none; }
+    .snkr-ai-plan-step.failed .snkr-ai-plan-mark { border-radius: 50%; background: #FEF3F2; }
+    .snkr-ai-plan-step.failed .snkr-ai-plan-state { color: #B42318; }
+    .snkr-ai-plan-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 16px; }
+    .snkr-ai-plan-actions button {
+      height: 38px; padding: 0 16px; font: inherit; font-size: 14px; font-weight: 600; border-radius: 10px; cursor: pointer;
+      transition: background-color 0.12s ease, filter 0.12s ease;
+    }
+    .snkr-ai-plan-yes { color: #fff; background: var(--ai-ink); border: 1px solid var(--ai-ink); }
+    .snkr-ai-plan-yes:hover, .snkr-ai-plan-yes:focus-visible { filter: brightness(1.25); }
+    .snkr-ai-plan-no { color: var(--ai-ink); background: #fff; border: 1px solid var(--ai-border-strong); }
+    .snkr-ai-plan-no:hover, .snkr-ai-plan-no:focus-visible { background: var(--ai-hover); }
+    .snkr-ai-plan-foot {
+      display: flex; align-items: center; gap: 8px; margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--ai-border);
+      font-size: 14px; font-weight: 600; color: var(--ai-muted);
+    }
+    .snkr-ai-plan-foot[hidden] { display: none; }
+    .snkr-ai-plan.is-confirmed .snkr-ai-plan-foot { color: #079455; }
+    .snkr-ai-plan.is-cancelled .snkr-ai-plan-step { color: var(--ai-subtle); }
     .snkr-ai-step.done i {
       border: 0; animation: none; background: var(--ai-step-bg);
       -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 6.2l2.2 2.2 4.8-4.8' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / 12px no-repeat;
@@ -1420,7 +1478,8 @@
     @media (prefers-reduced-motion: reduce) {
       .snkr-assistant .snkr-agent-avatar svg, .snkr-assistant .snkr-bubble.snkr-ai-arrive::before,
       .snkr-ai-arrive .snkr-ai-actions, .snkr-ai-arrive .snkr-ai-qs,
-      .snkr-ai-step i, .snkr-ai-step span { animation: none !important; }
+      .snkr-ai-step i, .snkr-ai-step span, .snkr-ai-plan-step.running .snkr-ai-plan-mark::before { animation: none !important; }
+      .snkr-ai-plan-bar i { transition: none; }
       .snkr-assistant .snkr-bubble.snkr-ai-arrive::after { display: none; }
     }
 
@@ -3378,12 +3437,12 @@
   // What the agent is doing right now (searching, using a tool), shown under its mark while
   // the answer is on its way. A step with a key finishes when that tool reports back; a
   // plain status finishes when the next step starts.
-  Widget.prototype._aiStep = function (label, key, done) {
+  Widget.prototype._aiStep = function (label, key, done, failed) {
     if (!this.streaming) return;
     label = String(label || "").replace(/^[^\p{L}\p{N}]+/u, "").replace(/\.{3}$/, "…").trim();
     var steps = this._aiStepEls || (this._aiStepEls = {});
     if (done) {
-      if (key && steps[key]) steps[key].classList.add("done");
+      if (key && steps[key]) steps[key].classList.add(failed ? "failed" : "done");
       return;
     }
     if (!label) return;
@@ -3398,6 +3457,13 @@
       else if (row) row.appendChild(list);
       else return;
     }
+    // The same thing again (e.g. two tool searches in a row) stays one step
+    var last = list.lastElementChild;
+    if (last && last.textContent === label) {
+      if (key) steps[key] = last;
+      last.classList.remove("done");
+      return;
+    }
     Array.prototype.slice.call(list.querySelectorAll(".snkr-ai-step:not([data-key])")).forEach(function (el) {
       el.classList.add("done");
     });
@@ -3408,6 +3474,135 @@
     list.appendChild(step);
     if (key) steps[key] = step;
     this._scroll();
+  };
+
+  // A tool call: a step of a confirmed plan ticks on the plan's card; anything else joins the live step list.
+  // The step text is the agent's own description of the call (its step argument), else the tool's.
+  Widget.prototype._aiToolStatus = function (evt) {
+    var key = evt.tool_name || "tool";
+    if (evt.status === "started") {
+      if (this._plan && this._plan.start(evt.description, key)) return;
+      this._aiStep(evt.description || key.replace(/_/g, " "), key, false);
+    } else {
+      var failed = evt.status === "error";
+      if (this._plan && this._plan.finish(key, failed)) return;
+      this._aiStep(null, key, true, failed);
+    }
+  };
+
+  var SHIELD_ICON = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-3.5 8-10V5l-8-3-8 3v7c0 6.5 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>';
+  var CHECK_ICON = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>';
+
+  // The plan step a tool call carries out: the step number it starts with ("2. …"), or else the step that
+  // shares most of its words with the call's description.
+  function planStepFor(items, description) {
+    var open = function (i) { return !i.done && !i.el.classList.contains("running"); };
+    var numbered = /^\s*(\d+)[.):]\s*/.exec(String(description || ""));
+    if (numbered) {
+      var byNumber = items[parseInt(numbered[1], 10) - 1];
+      if (byNumber && open(byNumber)) return byNumber;
+    }
+    var words = planWords(description);
+    if (!words.length) return null;
+    var best = null, bestScore = 0;
+    items.forEach(function (i) {
+      if (!open(i)) return;
+      var stepWords = planWords(i.text);
+      var shared = words.filter(function (w) { return stepWords.indexOf(w) !== -1; }).length;
+      var score = shared / Math.min(words.length, stepWords.length || 1);
+      if (score > bestScore) { best = i; bestScore = score; }
+    });
+    return bestScore >= 0.6 ? best : null;
+  }
+
+  function planWords(text) {
+    return planKey(text).replace(/^\d+[.):]\s*/, "").split(/[^\p{L}\p{N}]+/u).filter(function (w) {
+      return w.length > 2;
+    }).map(function (w) { return w.replace(/(ing|ed|es|s)$/, ""); });
+  }
+
+  function planKey(text) {
+    return String(text || "").replace(/[`*_]/g, "").replace(/\s+/g, " ").replace(/[.\s]+$/, "").trim().toLowerCase();
+  }
+
+  // The card for a change the agent wants to make: its title, the steps and the agent's confirm label.
+  // Confirming sends "Confirmed: <title>" (no chat bubble) and the card then ticks each step off as the
+  // tool call doing it finishes; cancelling sends "Cancelled: <title>".
+  Widget.prototype._planCard = function (plan) {
+    var self = this;
+    var title = String(plan.title || "");
+    var stepsText = Array.isArray(plan.steps) ? plan.steps : [];
+    var card = document.createElement("div");
+    card.className = "snkr-ai-plan";
+    card.innerHTML =
+      '<div class="snkr-ai-plan-head"><span class="snkr-ai-plan-icon">' + SHIELD_ICON + '</span><strong></strong></div>' +
+      '<div class="snkr-ai-plan-bar" hidden><i></i></div>' +
+      '<ul class="snkr-ai-plan-steps"></ul>' +
+      '<div class="snkr-ai-plan-actions"><button type="button" class="snkr-ai-plan-yes"></button>' +
+      '<button type="button" class="snkr-ai-plan-no"></button></div>' +
+      '<div class="snkr-ai-plan-foot" hidden></div>';
+    card.querySelector("strong").textContent = title;
+    var list = card.querySelector(".snkr-ai-plan-steps");
+    var items = stepsText.map(function (text) {
+      var li = document.createElement("li");
+      li.className = "snkr-ai-plan-step";
+      li.innerHTML = '<span class="snkr-ai-plan-mark" aria-hidden="true"></span><span class="snkr-ai-plan-text">' +
+        inlineMd(String(text)) + '</span><span class="snkr-ai-plan-state"></span>';
+      list.appendChild(li);
+      return { text: planKey(text), el: li, done: false };
+    });
+    var bar = card.querySelector(".snkr-ai-plan-bar");
+    var foot = card.querySelector(".snkr-ai-plan-foot");
+    var yes = card.querySelector(".snkr-ai-plan-yes");
+    var no = card.querySelector(".snkr-ai-plan-no");
+    yes.textContent = String(plan.confirm_label || title);
+    no.textContent = this._t("ai_cancel");
+    var running = {};
+
+    var progress = function () {
+      var finished = items.filter(function (i) { return i.done; }).length;
+      bar.querySelector("i").style.transform = "scaleX(" + (items.length ? finished / items.length : 0) + ")";
+    };
+    var tracker = {
+      start: function (description, key) {
+        var match = planStepFor(items, description);
+        if (!match) return false;
+        match.el.classList.add("running");
+        running[key] = match;
+        return true;
+      },
+      finish: function (key, failed) {
+        var item = running[key];
+        if (!item) return false;
+        delete running[key];
+        item.done = true;
+        item.el.classList.remove("running");
+        item.el.classList.add(failed ? "failed" : "done");
+        item.el.querySelector(".snkr-ai-plan-mark").innerHTML = failed ? "" : CHECK_ICON;
+        item.el.querySelector(".snkr-ai-plan-state").textContent = self._t(failed ? "ai_step_failed" : "ai_step_done");
+        progress();
+        return true;
+      },
+    };
+
+    var answer = function (confirmed) {
+      if (self.streaming) return;
+      card.classList.add(confirmed ? "is-confirmed" : "is-cancelled");
+      card.querySelector(".snkr-ai-plan-actions").remove();
+      foot.hidden = false;
+      foot.innerHTML = (confirmed ? CHECK_ICON : "") + "<span></span>";
+      foot.querySelector("span").textContent = self._t(confirmed ? "ai_confirmed" : "ai_cancelled");
+      if (confirmed) {
+        bar.hidden = false;
+        progress();
+      }
+      self._quietSend = true;
+      self._ask((confirmed ? "Confirmed: " : "Cancelled: ") + title);
+      if (confirmed) self._plan = tracker;
+    };
+    yes.addEventListener("click", function (e) { e.stopPropagation(); answer(true); });
+    no.addEventListener("click", function (e) { e.stopPropagation(); answer(false); });
+    return card;
   };
 
   Widget.prototype._ask = function (text) {
@@ -3724,7 +3919,8 @@
 
     this._input.value = "";
     this._input.style.height = "auto";
-    this._addUser(text);
+    if (this._quietSend) this._quietSend = false;
+    else this._addUser(text);
 
     var self = this;
     this._typingEl = this._typing();
@@ -3838,7 +4034,7 @@
 
     } else if (evt.type === "tool_status") {
       if (this._assistant) {
-        this._aiStep(evt.description || (evt.tool_name || "").replace(/_/g, " "), evt.tool_name || "tool", evt.status !== "started");
+        this._aiToolStatus(evt);
       } else {
         // Feature 1: Sherlock mode — live investigation steps
         this._sherlockStep(evt.tool_name || "tool", evt.status, evt.description, evt.duration_ms);
@@ -3869,6 +4065,9 @@
       } else {
         this._addError(msg);
       }
+    } else if (evt.type === "confirmation_required") {
+      // shown under the answer once it is complete (see _finish)
+      this._pendingConfirmation = evt;
     } else if (evt.type === "approval_required") {
       this._showApprovalCard(evt);
     } else if (evt.type === "handoff_initiated") {
@@ -3894,6 +4093,17 @@
       this._agentBubble.classList.remove("streaming");
       if (this._assistant) this._decorateAnswer(this._agentBubble, true);
     }
+    if (this._pendingConfirmation) {
+      var cardBubble = this._agentBubble;
+      if (!cardBubble) {
+        cardBubble = this._addAgent();
+        cardBubble.classList.add("snkr-ai-done", "snkr-ai-arrive");
+      }
+      cardBubble.appendChild(this._planCard(this._pendingConfirmation));
+      this._pendingConfirmation = null;
+    }
+    // A confirmed plan only follows the run that carries it out
+    this._plan = null;
     // What the agent was doing is only shown until the answer is in
     Array.prototype.slice.call(this._messages.querySelectorAll(".snkr-ai-steps")).forEach(function (el) {
       el.parentNode.removeChild(el);
