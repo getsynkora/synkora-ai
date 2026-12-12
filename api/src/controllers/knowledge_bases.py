@@ -28,7 +28,11 @@ from src.models.knowledge_base import (
 from src.models.tenant import Tenant, TenantPlan, TenantStatus
 from src.services.knowledge_base import RAGService
 from src.services.knowledge_base.embedding_service import EmbeddingService
-from src.services.knowledge_base.vector_db_config_guard import VectorDBConfigError, validate_vector_db_config
+from src.services.knowledge_base.vector_db_config_guard import (
+    VectorDBConfigError,
+    missing_vector_db_settings,
+    validate_vector_db_config,
+)
 from src.services.security.document_limits import DocumentLimitError, docx_text, pdf_text_pymupdf
 from src.services.security.file_security import FileSecurityService, ScannerUnavailableError
 from src.services.storage.s3_storage import S3StorageService, kb_storage_key
@@ -181,6 +185,10 @@ async def create_knowledge_base(
             ingestion_mode_enum = IngestionMode(request.ingestion_mode)
         except ValueError:
             raise HTTPException(status_code=400, detail=f"Invalid ingestion mode: {request.ingestion_mode}")
+
+        missing = missing_vector_db_settings(vector_db_provider_enum, request.vector_db_config)
+        if missing:
+            raise HTTPException(status_code=400, detail=missing)
 
         try:
             await validate_vector_db_config(db, request.vector_db_config)

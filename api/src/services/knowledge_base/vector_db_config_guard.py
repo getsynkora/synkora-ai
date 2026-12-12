@@ -1,6 +1,7 @@
 """
 Save-time checks for a tenant-supplied knowledge base ``vector_db_config``.
 
+- A new knowledge base must name its own vector database (missing_vector_db_settings): there is no shared default.
 - A tenant-chosen vector DB url/host must pass the same SSRF check the Qdrant provider applies at connect time.
 - A configured collection/index name must not be another knowledge base's default name (kb-7, kb_7) nor a name
   another knowledge base already configured, so a tenant can never point at someone else's vectors.
@@ -12,7 +13,7 @@ from typing import Any
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.models.knowledge_base import KnowledgeBase
+from src.models.knowledge_base import KnowledgeBase, VectorDBProvider
 from src.services.knowledge_base.collection_names import configured_collection_name, names_other_kb
 
 
@@ -22,6 +23,26 @@ class VectorDBConfigError(ValueError):
     def __init__(self, message: str, status_code: int = 400):
         super().__init__(message)
         self.status_code = status_code
+
+
+# Each knowledge base brings its own vector database; these are the settings it cannot do without.
+_REQUIRED_VECTOR_DB_SETTINGS: dict[VectorDBProvider, tuple[tuple[str, ...], str]] = {
+    VectorDBProvider.QDRANT: (("url", "host"), "a Qdrant URL"),
+    VectorDBProvider.PINECONE: (("api_key",), "a Pinecone API key"),
+}
+
+
+def missing_vector_db_settings(provider: VectorDBProvider, config: dict | None) -> str | None:
+    """Why a new knowledge base cannot be stored with this provider and config, or None when it can."""
+    required = _REQUIRED_VECTOR_DB_SETTINGS.get(provider)
+    if required is None:
+        supported = ", ".join(p.value.title() for p in _REQUIRED_VECTOR_DB_SETTINGS)
+        return f"{provider.value.title()} is not supported for knowledge bases yet. Use {supported}."
+    keys, description = required
+    config = config or {}
+    if not any(str(config.get(key) or "").strip() for key in keys):
+        return f"Enter {description} for this knowledge base."
+    return None
 
 
 def _target_fields(config: dict[str, Any] | None) -> tuple[Any, Any, Any]:

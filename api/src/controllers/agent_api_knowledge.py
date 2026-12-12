@@ -43,6 +43,10 @@ class KnowledgeBaseSummary(BaseModel):
 class CreateKnowledgeBaseBody(BaseModel):
     name: str = Field(..., min_length=1, max_length=255)
     description: str | None = None
+    # Each knowledge base is stored in a vector database of its own: QDRANT with {"url", "api_key"?} or
+    # PINECONE with {"api_key", "index_name"?}.
+    vector_db_provider: str = Field(default="QDRANT")
+    vector_db_config: dict = Field(default_factory=dict)
 
 
 def _summary(kb: KnowledgeBase) -> KnowledgeBaseSummary:
@@ -102,7 +106,14 @@ async def create_agent_knowledge_base(
         raise HTTPException(status_code=403, detail=str(err)) from err
 
     created = await create_knowledge_base(
-        CreateKnowledgeBaseRequest(name=body.name, description=body.description), api_key.tenant_id, db
+        CreateKnowledgeBaseRequest(
+            name=body.name,
+            description=body.description,
+            vector_db_provider=body.vector_db_provider,
+            vector_db_config=body.vector_db_config,
+        ),
+        api_key.tenant_id,
+        db,
     )
     db.add(AgentKnowledgeBase(agent_id=agent_id, knowledge_base_id=created.id))
     await db.commit()

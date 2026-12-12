@@ -28,27 +28,24 @@ class QdrantProvider(BaseVectorDBProvider):
         Initialize Qdrant provider.
 
         Args:
-            config: Configuration dictionary with keys:
-                - host: Qdrant host (default: localhost)
-                - port: Qdrant port (default: 6333)
-                - api_key: Optional API key
-                - url: Optional full URL (overrides host/port)
+            config: The knowledge base's own Qdrant, one of:
+                - url: Full URL of the Qdrant server
+                - host (+ port, default 6333): Qdrant host
+              and optionally api_key. There is no shared default: a knowledge base without its own Qdrant
+              cannot connect.
         """
         super().__init__(config)
-        self.host = config.get("host", "localhost")
+        self.host = config.get("host")
         self.port = config.get("port", 6333)
         self.api_key = config.get("api_key")
         self.url = config.get("url")
-        # No url/host: the platform default (localhost:6333), not a tenant-chosen destination.
-        self._managed = not self.url and not config.get("host")
 
     def _check_target(self) -> None:
-        """SSRF guard for tenant-supplied Qdrant URLs (see check_network_target)."""
-        from src.config.settings import settings
+        """SSRF guard for the knowledge base's Qdrant (see check_network_target)."""
         from src.services.security.url_validator import check_network_target
 
-        if self._managed:
-            return
+        if not self.url and not self.host:
+            raise ConnectionError("This knowledge base has no Qdrant URL")
         if self.url:
             parsed = urlsplit(self.url)
             if parsed.scheme not in ("http", "https") or parsed.username or parsed.password:
@@ -56,11 +53,6 @@ class QdrantProvider(BaseVectorDBProvider):
             target = ((parsed.hostname or "").lower(), parsed.port or 6333)
         else:
             target = (str(self.host).lower(), int(self.port))
-        platform = urlsplit(settings.qdrant_url or "")
-        # qdrant-client uses port 6333 when the URL has none.
-        if platform.hostname and target == (platform.hostname.lower(), platform.port or 6333):
-            # Existing KBs store the platform Qdrant URL explicitly; it stays reachable.
-            return
         error = check_network_target(*target)
         if error:
             raise ConnectionError(f"Qdrant destination not allowed: {error}")

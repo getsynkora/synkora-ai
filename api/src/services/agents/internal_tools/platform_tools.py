@@ -1649,8 +1649,13 @@ async def platform_create_knowledge_base(
 
         from src.services.knowledge_base.vector_db_config_guard import (
             VectorDBConfigError,
+            missing_vector_db_settings,
             validate_vector_db_config,
         )
+
+        missing = missing_vector_db_settings(vector_db_provider_enum, vector_db_config)
+        if missing:
+            return {"success": False, "message": missing}
 
         try:
             await validate_vector_db_config(db, vector_db_config)
