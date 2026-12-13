@@ -10,6 +10,14 @@ class _HistoryClient extends SynkoraClient {
       : super(widgetKey: 'wk_test', baseUrl: 'https://example.test');
 
   final loaded = <String?>[];
+  final deleted = <String>[];
+
+  @override
+  Future<bool> deleteSession(
+      {required String sessionId, required String userId}) async {
+    deleted.add(sessionId);
+    return true;
+  }
 
   @override
   Future<WidgetConfig> loadConfig() async => WidgetConfig.fromJson({
@@ -110,8 +118,20 @@ void main() {
 
     await tester.tap(find.byIcon(Icons.history_rounded));
     await tester.pumpAndSettle();
-    expect(find.text('Your conversations'), findsOneWidget);
+    expect(find.text('Recent chats'), findsOneWidget);
     expect(find.text('How do I top up my wallet?'), findsOneWidget);
+    // grouped by day, newest first
+    final today = tester.getTopLeft(find.text('Today')).dy;
+    final earlier = tester.getTopLeft(find.text('Earlier')).dy;
+    expect(
+        today,
+        lessThan(
+            tester.getTopLeft(find.text('How do I top up my wallet?')).dy));
+    expect(earlier, greaterThan(today));
+    expect(tester.getTopLeft(find.text('I was charged twice')).dy,
+        greaterThan(earlier));
+    // a drawer from the left edge
+    expect(tester.getTopLeft(find.text('Recent chats')).dx, lessThan(60));
 
     await tester.tap(find.text('I was charged twice'));
     await tester.pumpAndSettle();
@@ -119,7 +139,36 @@ void main() {
     expect(client.loaded.last, 'c1');
     expect(controller.conversationId, 'c1');
     expect(controller.messages.single.content, 'I was charged twice');
-    expect(find.text('Your conversations'), findsNothing);
+    expect(find.text('Recent chats'), findsNothing);
+    await finish(tester, controller);
+  });
+
+  testWidgets('a chat can be deleted from the list', (tester) async {
+    await pump(tester);
+    await tester.tap(find.byIcon(Icons.history_rounded));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byTooltip('Delete chat: I was charged twice'));
+    await tester.pumpAndSettle();
+
+    expect(client.deleted, ['c1']);
+    expect(find.text('I was charged twice'), findsNothing);
+    expect(find.text('How do I top up my wallet?'), findsOneWidget);
+    await finish(tester, controller);
+  });
+
+  testWidgets('new chat in the drawer starts a fresh chat', (tester) async {
+    await pump(tester);
+    await controller.resumeSession('c1');
+    await tester.pumpAndSettle();
+    await tester.tap(find.byIcon(Icons.history_rounded));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.widgetWithText(OutlinedButton, 'New chat'));
+    await tester.pumpAndSettle();
+
+    expect(controller.messages, isEmpty);
+    expect(find.text('Recent chats'), findsNothing);
     await finish(tester, controller);
   });
 

@@ -38,14 +38,21 @@ class AssistantCategory {
   final String label;
   final String icon;
 
+  /// Listed under the "+" only, until the user shows it as a chip.
+  final bool more;
+
   const AssistantCategory(
-      {required this.id, required this.label, this.icon = ''});
+      {required this.id,
+      required this.label,
+      this.icon = '',
+      this.more = false});
 
   factory AssistantCategory.fromJson(Map<String, dynamic> j) =>
       AssistantCategory(
         id: j['id'] as String? ?? '',
         label: j['label'] as String? ?? '',
         icon: j['icon'] as String? ?? '',
+        more: j['more'] == true,
       );
 }
 
@@ -311,12 +318,41 @@ class ChangePlan {
   final String confirmLabel;
   final ChangePlanStatus status;
 
+  /// When the change sends a message (SMS, email): its text, which the user
+  /// can edit until they confirm. Empty otherwise.
+  final String message;
+
+  /// The longest [message] may be, in characters (0: no limit).
+  final int messageLimit;
+
+  /// The agent drafted a message for this change (even if the user has since
+  /// cleared it).
+  bool get drafted => _drafted ?? message.isNotEmpty;
+  final bool? _drafted;
+
+  /// The run that carried out a confirmed plan is over.
+  final bool finished;
+
   const ChangePlan({
     required this.title,
     required this.steps,
     required this.confirmLabel,
     this.status = ChangePlanStatus.proposed,
-  });
+    this.message = '',
+    this.messageLimit = 0,
+    this.finished = false,
+  }) : _drafted = null;
+
+  const ChangePlan._copy({
+    required this.title,
+    required this.steps,
+    required this.confirmLabel,
+    required this.status,
+    required this.message,
+    required this.messageLimit,
+    required this.finished,
+    required bool drafted,
+  }) : _drafted = drafted;
 
   /// Share of the steps that are finished, 0 to 1.
   double get progress => steps.isEmpty
@@ -328,12 +364,20 @@ class ChangePlan {
               .length /
           steps.length;
 
-  ChangePlan copyWith({List<PlanStep>? steps, ChangePlanStatus? status}) =>
-      ChangePlan(
+  ChangePlan copyWith(
+          {List<PlanStep>? steps,
+          ChangePlanStatus? status,
+          String? message,
+          bool? finished}) =>
+      ChangePlan._copy(
         title: title,
         steps: steps ?? this.steps,
         confirmLabel: confirmLabel,
         status: status ?? this.status,
+        message: message ?? this.message,
+        messageLimit: messageLimit,
+        finished: finished ?? this.finished,
+        drafted: drafted,
       );
 }
 

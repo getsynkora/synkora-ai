@@ -1,3 +1,28 @@
+## 1.18.0
+
+The assistant layout gets the new Ask AI design.
+
+- **Topics.** On a new chat the topics show as chips under the greeting, with
+  a "+" that lists every topic and how many guides it has. Each topic can be
+  kept as a chip or not; the choice is kept on the device. Topics marked
+  `more` in the widget settings are only under the "+" until the user shows
+  them. Picking a topic shows its questions and no longer starts a new chat.
+  `SynkoraChatController.isTopicPinned`, `toggleTopic`.
+- **Tables.** Tables in answers are cards: quiet headers, figures on the
+  right, a second line after `<br>` (with initials for the first column),
+  percentages as small bars, negative amounts in red, `statuses` as badges,
+  and the row count underneath. Wide tables scroll sideways.
+- **Messages you can edit.** When the agent wants to send a message (SMS,
+  email), the text is shown above the confirm card and the user can change it,
+  with a character counter. Confirm stays off while the text is empty or too
+  long. The edited text is what gets sent.
+  `ChangePlan.message`, `messageLimit`, `SynkoraChatController.editPlanMessage`.
+- **Confirm card.** Steps show "In progress" and "Done"; the footer reads
+  "Working: step x of n", then "Confirmed" or "Cancelled".
+- **Recent chats.** History opens as a drawer from the left: a new chat
+  button, chats grouped into Today and Earlier, the current one highlighted,
+  and an × to delete a chat. `SynkoraChatController.deleteSession`.
+
 ## 1.17.3
 
 - **Header buttons at the right edge.** In the assistant layout the new chat

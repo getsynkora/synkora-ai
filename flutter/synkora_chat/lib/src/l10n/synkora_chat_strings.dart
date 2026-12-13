@@ -162,6 +162,28 @@ class SynkoraChatStrings {
   String get assistantStepDone => _t('assistant_step_done');
   String assistantSteps(int count) => _t('assistant_steps', {'n': '$count'});
   String get assistantStepFailed => _t('assistant_step_failed');
+  String get assistantTopics => _t('assistant_topics');
+  String get assistantMoreTopics => _t('assistant_more_topics');
+  String get assistantShowAsChip => _t('assistant_show_as_chip');
+  String assistantPinTopic(String label) =>
+      _t('assistant_pin_topic', {'label': label});
+  String assistantGuides(int count) => count == 1
+      ? _t('assistant_guide')
+      : _t('assistant_guides', {'n': '$count'});
+  String assistantRows(int count) =>
+      count == 1 ? _t('assistant_row') : _t('assistant_rows', {'n': '$count'});
+  String get assistantMessage => _t('assistant_message');
+  String get assistantDraftHint => _t('assistant_draft_hint');
+  String get assistantDraftSent => _t('assistant_draft_sent');
+  String get assistantStepRunning => _t('assistant_step_running');
+  String assistantWorking(int step, int total) =>
+      _t('assistant_working', {'n': '$step', 'total': '$total'});
+  String get assistantRecentChats => _t('assistant_recent_chats');
+  String get assistantToday => _t('assistant_today');
+  String get assistantEarlier => _t('assistant_earlier');
+  String get assistantNoChats => _t('assistant_no_chats');
+  String assistantDeleteChat(String title) =>
+      _t('assistant_delete_chat', {'title': title});
 
   static final SynkoraChatStrings en = SynkoraChatStrings._('en', {
     'new_chat': 'New chat',
@@ -245,6 +267,25 @@ class SynkoraChatStrings {
     'assistant_step_done': 'Done',
     'assistant_steps': '{n} steps',
     'assistant_step_failed': 'Failed',
+    'assistant_topics': 'Topics',
+    'assistant_more_topics': 'More topics',
+    'assistant_show_as_chip': 'Show as chip',
+    'assistant_pin_topic': 'Show {label} as a chip',
+    'assistant_guides': '{n} guides',
+    'assistant_guide': '1 guide',
+    'assistant_rows': '{n} rows',
+    'assistant_row': '1 row',
+    'assistant_message': 'Message',
+    'assistant_draft_hint': 'Change the text here before you send it.',
+    'assistant_draft_sent': 'Sent as written above.',
+    'assistant_step_running': 'In progress',
+    'assistant_working': 'Working: step {n} of {total}',
+    'assistant_recent_chats': 'Recent chats',
+    'assistant_today': 'Today',
+    'assistant_earlier': 'Earlier',
+    'assistant_no_chats':
+        'No chats yet. Ask something and it will be kept here.',
+    'assistant_delete_chat': 'Delete chat: {title}',
   });
 
   /// German, formal address ("Sie").
@@ -331,6 +372,25 @@ class SynkoraChatStrings {
     'assistant_step_done': 'Erledigt',
     'assistant_steps': '{n} Schritte',
     'assistant_step_failed': 'Fehlgeschlagen',
+    'assistant_topics': 'Themen',
+    'assistant_more_topics': 'Weitere Themen',
+    'assistant_show_as_chip': 'Als Chip zeigen',
+    'assistant_pin_topic': '{label} als Chip zeigen',
+    'assistant_guides': '{n} Anleitungen',
+    'assistant_guide': '1 Anleitung',
+    'assistant_rows': '{n} Zeilen',
+    'assistant_row': '1 Zeile',
+    'assistant_message': 'Nachricht',
+    'assistant_draft_hint': 'Ändern Sie den Text hier, bevor Sie ihn senden.',
+    'assistant_draft_sent': 'So gesendet, wie oben geschrieben.',
+    'assistant_step_running': 'In Arbeit',
+    'assistant_working': 'In Arbeit: Schritt {n} von {total}',
+    'assistant_recent_chats': 'Letzte Chats',
+    'assistant_today': 'Heute',
+    'assistant_earlier': 'Früher',
+    'assistant_no_chats':
+        'Noch keine Chats. Stellen Sie eine Frage, sie wird hier gespeichert.',
+    'assistant_delete_chat': 'Chat löschen: {title}',
   });
 
   static final Map<String, SynkoraChatStrings> _builtIn = {

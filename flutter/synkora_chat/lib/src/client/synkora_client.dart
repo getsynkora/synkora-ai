@@ -285,10 +285,14 @@ class SynkoraClient {
             PlanStep('$step')
         ];
         if (title.isEmpty || steps.isEmpty) return null;
+        final message = json['message'];
+        final limit = json['message_limit'];
         return ConfirmationRequiredEvent(ChangePlan(
           title: title,
           steps: steps,
           confirmLabel: json['confirm_label'] as String? ?? title,
+          message: message is String ? message.trim() : '',
+          messageLimit: limit is int && limit > 0 ? limit : 0,
         ));
       default:
         return null;
@@ -384,6 +388,25 @@ class SynkoraClient {
     try {
       await _dio.post<void>(
         '/api/v1/widgets/sessions/$sessionId/close',
+        options: Options(headers: {
+          'X-Widget-API-Key': widgetKey,
+          'X-Widget-User-Id': userId,
+        }),
+      );
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Delete one of the user's own chats (it leaves their recent chats).
+  Future<bool> deleteSession({
+    required String sessionId,
+    required String userId,
+  }) async {
+    try {
+      await _dio.delete<void>(
+        '/api/v1/widgets/sessions/$sessionId',
         options: Options(headers: {
           'X-Widget-API-Key': widgetKey,
           'X-Widget-User-Id': userId,
