@@ -212,8 +212,9 @@ const nextConfig = {
           {
             key: 'Cache-Control',
             // No caching in development so changes are instant.
-            // In production, bump the ?v= query param on deploy to bust CDN cache.
-            value: isDev ? 'no-store' : 'public, max-age=3600, s-maxage=3600',
+            // In production a short cache, so a widget fix reaches every embed within minutes
+            // (host pages load it from a fixed URL and cannot bump a ?v= param on our deploys).
+            value: isDev ? 'no-store' : 'public, max-age=300, s-maxage=300, stale-while-revalidate=60',
           },
         ],
       },

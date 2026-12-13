@@ -283,6 +283,26 @@
     return merged;
   }
 
+  // The chat stream goes through the browser's own fetch, from a blank frame of this page. Host pages often
+  // wrap window.fetch (session recorders such as LogRocket read a copy of each whole response first), which
+  // holds a stream back until it ends: no steps, then the full answer at once.
+  var nativeFetch = null;
+  function streamFetch(url, init) {
+    if (!nativeFetch) {
+      try {
+        var frame = document.createElement("iframe");
+        frame.setAttribute("aria-hidden", "true");
+        frame.tabIndex = -1;
+        frame.style.display = "none";
+        (document.body || document.documentElement).appendChild(frame);
+        var w = frame.contentWindow;
+        if (w && typeof w.fetch === "function") nativeFetch = w.fetch.bind(w);
+      } catch (_) {}
+      if (!nativeFetch) nativeFetch = window.fetch.bind(window);
+    }
+    return nativeFetch(url, init);
+  }
+
   function fmt(text, vars) {
     return String(text).replace(/\{(\w+)\}/g, function (m, name) {
       return vars && vars[name] !== undefined ? String(vars[name]) : m;
@@ -2961,7 +2981,7 @@
     this._agentText = "";
     this._agentBubble = null;
     this._toolsUsed = 0;
-    fetch(this.apiUrl + "/widgets/chat", {
+    streamFetch(this.apiUrl + "/widgets/chat", {
       method: "POST",
       headers: { "Content-Type": "application/json", "X-Widget-API-Key": this.apiKey },
       body: JSON.stringify({
@@ -4044,7 +4064,7 @@
 
     // Built per attempt, so a retry after a stale session goes without it
     var post = () =>
-      fetch(this.apiUrl + "/widgets/chat", {
+      streamFetch(this.apiUrl + "/widgets/chat", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
