@@ -202,4 +202,36 @@ void main() {
             (labels) => labels.contains('Finding riders with failed payments')),
         isTrue);
   });
+
+  test('the steps stay with the finished answer, each reply its own', () async {
+    await start([
+      [
+        ToolStatusEvent(
+            toolName: 'riders',
+            status: 'started',
+            description: 'Finding riders with failed payments'),
+        ToolStatusEvent(
+            toolName: 'riders', status: 'completed', description: ''),
+        ToolStatusEvent(
+            toolName: 'trips',
+            status: 'started',
+            description: 'Checking their last trips'),
+        TextChunkEvent('Found 3 riders.'),
+        DoneEvent('c1'),
+      ],
+      [TextChunkEvent('Nothing yesterday.'), DoneEvent('c1')],
+    ]);
+
+    await controller.send('Who failed to pay?');
+    final first = controller.messages.lastWhere((m) => m.content.isNotEmpty);
+    final steps = controller.stepsFor(first.id);
+    expect([for (final step in steps) step.label],
+        ['Finding riders with failed payments', 'Checking their last trips']);
+    expect(steps.every((step) => step.done), isTrue);
+
+    await controller.send('And yesterday?');
+    final second = controller.messages.last;
+    expect(controller.stepsFor(second.id), isEmpty);
+    expect(controller.stepsFor(first.id), hasLength(2));
+  });
 }

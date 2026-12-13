@@ -369,7 +369,7 @@ class _AssistantLayoutState extends State<_AssistantLayout> {
               ? _UserRow(text: msg.content)
               : _AnswerRow(
                   message: msg,
-                  activity: msg.isStreaming ? _c.activity : const [],
+                  activity: msg.isStreaming ? _c.activity : _c.stepsFor(msg.id),
                   accents: _accents,
                   busy: _busy,
                   onAsk: _ask,
@@ -836,7 +836,7 @@ class _AnswerRow extends StatelessWidget {
                 ? (activity.isEmpty
                     ? const _AssistantTyping()
                     : _AssistantSteps(steps: activity, accent: accents[1]))
-                : _AnswerBubble(
+                : _withSteps(_AnswerBubble(
                     content: message.content,
                     done: !streaming,
                     busy: busy,
@@ -852,10 +852,25 @@ class _AnswerRow extends StatelessWidget {
                             onConfirm: onConfirmPlan,
                             onCancel: onCancelPlan,
                           ),
-                  ),
+                  )),
           ),
         ],
       ),
+    );
+  }
+
+  // The steps stay above the answer: live while it streams, folded once done
+  Widget _withSteps(Widget answer) {
+    if (activity.isEmpty) return answer;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _AssistantSteps(
+            steps: activity,
+            accent: accents[1],
+            foldable: !message.isStreaming),
+        answer,
+      ],
     );
   }
 }
@@ -1281,50 +1296,95 @@ class _PlanCard extends StatelessWidget {
   }
 }
 
-class _AssistantSteps extends StatelessWidget {
+class _AssistantSteps extends StatefulWidget {
   final List<AgentStep> steps;
   final Color accent;
 
-  const _AssistantSteps({required this.steps, required this.accent});
+  /// Finished: more than one step folds into a line that opens them again.
+  final bool foldable;
+
+  const _AssistantSteps(
+      {required this.steps, required this.accent, this.foldable = false});
+
+  @override
+  State<_AssistantSteps> createState() => _AssistantStepsState();
+}
+
+class _AssistantStepsState extends State<_AssistantSteps> {
+  bool _open = false;
 
   @override
   Widget build(BuildContext context) {
+    final steps = widget.steps;
+    final accent = widget.accent;
+    final folds = widget.foldable && steps.length > 1;
     return Semantics(
-      liveRegion: true,
+      liveRegion: !widget.foldable,
       child: Padding(
         padding: const EdgeInsets.fromLTRB(4, 10, 4, 4),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            for (final step in steps)
+            if (folds)
               Padding(
                 padding: const EdgeInsets.only(bottom: 6),
-                child: Row(
-                  children: [
-                    SizedBox(
-                      width: 14,
-                      height: 14,
-                      child: step.failed
-                          ? const Icon(Icons.close_rounded,
-                              size: 14, color: _aFailed)
-                          : step.done
-                              ? const Icon(Icons.check_rounded,
-                                  size: 14, color: _aStepFg)
-                              : CircularProgressIndicator(
-                                  strokeWidth: 2,
-                                  color: accent,
-                                  backgroundColor: _aBorder),
+                child: Semantics(
+                  button: true,
+                  expanded: _open,
+                  child: InkWell(
+                    onTap: () => setState(() => _open = !_open),
+                    borderRadius: BorderRadius.circular(6),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(Icons.check_rounded,
+                            size: 14, color: _aStepFg),
+                        const SizedBox(width: 8),
+                        Text(
+                            SynkoraChatStrings.of(context)
+                                .assistantSteps(steps.length),
+                            style: _aText(13, color: _aMuted, height: 1.4)),
+                        Icon(
+                            _open
+                                ? Icons.keyboard_arrow_up_rounded
+                                : Icons.keyboard_arrow_down_rounded,
+                            size: 16,
+                            color: _aMuted),
+                      ],
                     ),
-                    const SizedBox(width: 8),
-                    Flexible(
-                      child: Text(step.label,
-                          style: _aText(13,
-                              color: step.done ? _aMuted : _aBody,
-                              height: 1.4)),
-                    ),
-                  ],
+                  ),
                 ),
               ),
+            if (!folds || _open)
+              for (final step in steps)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 6),
+                  child: Row(
+                    children: [
+                      SizedBox(
+                        width: 14,
+                        height: 14,
+                        child: step.failed
+                            ? const Icon(Icons.close_rounded,
+                                size: 14, color: _aFailed)
+                            : step.done
+                                ? const Icon(Icons.check_rounded,
+                                    size: 14, color: _aStepFg)
+                                : CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                    color: accent,
+                                    backgroundColor: _aBorder),
+                      ),
+                      const SizedBox(width: 8),
+                      Flexible(
+                        child: Text(step.label,
+                            style: _aText(13,
+                                color: step.done ? _aMuted : _aBody,
+                                height: 1.4)),
+                      ),
+                    ],
+                  ),
+                ),
           ],
         ),
       ),

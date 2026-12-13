@@ -2060,7 +2060,7 @@ async def widget_chat(request: WidgetChatRequest, http_request: Request, db: Asy
             stream_with_fcm(),
             media_type="text/event-stream",
             headers={
-                "Cache-Control": "no-cache",
+                "Cache-Control": "no-cache, no-transform",
                 "Connection": "keep-alive",
                 "X-Accel-Buffering": "no",
                 "X-Security-Status": "validated",

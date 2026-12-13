@@ -118,8 +118,10 @@ class SynkoraClient {
     String? userEmail,
     String? userPhone,
     List<SitePage> pages = const [],
+    bool retried = false,
   }) async {
     final cancelToken = CancelToken();
+    var handedOff = false;
 
     // Cancel token is stored so dispose() can cancel in-flight requests
     _activeCancelTokens.add(cancelToken);
@@ -197,14 +199,39 @@ class SynkoraClient {
         }
       }
     } on DioException catch (e) {
+      // An expired anonymous session (they last a day) is dropped once and the
+      // message sent again as a new conversation.
+      if (!retried &&
+          e.response?.statusCode == 403 &&
+          sessionToken != null &&
+          user == null &&
+          identityToken == null) {
+        sessionToken = null;
+        _dio.options.headers.remove('X-Widget-Session-Token');
+        handedOff = true;
+        _activeCancelTokens.remove(cancelToken);
+        unawaited(_streamChat(
+          message: message,
+          controller: controller,
+          sessionId: sessionId,
+          forceNew: forceNew,
+          userEmail: userEmail,
+          userPhone: userPhone,
+          pages: pages,
+          retried: true,
+        ));
+        return;
+      }
       if (e.type != DioExceptionType.cancel) {
         controller.add(ErrorEvent(_genericChatErrorMessage(e)));
       }
     } catch (_) {
       controller.add(ErrorEvent(_genericUnexpectedErrorMessage));
     } finally {
-      _activeCancelTokens.remove(cancelToken);
-      await controller.close();
+      if (!handedOff) {
+        _activeCancelTokens.remove(cancelToken);
+        await controller.close();
+      }
     }
   }
 

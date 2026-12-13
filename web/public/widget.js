@@ -127,6 +127,7 @@
       "view_all": "View all",
       "no_previous_conversations": "No previous conversations yet.",
       "just_now": "Just now",
+      "steps": "{n} steps",
       "minutes_ago": "{n}m ago",
       "hours_ago": "{n}h ago",
       "days_ago": "{n}d ago",
@@ -213,6 +214,7 @@
       "view_all": "Alle anzeigen",
       "no_previous_conversations": "Noch keine Unterhaltungen.",
       "just_now": "Gerade eben",
+      "steps": "{n} Schritte",
       "minutes_ago": "vor {n} Min.",
       "hours_ago": "vor {n} Std.",
       "days_ago": "vor {n} T.",
@@ -1354,7 +1356,24 @@
     .snkr-assistant #snkr-typing { margin-top: 10px; }
     .snkr-assistant .snkr-row-inner:has(.snkr-ai-steps) #snkr-typing { display: none; }
     .snkr-ai-steps { display: flex; flex-direction: column; gap: 6px; padding: 10px 4px 4px; font-size: 13px; line-height: 18px; color: var(--ai-muted); }
-    .snkr-row > .snkr-ai-steps { padding-left: 40px; }
+    .snkr-ai-col { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+    .snkr-ai-col > .snkr-ai-steps { padding: 6px 4px 8px; }
+    .snkr-ai-steps.finished:has(.snkr-ai-steps-toggle):not(.open) .snkr-ai-step { display: none; }
+    .snkr-ai-steps-toggle {
+      display: inline-flex; align-items: center; gap: 8px; align-self: flex-start; padding: 0; border: 0; background: none;
+      font: inherit; color: var(--ai-muted); cursor: pointer;
+    }
+    .snkr-ai-steps-toggle:hover, .snkr-ai-steps-toggle:focus-visible { color: var(--ai-ink); }
+    .snkr-ai-steps-toggle::after {
+      content: ""; width: 6px; height: 6px; margin-left: 2px; border: solid currentColor; border-width: 0 1.5px 1.5px 0;
+      transform: translateY(-2px) rotate(45deg); transition: transform 0.15s ease;
+    }
+    .snkr-ai-steps.open .snkr-ai-steps-toggle::after { transform: translateY(1px) rotate(-135deg); }
+    .snkr-ai-steps-toggle i, .snkr-ai-step.done i {
+      width: 12px; height: 12px; flex: none; border: 0; border-radius: 0; animation: none; background: var(--ai-step-fg);
+      -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 6.2l2.2 2.2 4.8-4.8' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / 12px no-repeat;
+      mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 6.2l2.2 2.2 4.8-4.8' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / 12px no-repeat;
+    }
     .snkr-ai-step { display: flex; align-items: center; gap: 8px; }
     .snkr-ai-step i {
       width: 12px; height: 12px; flex: none; border-radius: 50%;
@@ -1482,6 +1501,18 @@
       .snkr-ai-plan-bar i { transition: none; }
       .snkr-assistant .snkr-bubble.snkr-ai-arrive::after { display: none; }
     }
+
+    /* ── While the settings load: a plain panel, neither layout yet ── */
+    #snkr-boot { display: none; }
+    :host(.snkr-pending) #snkr-panel { background: #fff; }
+    :host(.snkr-pending) #snkr-home, :host(.snkr-pending) #snkr-chat, :host(.snkr-pending) #snkr-hist-overlay { display: none !important; }
+    :host(.snkr-pending) #snkr-toggle, :host(.snkr-pending) #snkr-probe { visibility: hidden; }
+    :host(.snkr-pending) #snkr-boot { display: flex; flex: 1; align-items: center; justify-content: center; gap: 6px; }
+    #snkr-boot span { width: 7px; height: 7px; border-radius: 50%; background: #CBD5E1; animation: snkr-boot 1s ease-in-out infinite; }
+    #snkr-boot span:nth-child(2) { animation-delay: 0.15s; }
+    #snkr-boot span:nth-child(3) { animation-delay: 0.3s; }
+    @keyframes snkr-boot { 0%, 80%, 100% { opacity: 0.35; } 40% { opacity: 1; } }
+    @media (prefers-reduced-motion: reduce) { #snkr-boot span { animation: none; } }
 
     /* ── Mobile ──────────────────────── */
     @media (max-width: 480px) {
@@ -1755,6 +1786,11 @@
 
     var host = document.createElement("div");
     host.id = "snkr-" + this.widgetId;
+    // Until the widget's settings arrive, nothing of either layout is drawn (see _applyConfig), so a widget
+    // on the assistant layout never shows the classic screen first.
+    host.classList.add("snkr-pending");
+    // If the settings never come (a hung request), show the default layout rather than a blank panel
+    setTimeout(function () { host.classList.remove("snkr-pending"); }, 8000);
     host.style.setProperty("--snkr-c",   color);
     host.style.setProperty("--snkr-cd",  darkenHex(color, 50));
     host.style.setProperty("--snkr-rgb", hexToRgb(color));
@@ -1799,6 +1835,13 @@
     var panel = document.createElement("div");
     panel.id = "snkr-panel";
     panel.setAttribute("role", "dialog");
+
+    // Shown only while the widget's settings load
+    var boot = document.createElement("div");
+    boot.id = "snkr-boot";
+    boot.setAttribute("aria-hidden", "true");
+    boot.innerHTML = "<span></span><span></span><span></span>";
+    panel.appendChild(boot);
 
     // ── HOME SCREEN ─────────────────────────────────────────────────────
     var home = document.createElement("div");
@@ -3251,6 +3294,8 @@
       this._applyLauncher();
     }
     if (c.layout === "assistant") this._setupAssistant(c.assistant || {});
+    // Settings are in (or failed to load): draw the layout they chose
+    this._host.classList.remove("snkr-pending");
     // Feature 4: start ambient page observers after config loaded
     this._setupAmbient();
   };
@@ -3446,16 +3491,16 @@
       return;
     }
     if (!label) return;
-    var list = this._messages.querySelector(".snkr-ai-steps");
+    var list = this._aiStepsEl;
     if (!list) {
       list = document.createElement("div");
       list.className = "snkr-ai-steps";
       list.setAttribute("role", "status");
       var inner = this._typingEl && this._typingEl.querySelector(".snkr-row-inner");
-      var row = inner ? null : this._agentBubble && this._agentBubble.closest(".snkr-row");
       if (inner) inner.appendChild(list);
-      else if (row) row.appendChild(list);
+      else if (this._agentBubble) this._aiStepsAbove(this._agentBubble, list);
       else return;
+      this._aiStepsEl = list;
     }
     // The same thing again (e.g. two tool searches in a row) stays one step
     var last = list.lastElementChild;
@@ -3474,6 +3519,48 @@
     list.appendChild(step);
     if (key) steps[key] = step;
     this._scroll();
+  };
+
+  // The steps sit above the answer, in a column beside the agent's mark
+  Widget.prototype._aiStepsAbove = function (bubble, list) {
+    var col = bubble.parentNode;
+    if (!col.classList.contains("snkr-ai-col")) {
+      col = document.createElement("div");
+      col.className = "snkr-ai-col";
+      bubble.parentNode.insertBefore(col, bubble);
+      col.appendChild(bubble);
+    }
+    if (list.parentNode !== col) col.insertBefore(list, bubble);
+  };
+
+  // When the run ends the steps stay, finished. More than one folds into a line that opens them again.
+  Widget.prototype._aiStepsFinish = function (bubble) {
+    var list = this._aiStepsEl;
+    this._aiStepsEl = null;
+    this._aiStepEls = {};
+    if (!list) return;
+    var steps = list.querySelectorAll(".snkr-ai-step");
+    if (!steps.length || !bubble) {
+      if (list.parentNode) list.parentNode.removeChild(list);
+      return;
+    }
+    this._aiStepsAbove(bubble, list);
+    list.removeAttribute("role");
+    list.classList.add("finished");
+    Array.prototype.forEach.call(steps, function (el) {
+      if (!el.classList.contains("failed")) el.classList.add("done");
+    });
+    if (steps.length < 2) return;
+    var toggle = document.createElement("button");
+    toggle.type = "button";
+    toggle.className = "snkr-ai-steps-toggle";
+    toggle.setAttribute("aria-expanded", "false");
+    toggle.innerHTML = '<i aria-hidden="true"></i><span>' + esc(this._t("steps", { n: steps.length })) + "</span>";
+    toggle.addEventListener("click", function () {
+      var open = list.classList.toggle("open");
+      toggle.setAttribute("aria-expanded", open ? "true" : "false");
+    });
+    list.insertBefore(toggle, list.firstChild);
   };
 
   // A tool call: a step of a confirmed plan ticks on the plan's card; anything else joins the live step list.
@@ -3853,6 +3940,16 @@
     return bubble;
   };
 
+  // The stored anonymous session was refused: forget it and the conversation it belonged to.
+  // Only for anonymous visitors, once per message; true when there was one to drop.
+  Widget.prototype._dropStaleSession = function () {
+    if (!this._sessionToken || this._user || this._identityToken) return false;
+    this._sessionToken = null;
+    this.conversationId = null;
+    try { localStorage.removeItem(this._sessionTokenKey); } catch (_) {}
+    return true;
+  };
+
   Widget.prototype._addAgent = function () {
     return this._row("agent");
   };
@@ -3932,6 +4029,7 @@
     this._sherlockEl = null;
     this._sherlockSteps = {};
     this._aiStepEls = {};
+    this._aiStepsEl = null;
     // Feature 5: track if tab goes hidden during streaming
     this._backgrounded = false;
     if (this._visHandler) document.removeEventListener("visibilitychange", this._visHandler);
@@ -3944,25 +4042,32 @@
       try { Notification.requestPermission(); } catch (_) {}
     }
 
-    fetch(this.apiUrl + "/widgets/chat", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "X-Widget-API-Key": this.apiKey,
-      },
-      body: JSON.stringify({
-        message: text,
-        language: this._localeTag,
-        session_id: this.sessionId,
-        conversation_id: this.conversationId || undefined,
-        user: this._user || undefined,
-        user_hash: this._userHash || undefined,
-        identity_token: this._identityToken || undefined,
-        session_token: this._sessionToken || undefined,
-        page_context: this._pageContext || undefined,
-        pages: this._assistant && this._pages.length ? this._pages : undefined,
-      }),
-    })
+    // Built per attempt, so a retry after a stale session goes without it
+    var post = () =>
+      fetch(this.apiUrl + "/widgets/chat", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Widget-API-Key": this.apiKey,
+        },
+        body: JSON.stringify({
+          message: text,
+          language: this._localeTag,
+          session_id: this.sessionId,
+          conversation_id: this.conversationId || undefined,
+          user: this._user || undefined,
+          user_hash: this._userHash || undefined,
+          identity_token: this._identityToken || undefined,
+          session_token: this._sessionToken || undefined,
+          page_context: this._pageContext || undefined,
+          pages: this._assistant && this._pages.length ? this._pages : undefined,
+        }),
+      });
+    post()
+      .then(function (res) {
+        // An expired anonymous session (they last a day) is dropped once and the message sent again, fresh
+        return res.status === 403 && self._dropStaleSession() ? post() : res;
+      })
       .then(function (res) {
         if (!res.ok) {
           return res.text().then(function (t) { throw new Error(t || "HTTP " + res.status); });
@@ -4006,7 +4111,8 @@
     try { evt = JSON.parse(raw); } catch (_) { return; }
 
     if (evt.type === "chunk" && evt.content) {
-      // Remove typing dots on first chunk
+      // Remove typing dots on first chunk; the steps so far move above the answer
+      var carried = this._assistant && !this._agentBubble ? this._aiStepsEl : null;
       if (this._typingEl) {
         this._remove(this._typingEl);
         this._typingEl = null;
@@ -4020,6 +4126,7 @@
       if (!this._agentBubble) {
         this._agentBubble = this._addAgent();
         this._agentBubble.classList.add("streaming");
+        if (carried) this._aiStepsAbove(this._agentBubble, carried);
       }
       this._agentBubble._snkrRaw = { text: this._agentText, fmt: "md" };
       if (!this._agentRenderTimer) {
@@ -4093,6 +4200,7 @@
       this._agentBubble.classList.remove("streaming");
       if (this._assistant) this._decorateAnswer(this._agentBubble, true);
     }
+    var answerBubble = this._agentBubble;
     if (this._pendingConfirmation) {
       var cardBubble = this._agentBubble;
       if (!cardBubble) {
@@ -4101,13 +4209,12 @@
       }
       cardBubble.appendChild(this._planCard(this._pendingConfirmation));
       this._pendingConfirmation = null;
+      answerBubble = cardBubble;
     }
     // A confirmed plan only follows the run that carries it out
     this._plan = null;
-    // What the agent was doing is only shown until the answer is in
-    Array.prototype.slice.call(this._messages.querySelectorAll(".snkr-ai-steps")).forEach(function (el) {
-      el.parentNode.removeChild(el);
-    });
+    // What the agent did stays above its answer
+    this._aiStepsFinish(answerBubble);
     // Save text before nulling (needed for Feature 5 notification body)
     var _lastAgentText = this._agentText;
     this._busy(false);

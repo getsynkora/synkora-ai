@@ -125,7 +125,7 @@ class TestStream:
 
         assert resp.status_code == 200
         assert resp.headers["content-type"].startswith("text/event-stream")
-        assert resp.headers["cache-control"] == "no-cache"
+        assert resp.headers["cache-control"] == "no-cache, no-transform"
         assert resp.text == "data: one\n\ndata: two\n\n"
         executor_cls.assert_called_once_with(db)
 

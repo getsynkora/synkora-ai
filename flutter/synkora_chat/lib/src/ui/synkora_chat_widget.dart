@@ -377,6 +377,22 @@ class _SynkoraChatWidgetState extends State<SynkoraChatWidget> {
             config == null &&
             _controller.error != null;
 
+        // Until the widget's settings arrive the layout is unknown: show a plain
+        // screen rather than the classic one, so an assistant widget never
+        // flashes the classic layout first.
+        if (widget.layout == null && config == null && _controller.isLoading) {
+          return const Scaffold(
+            backgroundColor: Colors.white,
+            body: Center(
+              child: SizedBox(
+                width: 22,
+                height: 22,
+                child: CircularProgressIndicator(
+                    strokeWidth: 2, color: Color(0xFFCBD5E1)),
+              ),
+            ),
+          );
+        }
         final layout =
             widget.layout ?? config?.theme.layout ?? SynkoraChatLayout.classic;
         if (layout == SynkoraChatLayout.assistant) {
