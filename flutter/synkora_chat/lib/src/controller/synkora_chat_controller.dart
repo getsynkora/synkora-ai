@@ -196,6 +196,12 @@ class SynkoraChatController extends ChangeNotifier {
   List<AgentStep> get activity => List.unmodifiable(_activity);
   List<AgentStep> _activity = const [];
 
+  /// What the agent did for the finished assistant message [messageId], kept
+  /// above its answer. Empty for replies without steps.
+  List<AgentStep> stepsFor(String messageId) => _steps[messageId] ?? const [];
+  final Map<String, List<AgentStep>> _steps = {};
+  int _replyCount = 0;
+
   bool get _assistantLayout =>
       _config?.theme.layout == SynkoraChatLayout.assistant;
 
@@ -365,7 +371,9 @@ class SynkoraChatController extends ChangeNotifier {
       content: text,
       timestamp: DateTime.now(),
     );
-    final streamingId = 'streaming_${DateTime.now().millisecondsSinceEpoch}';
+    // Unique even for two replies in the same millisecond (steps and cards are kept by id)
+    final streamingId =
+        'streaming_${DateTime.now().millisecondsSinceEpoch}_${_replyCount++}';
     final streamingMsg = ChatMessage(
       id: streamingId,
       role: MessageRole.assistant,
@@ -437,6 +445,11 @@ class SynkoraChatController extends ChangeNotifier {
               event.conversationId != _conversationId;
           _conversationId = event.conversationId ?? _conversationId;
           _resetInactivityTimer();
+          if (_activity.isNotEmpty) {
+            _steps[streamingId] = List.unmodifiable([
+              for (final step in _activity) step.done ? step : step.finished(),
+            ]);
+          }
           _finalizeStreamingMessage(streamingId, buffer.toString());
           if (isNewConversation) {
             // Refresh session list so the new session appears immediately

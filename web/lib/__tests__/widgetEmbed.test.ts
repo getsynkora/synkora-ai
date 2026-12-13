@@ -347,7 +347,60 @@ describe("assistant layout", () => {
     expect(steps()[1].classList.contains("failed")).toBe(true);
 
     answer(widget, "Your vehicles are on the **Live Map**.");
-    expect(steps()).toHaveLength(0);
+    // they stay, finished, folded above the answer
+    const list = shadow.querySelector(".snkr-ai-col > .snkr-ai-steps") as HTMLElement;
+    expect(list.nextElementSibling?.classList.contains("snkr-bubble")).toBe(true);
+    expect(steps()[0].classList.contains("done")).toBe(true);
+    expect(steps()[1].classList.contains("failed")).toBe(true);
+    const toggle = list.querySelector<HTMLButtonElement>(".snkr-ai-steps-toggle");
+    expect(toggle?.textContent).toBe("2 steps");
+    toggle?.click();
+    expect(list.classList.contains("open")).toBe(true);
+    expect(toggle?.getAttribute("aria-expanded")).toBe("true");
+  });
+
+  it("keeps the steps on screen while the answer streams, and adds later ones to the same list", async () => {
+    config = assistantConfig();
+    const { widget, shadow } = init();
+    await settle();
+
+    widget._input.value = "Which riders failed to pay?";
+    widget._send();
+    widget._evt(JSON.stringify({ type: "tool_status", tool_name: "find_riders", status: "started", description: "Finding riders with failed payments" }));
+    widget._evt(JSON.stringify({ type: "tool_status", tool_name: "find_riders", status: "completed" }));
+    widget._evt(JSON.stringify({ type: "chunk", content: "Found 3 riders. " }));
+
+    const steps = () => Array.from(shadow.querySelectorAll(".snkr-ai-step")).map((s) => s.textContent);
+    expect(steps()).toEqual(["Finding riders with failed payments"]);
+    expect(shadow.querySelector(".snkr-ai-col > .snkr-ai-steps + .snkr-bubble")).not.toBeNull();
+
+    widget._evt(JSON.stringify({ type: "tool_status", tool_name: "trips", status: "started", description: "Checking their last trips" }));
+    expect(steps()).toEqual(["Finding riders with failed payments", "Checking their last trips"]);
+    expect(shadow.querySelectorAll(".snkr-ai-steps")).toHaveLength(1);
+
+    widget._finish();
+    // the next question gets its own list; this one stays above its answer
+    widget._input.value = "And yesterday?";
+    widget._send();
+    widget._evt(JSON.stringify({ type: "tool_status", tool_name: "find_riders", status: "started", description: "Finding yesterday's riders" }));
+    expect(shadow.querySelectorAll(".snkr-ai-steps")).toHaveLength(2);
+  });
+
+  it("shows a single step as it is, without a fold", async () => {
+    config = assistantConfig();
+    const { widget, shadow } = init();
+    await settle();
+
+    widget._input.value = "How do I assign a pricing plan?";
+    widget._send();
+    widget._evt(JSON.stringify({ type: "tool_status", tool_name: "internal_load_context_file", status: "started", description: "Reading the dashboard guide" }));
+    widget._evt(JSON.stringify({ type: "tool_status", tool_name: "internal_load_context_file", status: "completed" }));
+    answer(widget, "Open **Pricing**, then pick the fleet.");
+
+    const step = shadow.querySelector(".snkr-ai-col .snkr-ai-step");
+    expect(step?.textContent).toBe("Reading the dashboard guide");
+    expect(step?.classList.contains("done")).toBe(true);
+    expect(shadow.querySelector(".snkr-ai-steps-toggle")).toBeNull();
   });
 
   it("shows the same step once when it happens twice in a row", async () => {
@@ -455,6 +508,70 @@ describe("assistant layout", () => {
     const bubble = shadow.querySelector(".snkr-row.agent .snkr-bubble") as HTMLElement;
     expect(bubble.querySelector(".snkr-ai-action")).toBeNull();
     expect(bubble.querySelector("p a")?.getAttribute("href")).toBe("https://example.com/guide");
+  });
+});
+
+describe("an expired visitor session", () => {
+  it("is dropped and the message sent again as a new conversation", async () => {
+    const sent: Record<string, unknown>[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: { body?: string }) => {
+        if (String(url).includes("/widgets/config")) return { ok: true, json: async () => config };
+        const body = JSON.parse(init?.body || "{}");
+        sent.push(body);
+        if (body.session_token) return { ok: false, status: 403, text: async () => "Invalid anonymous session" };
+        return { ok: false, status: 500, text: async () => "" };
+      }),
+    );
+    localStorage.setItem("snkr_session_token_w1", "expired-token");
+    const { widget } = init();
+    await settle();
+    widget.conversationId = "old-conversation";
+
+    widget._input.value = "Hello again";
+    widget._send();
+    await settle();
+    await settle();
+
+    expect(sent).toHaveLength(2);
+    expect(sent[0]).toMatchObject({ session_token: "expired-token", conversation_id: "old-conversation" });
+    expect(sent[1].session_token).toBeUndefined();
+    expect(sent[1].conversation_id).toBeUndefined();
+    expect(localStorage.getItem("snkr_session_token_w1")).toBeNull();
+  });
+});
+
+describe("first paint", () => {
+  it("draws neither layout until the widget's settings arrive", async () => {
+    let answer: (value: unknown) => void = () => {};
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string) =>
+        String(url).includes("/widgets/config")
+          ? new Promise((resolve) => { answer = resolve; })
+          : Promise.resolve({ ok: false, json: async () => ({}) }),
+      ),
+    );
+    const { shadow } = init();
+    const host = document.getElementById("snkr-w1") as HTMLElement;
+
+    expect(host.classList.contains("snkr-pending")).toBe(true);
+
+    answer({ ok: true, json: async () => ({ agent_name: "Muse", theme: { layout: "assistant" }, suggestion_prompts: [] }) });
+    await settle();
+    await settle();
+
+    expect(host.classList.contains("snkr-pending")).toBe(false);
+    expect(shadow.getElementById("snkr-panel")?.classList.contains("snkr-assistant")).toBe(true);
+  });
+
+  it("draws the default layout when the settings cannot be loaded", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => { throw new Error("offline"); }));
+    init();
+    await settle();
+
+    expect((document.getElementById("snkr-w1") as HTMLElement).classList.contains("snkr-pending")).toBe(false);
   });
 });
 

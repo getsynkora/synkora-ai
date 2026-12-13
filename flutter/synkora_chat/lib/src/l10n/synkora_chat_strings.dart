@@ -160,6 +160,7 @@ class SynkoraChatStrings {
   String get assistantConfirmed => _t('assistant_confirmed');
   String get assistantCancelled => _t('assistant_cancelled');
   String get assistantStepDone => _t('assistant_step_done');
+  String assistantSteps(int count) => _t('assistant_steps', {'n': '$count'});
   String get assistantStepFailed => _t('assistant_step_failed');
 
   static final SynkoraChatStrings en = SynkoraChatStrings._('en', {
@@ -242,6 +243,7 @@ class SynkoraChatStrings {
     'assistant_confirmed': 'Confirmed',
     'assistant_cancelled': 'Cancelled',
     'assistant_step_done': 'Done',
+    'assistant_steps': '{n} steps',
     'assistant_step_failed': 'Failed',
   });
 
@@ -327,6 +329,7 @@ class SynkoraChatStrings {
     'assistant_confirmed': 'Bestätigt',
     'assistant_cancelled': 'Abgebrochen',
     'assistant_step_done': 'Erledigt',
+    'assistant_steps': '{n} Schritte',
     'assistant_step_failed': 'Fehlgeschlagen',
   });
 

@@ -233,5 +233,5 @@ class TestDispatch:
         resp = self._post(ctx, _agent(), {"method": "tasks/sendSubscribe", "id": 5, "params": {}})
         assert resp.status_code == 200
         assert resp.headers["content-type"].startswith("text/event-stream")
-        assert resp.headers["cache-control"] == "no-cache"
+        assert resp.headers["cache-control"] == "no-cache, no-transform"
         assert resp.text == "data: one\n\ndata: two\n\n"

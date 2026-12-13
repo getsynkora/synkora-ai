@@ -369,7 +369,7 @@ async def chat_with_agent_stream(
             generate_security_block(),
             media_type="text/event-stream",
             headers={
-                "Cache-Control": "no-cache",
+                "Cache-Control": "no-cache, no-transform",
                 "Connection": "keep-alive",
                 "X-Accel-Buffering": "no",
                 "X-Security-Status": "blocked",
@@ -383,7 +383,7 @@ async def chat_with_agent_stream(
         _agent_events(prepared, request.language),
         media_type="text/event-stream",
         headers={
-            "Cache-Control": "no-cache",
+            "Cache-Control": "no-cache, no-transform",
             "Connection": "keep-alive",
             "X-Accel-Buffering": "no",
             "X-Security-Status": "validated",

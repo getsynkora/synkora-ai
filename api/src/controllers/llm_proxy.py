@@ -70,7 +70,7 @@ async def openai_chat_completions(
                 response_generator,
                 media_type="text/event-stream",
                 headers={
-                    "Cache-Control": "no-cache",
+                    "Cache-Control": "no-cache, no-transform",
                     "Connection": "keep-alive",
                     "X-Accel-Buffering": "no",
                 },
@@ -200,7 +200,7 @@ async def anthropic_messages(
                 response_generator,
                 media_type="text/event-stream",
                 headers={
-                    "Cache-Control": "no-cache",
+                    "Cache-Control": "no-cache, no-transform",
                     "Connection": "keep-alive",
                 },
             )
@@ -272,7 +272,7 @@ async def google_stream_generate_content(
             response_generator,
             media_type="application/x-ndjson",
             headers={
-                "Cache-Control": "no-cache",
+                "Cache-Control": "no-cache, no-transform",
                 "Connection": "keep-alive",
             },
         )

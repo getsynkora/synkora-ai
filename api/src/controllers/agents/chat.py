@@ -204,7 +204,7 @@ async def chat_stream(
             content=f"data: {_error_event}\n\n",
             media_type="text/event-stream",
             headers={
-                "Cache-Control": "no-cache",
+                "Cache-Control": "no-cache, no-transform",
                 "X-Accel-Buffering": "no",
                 "X-Security-Status": "blocked",
                 "X-Threat-Level": scan_result["threat_level"],
@@ -252,7 +252,7 @@ async def chat_stream(
                     _approval_stream(),
                     media_type="text/event-stream",
                     headers={
-                        "Cache-Control": "no-cache",
+                        "Cache-Control": "no-cache, no-transform",
                         "Connection": "keep-alive",
                         "X-Accel-Buffering": "no",
                     },
@@ -408,7 +408,7 @@ async def chat_stream(
                             _paywall_stream(),
                             media_type="text/event-stream",
                             headers={
-                                "Cache-Control": "no-cache",
+                                "Cache-Control": "no-cache, no-transform",
                                 "Connection": "keep-alive",
                                 "X-Accel-Buffering": "no",
                             },
@@ -441,7 +441,7 @@ async def chat_stream(
         ),
         media_type="text/event-stream",
         headers={
-            "Cache-Control": "no-cache",
+            "Cache-Control": "no-cache, no-transform",
             "Connection": "keep-alive",
             "X-Accel-Buffering": "no",
             "X-Security-Status": "validated",

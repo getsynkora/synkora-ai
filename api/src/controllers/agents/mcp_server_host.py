@@ -112,7 +112,7 @@ async def mcp_post(
             event_generator(),
             media_type="text/event-stream",
             headers={
-                "Cache-Control": "no-cache",
+                "Cache-Control": "no-cache, no-transform",
                 "X-Accel-Buffering": "no",
                 "MCP-Protocol-Version": MCP_PROTOCOL_VERSION,
             },
@@ -160,7 +160,7 @@ async def mcp_get(
         ping_stream(),
         media_type="text/event-stream",
         headers={
-            "Cache-Control": "no-cache",
+            "Cache-Control": "no-cache, no-transform",
             "X-Accel-Buffering": "no",
             "MCP-Protocol-Version": MCP_PROTOCOL_VERSION,
         },
