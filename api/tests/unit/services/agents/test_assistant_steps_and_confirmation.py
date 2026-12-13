@@ -80,6 +80,35 @@ async def test_confirmation_card_is_prepared_for_the_widget():
     assert "Stop here" in reply
 
 
+async def test_a_message_to_send_goes_to_the_card_as_an_editable_draft():
+    config = _context(can_confirm=True)
+
+    reply = await request_confirmation(
+        title="Text 3 riders",
+        steps=["Send an SMS to 3 riders."],
+        message="  Hi, your ride credit is ready.\nThanks!  ",
+        message_limit=160,
+        config=config,
+    )
+
+    plan = config["_runtime_context"].shared_state["confirmation_requested"]
+    assert plan["message"] == "Hi, your ride credit is ready.\nThanks!"
+    assert plan["message_limit"] == 160
+    assert "Message:" in reply
+
+
+async def test_no_message_means_no_draft_and_a_bad_limit_is_dropped():
+    config = _context(can_confirm=True)
+    await request_confirmation(title="Block a rider", steps=["Block one rider."], config=config)
+    assert "message" not in config["_runtime_context"].shared_state["confirmation_requested"]
+
+    config = _context(can_confirm=True)
+    await request_confirmation(title="Text", steps=["Send it."], message="Hi", message_limit="lots", config=config)
+    plan = config["_runtime_context"].shared_state["confirmation_requested"]
+    assert plan["message"] == "Hi"
+    assert "message_limit" not in plan
+
+
 async def test_confirm_label_defaults_to_the_title():
     config = _context(can_confirm=True)
 

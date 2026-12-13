@@ -385,20 +385,24 @@ def _accent_colors(value: Any) -> list[str]:
     return [c for c in value if isinstance(c, str) and _HEX_COLOR.match(c)][:6]
 
 
-def _categories(value: Any) -> list[dict[str, str]]:
-    """Category chips for the assistant layout: [{id, label, icon}]."""
+def _categories(value: Any) -> list[dict[str, Any]]:
+    """Topic chips for the assistant layout: [{id, label, icon, more}]. A topic with more is listed under the
+    "+" until the user pins it as a chip."""
     if not isinstance(value, list):
         return []
+    entries = [c for c in value if isinstance(c, dict) and c.get("id") and c.get("label")][:16]
     items = [
         {
             "id": str(c.get("id") or "")[:40],
             "label": str(c.get("label") or "")[:40],
             "icon": str(c.get("icon") or "")[:40],
         }
-        for c in value
-        if isinstance(c, dict) and c.get("id") and c.get("label")
-    ][:8]
-    return sanitize_list_values(items, ["id", "label", "icon"])
+        for c in entries
+    ]
+    items = sanitize_list_values(items, ["id", "label", "icon"])
+    for item, entry in zip(items, entries, strict=True):
+        item["more"] = entry.get("more") is True
+    return items
 
 
 # Widget Public Config Endpoint
@@ -557,6 +561,7 @@ async def get_widget_chat_history(
                     *identity_scope,
                     Conversation.id == conv_uuid,
                     Conversation.agent_id.in_(valid_agent_ids),
+                    Conversation.deleted_at.is_(None),
                 )
             )
         elif external_user_id:
@@ -567,6 +572,7 @@ async def get_widget_chat_history(
                     Conversation.agent_id.in_(valid_agent_ids),
                     Conversation.external_user_id == external_user_id,
                     Conversation.status == ConversationStatus.ACTIVE,
+                    Conversation.deleted_at.is_(None),
                 )
                 .order_by(Conversation.updated_at.desc())
                 .limit(1)
@@ -603,6 +609,7 @@ async def get_widget_chat_history(
                     "role": msg.role,
                     "content": msg.content,
                     "created_at": msg.created_at.isoformat() if msg.created_at else None,
+                    "context": _page_label(msg),
                 }
             )
 
@@ -621,6 +628,14 @@ async def get_widget_chat_history(
     except Exception as e:
         logger.error(f"Failed to get chat history: {e}", exc_info=True)
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to get chat history")
+
+
+def _page_label(message: Any) -> str | None:
+    """The page a question was asked on, as the widget labelled it (page_context.label), else None."""
+    metadata = getattr(message, "message_metadata", None) or {}
+    page_context = metadata.get("page_context") if isinstance(metadata, dict) else None
+    label = page_context.get("label") if isinstance(page_context, dict) else None
+    return label[:120] if isinstance(label, str) and label.strip() else None
 
 
 # NOTE: /widgets/sessions and /widgets/sessions/{id}/close MUST be defined before
@@ -718,6 +733,7 @@ async def list_widget_sessions(
             {
                 "id": str(conv.id),
                 "first_message": first_message_preview,
+                "context": _page_label(first_msg),
                 "last_activity_at": (
                     conv.last_activity_at.isoformat() if conv.last_activity_at else conv.created_at.isoformat()
                 ),
@@ -731,6 +747,59 @@ async def list_widget_sessions(
         message=f"Found {len(sessions)} sessions",
         data={"sessions": sessions, "page": page, "page_size": page_size},
     )
+
+
+@widgets_router.delete("/widgets/sessions/{session_id}")
+async def delete_widget_session(
+    session_id: str,
+    http_request: Request,
+    db: AsyncSession = Depends(get_async_db),
+):
+    """
+    Delete one of an identified widget user's own chats, so it leaves their recent chats.
+    Authenticated via X-Widget-API-Key and the user's identity, like listing them. A soft delete
+    (deleted_at is set; the row and its messages are kept).
+    """
+    from datetime import UTC, datetime
+
+    try:
+        session_uuid = uuid.UUID(session_id)
+    except ValueError:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid session ID format")
+
+    api_key = http_request.headers.get("X-Widget-API-Key")
+    if not api_key:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Widget API key is required")
+    widget = await WidgetAuthMiddleware.validate_api_key(api_key, db)
+    if not widget:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or inactive widget API key")
+    await _guard_widget_read(widget, http_request)
+
+    external_user_id = http_request.headers.get("X-Widget-User-Id")
+    if not external_user_id:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="X-Widget-User-Id header is required to delete a session",
+        )
+
+    from src.services.security.widget_identity import conversation_scope
+
+    result = await db.execute(
+        select(Conversation).filter(
+            *conversation_scope(widget, http_request, Conversation, external_user_id),
+            Conversation.id == session_uuid,
+            Conversation.agent_id == widget.agent_id,
+            Conversation.external_user_id == external_user_id,
+            Conversation.deleted_at.is_(None),
+        )
+    )
+    conversation = result.scalar_one_or_none()
+    if not conversation:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session not found")
+
+    conversation.deleted_at = datetime.now(UTC)
+    await db.commit()
+    return WidgetResponse(success=True, message="Session deleted", data={"id": session_id})
 
 
 @widgets_router.post("/widgets/sessions/{session_id}/close")
