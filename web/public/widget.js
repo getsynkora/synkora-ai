@@ -1286,11 +1286,24 @@
       transition: background-color 0.12s ease, color 0.12s ease;
     }
     #snkr-ai-new { margin-left: auto; }
+    /* with a history button, it is the first one and takes the free space */
+    #snkr-ai-hist { margin-left: auto; }
+    #snkr-ai-hist ~ #snkr-ai-new, #snkr-ai-hist ~ #snkr-ai-wide { margin-left: 0; }
     .snkr-ai-hdr-btn[hidden] { display: none; }
     .snkr-ai-hdr-btn:hover, .snkr-ai-hdr-btn:focus-visible,
     .snkr-assistant #snkr-close:hover, .snkr-assistant #snkr-close:focus-visible { background: #F5F5F5; color: var(--ai-ink); }
     .snkr-assistant #snkr-close { margin-left: 2px; }
     #snkr-ai-new[hidden] + #snkr-ai-wide { margin-left: auto; }
+    #snkr-ai-hist ~ #snkr-ai-new[hidden] + #snkr-ai-wide { margin-left: 0; }
+    .snkr-assistant #snkr-hist-overlay { background: #fff; border-radius: inherit; animation: none; }
+    .snkr-assistant #snkr-hist-overlay-hdr { height: 56px; border-bottom-color: var(--ai-border, #E9EAEB); }
+    .snkr-assistant #snkr-hist-overlay-title { font-size: 16px; font-weight: 600; color: var(--ai-ink, #181D27); }
+    .snkr-assistant #snkr-hist-overlay-back { background: transparent; border-radius: 8px; color: #717680; }
+    .snkr-assistant #snkr-hist-overlay-back:hover { background: #F5F5F5; }
+    .snkr-assistant #snkr-hist-overlay-body { padding: 12px 16px; display: flex; flex-direction: column; gap: 6px; }
+    .snkr-assistant .snkr-hist-ol-item { border: 1px solid var(--ai-border, #E9EAEB); border-radius: 10px; padding: 10px 12px; }
+    .snkr-assistant .snkr-hist-ol-item:hover { background: var(--ai-hover, #FAFAFA); }
+    .snkr-assistant .snkr-hist-ol-item.is-current { background: #F4F3FF; border-color: #EFEDFD; }
 
     .snkr-assistant #snkr-messages { background: #fff; padding: 16px; gap: 0; }
     #snkr-ai-welcome {
@@ -2424,6 +2437,86 @@
 
   // ── Server history (identified users) ────────────────────────────────────────
 
+  // Replaces the chat with messages from the server.
+  Widget.prototype._fillServerMessages = function (msgs) {
+    var self = this;
+    while (this._messages.firstChild) { this._messages.removeChild(this._messages.firstChild); }
+    msgs.forEach(function (m) {
+      // DB roles are uppercase enum values: USER, ASSISTANT, OPERATOR
+      var roleRaw = (m.role && m.role.value) ? m.role.value : String(m.role || "");
+      var roleUp = roleRaw.toUpperCase();
+      var isUser = roleUp === "USER";
+      var isOperator = roleUp === "OPERATOR";
+      if (isOperator) {
+        self._fillBubble(self._row("agent"), m.content, "md", true);
+      } else {
+        self._fillBubble(self._row(isUser ? "user" : "agent"), m.content, isUser ? "text" : "md", false);
+      }
+    });
+  };
+
+  // The signed-in user's past conversations from the server (the same list the mobile apps
+  // show), in the history overlay. Picking one opens it.
+  Widget.prototype._openServerHistory = function () {
+    var self = this;
+    var body = this._histBody;
+    var note = function (key) {
+      while (body.firstChild) { body.removeChild(body.firstChild); }
+      var el = document.createElement("div");
+      el.className = "snkr-hist-ol-empty";
+      el.textContent = key ? self._t(key) : "";
+      body.appendChild(el);
+    };
+    note("");
+    this._histOverlay.classList.add("open");
+    fetch(this.apiUrl + "/widgets/sessions?page_size=20", { headers: this._authHeaders() })
+      .then(function (res) { return res.ok ? res.json() : null; })
+      .then(function (json) {
+        var payload = (json && json.data) || json || {};
+        var sessions = Array.isArray(payload.sessions) ? payload.sessions : [];
+        if (!sessions.length) { note("no_previous_conversations"); return; }
+        while (body.firstChild) { body.removeChild(body.firstChild); }
+        sessions.forEach(function (item) {
+          if (!item || !item.id) return;
+          var btn = document.createElement("button");
+          btn.className = "snkr-hist-ol-item" + (item.id === self.conversationId ? " is-current" : "");
+          btn.innerHTML =
+            '<div class="snkr-hist-ol-content">' +
+              '<div class="snkr-hist-ol-preview">' + esc(item.first_message || self._t("conversation")) + '</div>' +
+              '<div class="snkr-hist-ol-time">' + esc(self._ago(Date.parse(item.last_activity_at))) + '</div>' +
+            '</div>' +
+            '<span class="snkr-hist-ol-chevron">' + I.chevron + '</span>';
+          btn.addEventListener("click", function (e) {
+            e.stopPropagation();
+            self._closeHistoryOverlay();
+            if (item.id !== self.conversationId) self._openServerConversation(item.id);
+          });
+          body.appendChild(btn);
+        });
+      })
+      .catch(function () { note("no_previous_conversations"); });
+  };
+
+  Widget.prototype._openServerConversation = function (conversationId) {
+    var self = this;
+    if (this.streaming) return;
+    var url = this.apiUrl + "/widgets/chat/history?conversation_id=" + encodeURIComponent(conversationId) +
+      "&external_user_id=" + encodeURIComponent(this._user.id);
+    fetch(url, { headers: this._authHeaders() })
+      .then(function (res) { return res.ok ? res.json() : null; })
+      .then(function (json) {
+        var data = json && json.data;
+        var msgs = data && Array.isArray(data.messages) ? data.messages : [];
+        if (!msgs.length || self.streaming) return;
+        self.conversationId = (data && data.conversation_id) || conversationId;
+        self._chatEnded = false;
+        self._fillServerMessages(msgs);
+        self._showChat();
+        self._scroll();
+      })
+      .catch(function () {});
+  };
+
   Widget.prototype._loadServerHistory = function (forceChat) {
     var self = this;
     var url = this.apiUrl + "/widgets/chat/history?external_user_id=" + encodeURIComponent(this._user.id);
@@ -2449,20 +2542,7 @@
           return;
         }
 
-        // Populate messages from server
-        while (self._messages.firstChild) { self._messages.removeChild(self._messages.firstChild); }
-        msgs.forEach(function (m) {
-          // DB roles are uppercase enum values: USER, ASSISTANT, OPERATOR
-          var roleRaw = (m.role && m.role.value) ? m.role.value : String(m.role || "");
-          var roleUp = roleRaw.toUpperCase();
-          var isUser = roleUp === "USER";
-          var isOperator = roleUp === "OPERATOR";
-          if (isOperator) {
-            self._fillBubble(self._row("agent"), m.content, "md", true);
-          } else {
-            self._fillBubble(self._row(isUser ? "user" : "agent"), m.content, isUser ? "text" : "md", false);
-          }
-        });
+        self._fillServerMessages(msgs);
 
         // Persist to localStorage so "Recent chats" shows this conversation
         if (convId) {
@@ -3477,6 +3557,16 @@
         labelWide();
       });
       if (this._container && !this._onExpandChange) wideBtn.hidden = true;
+      if (this._user && this._user.id) {
+        var histBtn = document.createElement("button");
+        histBtn.id = "snkr-ai-hist";
+        histBtn.className = "snkr-ai-hdr-btn";
+        histBtn.title = this._t("recent_chats");
+        histBtn.setAttribute("aria-label", this._t("recent_chats"));
+        histBtn.innerHTML = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/></svg>';
+        histBtn.addEventListener("click", function (e) { e.stopPropagation(); if (!self.streaming) self._openServerHistory(); });
+        close.parentNode.insertBefore(histBtn, close);
+      }
       close.parentNode.insertBefore(newBtn, close);
       close.parentNode.insertBefore(wideBtn, close);
     }
