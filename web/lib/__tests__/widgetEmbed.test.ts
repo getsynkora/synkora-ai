@@ -473,7 +473,10 @@ describe("assistant layout", () => {
       const steps = card.querySelectorAll(".snkr-ai-plan-step");
       widget._evt(JSON.stringify({ type: "tool_status", tool_name: "block_riders", status: "started", description: "Set 20 riders to Blocked, with the reason Fraud hold" }));
       expect(steps[0].classList.contains("running")).toBe(true);
+      expect(steps[0].querySelector(".snkr-ai-plan-state")?.textContent).toBe("In progress");
+      expect(card.querySelector(".snkr-ai-plan-foot")?.textContent).toBe("Confirmed");
       widget._evt(JSON.stringify({ type: "tool_status", tool_name: "block_riders", status: "completed" }));
+      expect(card.querySelector(".snkr-ai-plan-foot")?.textContent).toBe("Working: step 2 of 2");
       expect(steps[0].classList.contains("done")).toBe(true);
       expect(steps[0].querySelector(".snkr-ai-plan-state")?.textContent).toBe("Done");
       expect(steps[1].classList.contains("done")).toBe(false);
@@ -483,6 +486,42 @@ describe("assistant layout", () => {
       widget._evt(JSON.stringify({ type: "tool_status", tool_name: "flag_riders", status: "completed" }));
       expect(steps[1].classList.contains("done")).toBe(true);
       expect(card.querySelector<HTMLElement>(".snkr-ai-plan-bar i")?.style.transform).toBe("scaleX(1)");
+      expect(card.querySelector(".snkr-ai-plan-foot")?.textContent).toBe("Confirmed");
+    });
+
+    it("lets the user rewrite a message before it is sent, and sends it as they left it", async () => {
+      config = assistantConfig();
+      const { widget, shadow } = init();
+      await settle();
+      widget._input.value = "Text the 3 riders";
+      widget._send();
+      widget._evt(JSON.stringify({ ...plan, title: "Text 3 riders", confirm_label: "Send", message: "Your credit is ready.", message_limit: 160 }));
+      widget._finish();
+      calls = [];
+
+      const draft = shadow.querySelector(".snkr-ai-draft") as HTMLElement;
+      const area = draft.querySelector("textarea") as HTMLTextAreaElement;
+      const yes = shadow.querySelector(".snkr-ai-plan-yes") as HTMLButtonElement;
+      expect(area.value).toBe("Your credit is ready.");
+      expect(draft.querySelector(".snkr-ai-draft-count")?.textContent).toBe("21 / 160");
+      expect(shadow.querySelector(".snkr-ai-plan-quote")?.textContent).toBe("Your credit is ready.");
+
+      area.value = "  ";
+      area.dispatchEvent(new Event("input"));
+      expect(yes.disabled).toBe(true);
+
+      area.value = "Hi! Your ride credit is ready.";
+      area.dispatchEvent(new Event("input"));
+      expect(shadow.querySelector(".snkr-ai-plan-quote")?.textContent).toBe("Hi! Your ride credit is ready.");
+      yes.click();
+      await settle();
+
+      expect(calls.find((c) => c.url.endsWith("/widgets/chat"))?.body?.message).toBe(
+        "Confirmed: Text 3 riders\n\nMessage:\nHi! Your ride credit is ready.",
+      );
+      expect(draft.querySelector("textarea")).toBeNull();
+      expect(draft.querySelector(".snkr-ai-draft-sent")?.textContent).toBe("Hi! Your ride credit is ready.");
+      expect(draft.querySelector(".snkr-ai-draft-hint")?.textContent).toBe("Sent as written above.");
     });
 
     it("cancels without making the change", async () => {
@@ -500,18 +539,18 @@ describe("assistant layout", () => {
 
   describe("history", () => {
     const sessions = [
-      { id: "c2", first_message: "How do I top up?", last_activity_at: new Date().toISOString(), status: "active" },
+      { id: "c2", first_message: "How do I top up?", context: "Wallet", last_activity_at: new Date().toISOString(), status: "active" },
       { id: "c1", first_message: "I was charged twice", last_activity_at: new Date(Date.now() - 2 * 86400000).toISOString(), status: "closed" },
     ];
-    const urls: string[] = [];
+    const requests: { url: string; method: string }[] = [];
 
     beforeEach(() => {
-      urls.length = 0;
+      requests.length = 0;
       vi.stubGlobal(
         "fetch",
-        vi.fn(async (url: string) => {
+        vi.fn(async (url: string, init?: { method?: string }) => {
           const u = String(url);
-          urls.push(u);
+          requests.push({ url: u, method: init?.method || "GET" });
           if (u.includes("/widgets/config")) return { ok: true, json: async () => config };
           if (u.includes("/widgets/sessions")) return { ok: true, json: async () => ({ success: true, data: { sessions } }) };
           if (u.includes("conversation_id=c1")) {
@@ -521,7 +560,7 @@ describe("assistant layout", () => {
                 data: {
                   conversation_id: "c1",
                   messages: [
-                    { role: "USER", content: "I was charged twice" },
+                    { role: "USER", content: "I was charged twice", context: "Trips | Trip 4411" },
                     { role: "ASSISTANT", content: "Open the trip and tap **Contact support**." },
                   ],
                 },
@@ -533,6 +572,18 @@ describe("assistant layout", () => {
       );
     });
 
+    async function openDrawer() {
+      config = assistantConfig();
+      const { widget, shadow } = init({ user: { id: "u1", name: "Maya" } });
+      await settle();
+      widget.conversationId = "c2";
+      (shadow.getElementById("snkr-ai-hist") as HTMLElement).click();
+      await settle();
+      return { widget, shadow, drawer: shadow.getElementById("snkr-ai-drawer") as HTMLElement };
+    }
+
+    const rows = (drawer: HTMLElement) => Array.from(drawer.querySelectorAll<HTMLElement>(".snkr-ai-dr-row"));
+
     it("has no history button for a visitor who is not signed in", async () => {
       config = assistantConfig();
       const { shadow } = init();
@@ -541,33 +592,216 @@ describe("assistant layout", () => {
       expect(shadow.getElementById("snkr-ai-hist")).toBeNull();
     });
 
-    it("lists the user's past chats and opens the one picked", async () => {
-      config = assistantConfig();
-      const { widget, shadow } = init({ user: { id: "u1", name: "Maya" } });
-      await settle();
-      widget.conversationId = "c2";
+    it("lists the user's chats by day, with the page each was about", async () => {
+      const { drawer } = await openDrawer();
 
-      (shadow.getElementById("snkr-ai-hist") as HTMLElement).click();
-      await settle();
-
-      expect(shadow.getElementById("snkr-hist-overlay")?.classList.contains("open")).toBe(true);
-      const items = Array.from(shadow.querySelectorAll("#snkr-hist-overlay-body .snkr-hist-ol-item"));
-      expect(items.map((i) => i.querySelector(".snkr-hist-ol-preview")?.textContent)).toEqual([
+      expect(drawer.classList.contains("open")).toBe(true);
+      expect(Array.from(drawer.querySelectorAll(".snkr-ai-dr-group")).map((g) => g.textContent)).toEqual(["Today", "Earlier"]);
+      expect(rows(drawer).map((r) => r.querySelector(".snkr-ai-dr-title")?.textContent)).toEqual([
         "How do I top up?",
         "I was charged twice",
       ]);
-      expect(items[0].classList.contains("is-current")).toBe(true);
-      expect(items[1].querySelector(".snkr-hist-ol-time")?.textContent).toBe("2d ago");
+      expect(rows(drawer)[0].classList.contains("is-current")).toBe(true);
+      expect(rows(drawer)[0].querySelector(".snkr-ai-dr-meta")?.textContent).toBe("Wallet · Just now");
+      expect(rows(drawer)[1].querySelector(".snkr-ai-dr-meta")?.textContent).toBe("2d ago");
+    });
 
-      (items[1] as HTMLElement).click();
+    it("opens the chat picked, with the page each question was about", async () => {
+      const { widget, shadow, drawer } = await openDrawer();
+
+      rows(drawer)[1].querySelector<HTMLElement>(".snkr-ai-dr-open")?.click();
       await settle();
 
-      expect(shadow.getElementById("snkr-hist-overlay")?.classList.contains("open")).toBe(false);
-      expect(urls.some((u) => u.includes("conversation_id=c1") && u.includes("external_user_id=u1"))).toBe(true);
+      expect(drawer.classList.contains("open")).toBe(false);
+      expect(requests.some((r) => r.url.includes("conversation_id=c1") && r.url.includes("external_user_id=u1"))).toBe(true);
       expect(widget.conversationId).toBe("c1");
-      expect(shadow.querySelector(".snkr-row.user .snkr-bubble")?.textContent).toBe("I was charged twice");
+      const question = shadow.querySelector(".snkr-row.user .snkr-bubble") as HTMLElement;
+      expect(question.querySelector(".snkr-ai-uctx")?.textContent).toBe("Trips | Trip 4411");
+      expect(question.textContent).toBe("Trips | Trip 4411I was charged twice");
       expect(shadow.querySelector(".snkr-row.agent .snkr-bubble strong")?.textContent).toBe("Contact support");
     });
+
+    it("deletes a chat", async () => {
+      const { drawer } = await openDrawer();
+
+      rows(drawer)[1].querySelector<HTMLElement>(".snkr-ai-dr-del")?.click();
+      await settle();
+
+      expect(requests.find((r) => r.method === "DELETE")?.url).toBe("https://api.test/api/v1/widgets/sessions/c1");
+      expect(rows(drawer)).toHaveLength(1);
+      expect(Array.from(drawer.querySelectorAll(".snkr-ai-dr-group")).map((g) => g.textContent)).toEqual(["Today"]);
+    });
+
+    it("starts a new chat from the drawer", async () => {
+      const { widget, drawer } = await openDrawer();
+
+      drawer.querySelector<HTMLElement>(".snkr-ai-dr-new button")?.click();
+
+      expect(drawer.classList.contains("open")).toBe(false);
+      expect(widget.conversationId).toBeNull();
+    });
+  });
+
+  describe("topics", () => {
+    const topicsConfig = () => {
+      const c = assistantConfig() as any;
+      c.theme.categories.push({ id: "pay", label: "Payments", icon: "wallet", more: true });
+      c.suggestion_prompts.push({ title: "Why was I charged?", prompt: "Why was I charged?", category: "pay" });
+      return c;
+    };
+    const chips = (shadow: ShadowRoot) => Array.from(shadow.querySelectorAll(".snkr-ai-topics .snkr-ai-cat")).map((b) => b.textContent);
+
+    it("shows the topics as chips under the greeting, the 'more' ones only in the + list", async () => {
+      config = topicsConfig();
+      const { shadow } = init();
+      await settle();
+
+      expect(chips(shadow)).toEqual(["Set up", "Find"]);
+      expect(shadow.querySelector(".snkr-ai-menu")).toBeNull();
+
+      shadow.querySelector<HTMLElement>(".snkr-ai-more")?.click();
+
+      const menu = shadow.querySelector(".snkr-ai-menu") as HTMLElement;
+      expect(Array.from(menu.querySelectorAll(".snkr-ai-menu-label")).map((l) => l.textContent)).toEqual(["Set up", "Find", "Payments"]);
+      expect(Array.from(menu.querySelectorAll(".snkr-ai-menu-count")).map((l) => l.textContent)).toEqual(["1 guide", "1 guide", "1 guide"]);
+      expect(Array.from(menu.querySelectorAll(".snkr-ai-menu-pin")).map((b) => b.getAttribute("aria-pressed"))).toEqual(["true", "true", "false"]);
+    });
+
+    it("opens a topic's starters from the list, without pinning it", async () => {
+      config = topicsConfig();
+      const { shadow } = init();
+      await settle();
+
+      shadow.querySelector<HTMLElement>(".snkr-ai-more")?.click();
+      shadow.querySelectorAll<HTMLElement>(".snkr-ai-menu-pick")[2].click();
+
+      expect(starters(shadow)).toEqual(["Why was I charged?"]);
+      expect(chips(shadow)).toEqual(["Set up", "Find", "Payments"]); // the topic in use is shown
+      expect(shadow.querySelector(".snkr-ai-menu")).toBeNull();
+    });
+
+    it("keeps the user's chips in this browser", async () => {
+      config = topicsConfig();
+      const { shadow } = init();
+      await settle();
+
+      shadow.querySelector<HTMLElement>(".snkr-ai-more")?.click();
+      const pins = () => shadow.querySelectorAll<HTMLElement>(".snkr-ai-menu-pin");
+      pins()[2].click(); // pin Payments
+      pins()[1].click(); // unpin Find
+      expect(localStorage.getItem("snkr-topics:w1")).toBe(JSON.stringify(["pay", "find"]));
+
+      document.body.innerHTML = "";
+      loadWidget();
+      const again = init();
+      await settle();
+      expect(chips(again.shadow)).toEqual(["Set up", "Payments"]);
+    });
+
+    it("hides the topics once a chat starts", async () => {
+      config = topicsConfig();
+      const { widget, shadow } = init();
+      await settle();
+
+      answer(widget, "Hello");
+
+      expect(shadow.getElementById("snkr-ai-welcome")?.hidden).toBe(true);
+    });
+  });
+
+  describe("page context", () => {
+    const pages = [
+      { path: "/fleets", title: "Fleets", section: "Operations" },
+      { path: "/trips", title: "Trips" },
+    ];
+
+    afterEach(() => history.replaceState(null, "", "/"));
+
+    it("names the page the user is on above the composer and asks about it", async () => {
+      history.replaceState(null, "", "/fleets");
+      config = assistantConfig();
+      const { widget, shadow } = init({ pages });
+      await settle();
+
+      expect(shadow.querySelector(".snkr-ai-ctx-pill")?.textContent).toBe("Operations | Fleets");
+      expect(widget._input.placeholder).toBe("Ask about Fleets…");
+
+      widget._ask("How many vehicles are here?");
+      await settle();
+
+      const chat = calls.find((c) => c.url.endsWith("/widgets/chat"));
+      expect((chat?.body?.page_context as any)?.label).toBe("Operations | Fleets");
+      expect(shadow.querySelector(".snkr-row.user .snkr-ai-uctx")?.textContent).toBe("Operations | Fleets");
+    });
+
+    it("names the record the host set on a detail page", async () => {
+      history.replaceState(null, "", "/trips/4411");
+      config = assistantConfig();
+      const { shadow } = init({ pages });
+      await settle();
+
+      win.SynkoraWidget.setContext("w1", { type: "trip_detail", label: "Trip 4411", trip_id: "4411" });
+
+      expect(shadow.querySelector(".snkr-ai-ctx-pill")?.textContent).toBe("Trips | Trip 4411");
+    });
+
+    it("can be taken off for a general question, and added back", async () => {
+      history.replaceState(null, "", "/fleets");
+      config = assistantConfig();
+      const { widget, shadow } = init({ pages });
+      await settle();
+
+      shadow.querySelector<HTMLElement>(".snkr-ai-ctx-x")?.click();
+
+      expect(shadow.querySelector(".snkr-ai-ctx")).toBeNull();
+      expect(shadow.querySelector(".snkr-ai-ctx-add")?.textContent).toBe("Add context: Operations | Fleets");
+      expect(widget._input.placeholder).toBe("Message…");
+
+      widget._ask("How do I add a user?");
+      await settle();
+      const chat = calls.find((c) => c.url.endsWith("/widgets/chat"));
+      expect(chat?.body?.page_context).toBeUndefined();
+      expect(shadow.querySelector(".snkr-row.user .snkr-ai-uctx")).toBeNull();
+
+      shadow.querySelector<HTMLElement>(".snkr-ai-ctx-add")?.click();
+      expect(shadow.querySelector(".snkr-ai-ctx-pill")?.textContent).toBe("Operations | Fleets");
+    });
+
+    it("shows nothing on a page that is not in the list", async () => {
+      history.replaceState(null, "", "/settings");
+      config = assistantConfig();
+      const { shadow } = init({ pages });
+      await settle();
+
+      expect(shadow.getElementById("snkr-ai-ctx")?.children).toHaveLength(0);
+    });
+  });
+
+  it("draws a table as a card: figures on the right, a second line, shares, statuses and the row count", async () => {
+    config = assistantConfig();
+    const { widget, shadow } = init();
+    await settle();
+
+    answer(
+      widget,
+      [
+        "| Rider | Trips | Share | Balance |",
+        "|---|---:|---|---|",
+        "| Jane Doe<br>jane@example.com | 42 | 61% | -€12.40 `Overdue` |",
+        "| Sam Lee<br>sam@example.com | 27 | 39% | €3.00 |",
+      ].join("\n"),
+    );
+
+    const table = shadow.querySelector(".snkr-row.agent .snkr-table-wrap") as HTMLElement;
+    const first = table.querySelectorAll("tbody tr")[0].querySelectorAll("td");
+    expect(table.querySelectorAll("th")[1].classList.contains("snkr-tb-right")).toBe(true);
+    expect(first[0].querySelector(".snkr-tb-av")?.textContent).toBe("JD");
+    expect(first[0].querySelector(".snkr-tb-sub")?.textContent).toBe("jane@example.com");
+    expect(first[1].classList.contains("snkr-tb-right")).toBe(true);
+    expect(first[2].querySelector<HTMLElement>(".snkr-tb-bar i")?.style.width).toBe("61%");
+    expect(first[3].classList.contains("snkr-tb-neg")).toBe(true);
+    expect(first[3].querySelector("code")?.textContent).toBe("Overdue");
+    expect(table.querySelector(".snkr-tb-foot")?.textContent).toBe("2 rows");
   });
 
   it("keeps a link inside a sentence as a link", async () => {

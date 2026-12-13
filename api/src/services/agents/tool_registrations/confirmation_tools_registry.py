@@ -5,6 +5,9 @@ Offered only where the chat can show a confirmation card (the widget's assistant
 request_confirmation with a title, the steps it will take and the label of the confirm button; the card is
 sent to the widget (confirmation_required event) and the agent stops for this turn. The user's answer comes
 back as an ordinary message ("Confirmed: …" or "Cancelled: …").
+
+When the change sends a message (an SMS, an email, a notification), the agent passes its text as `message`: the
+widget shows it as a draft the user can edit, and a confirmed answer carries the text as the user left it.
 """
 
 import logging
@@ -13,6 +16,7 @@ from typing import Any
 logger = logging.getLogger(__name__)
 
 MAX_STEPS = 10
+MAX_MESSAGE = 2000
 
 
 def _clean(text: Any, limit: int) -> str:
@@ -23,6 +27,8 @@ async def request_confirmation(
     title: str,
     steps: list[str],
     confirm_label: str = "",
+    message: str = "",
+    message_limit: int | None = None,
     config: dict[str, Any] | None = None,
 ) -> str:
     """Show the user what is about to change and wait for them to confirm."""
@@ -39,16 +45,33 @@ async def request_confirmation(
     if not plan_title or not plan_steps:
         return "Give a short title and at least one step, then call request_confirmation again."
 
-    shared_state["confirmation_requested"] = {
+    plan: dict[str, Any] = {
         "title": plan_title,
         "steps": plan_steps,
         "confirm_label": _clean(confirm_label, 40) or plan_title,
     }
-    return (
+    # The message keeps its line breaks; only the ends are trimmed
+    draft = str(message or "").strip()[:MAX_MESSAGE]
+    if draft:
+        plan["message"] = draft
+        try:
+            limit = int(message_limit) if message_limit else 0
+        except (TypeError, ValueError):
+            limit = 0
+        if 0 < limit <= MAX_MESSAGE:
+            plan["message_limit"] = limit
+    shared_state["confirmation_requested"] = plan
+    reply = (
         "The user now sees these steps with a confirm and a cancel button. Stop here: do not make any change "
         "and do not call another tool in this turn. When the user confirms, carry out the steps; start each tool "
         "call's step with the number of the plan step it performs, e.g. '1. Setting 20 riders to Blocked'."
     )
+    if draft:
+        reply += (
+            " The user can edit the message before confirming. Their answer ends with the message as they left "
+            "it, after the line 'Message:'; send exactly that text, not your draft."
+        )
+    return reply
 
 
 def register_confirmation_tools(registry) -> None:
@@ -78,6 +101,17 @@ def register_confirmation_tools(registry) -> None:
                 "confirm_label": {
                     "type": "string",
                     "description": "Label of the confirm button, e.g. 'Block 20 riders'",
+                },
+                "message": {
+                    "type": "string",
+                    "description": (
+                        "Only when the change sends a message (SMS, email, push notification): the full text you "
+                        "will send. The user can edit it before confirming."
+                    ),
+                },
+                "message_limit": {
+                    "type": "integer",
+                    "description": "The longest the message may be, in characters, if the channel has a limit (SMS: 160)",
                 },
             },
             "required": ["title", "steps"],

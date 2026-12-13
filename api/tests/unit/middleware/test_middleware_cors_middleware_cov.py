@@ -159,6 +159,21 @@ class TestSimpleRequests:
         assert "access-control-allow-origin" not in send.headers
 
 
+@pytest.mark.parametrize(
+    ("path", "public"),
+    [
+        ("/api/v1/widgets/sessions", True),
+        ("/api/v1/widgets/sessions/abc", True),  # a user deleting one of their chats
+        ("/api/v1/widgets/sessions/abc/close", True),
+        ("/api/v1/widgets/abc", False),  # managing a widget stays dashboard-only
+        ("/api/v1/widgets/sessions/abc/messages", False),
+    ],
+)
+def test_which_widget_routes_embedding_sites_may_call(path, public):
+    request = SimpleNamespace(url=SimpleNamespace(path=path))
+    assert DynamicCORSMiddleware._is_widget_route(request) is public
+
+
 class TestPreflight:
     async def test_preflight_without_origin_is_forbidden(self):
         send = await _call(_mw(), _scope(method="OPTIONS"))

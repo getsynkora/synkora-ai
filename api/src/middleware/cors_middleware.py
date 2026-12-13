@@ -49,7 +49,7 @@ class DynamicCORSMiddleware:
             "/api/v1/widgets/chat/history",
             "/api/v1/widgets/sessions",
             "/api/v1/widgets/push/register",
-        } or bool(re.fullmatch(r"/api/v1/widgets/(?:sessions/[^/]+/close|chat/approvals/[^/]+/respond)", path))
+        } or bool(re.fullmatch(r"/api/v1/widgets/(?:sessions/[^/]+(?:/close)?|chat/approvals/[^/]+/respond)", path))
 
     @staticmethod
     def _is_public_open_route(request: StarletteRequest) -> bool:

@@ -63,7 +63,12 @@ function parseCategories(text: string) {
     .split("\n")
     .map((line) => line.split("|").map((part) => part.trim()))
     .filter(([id, label]) => id && label)
-    .map(([id, label, icon]) => ({ id, label, icon: icon || "" }));
+    // "more" after the label lists the topic under the "+" until the user pins it
+    .map(([id, label, ...rest]) => {
+      const isMore = (part: string) => part.toLowerCase() === "more";
+      return { id, label, icon: rest.find((part) => part && !isMore(part)) || "", more: rest.some(isMore) };
+    })
+    .slice(0, 16);
 }
 
 export default function WidgetEditPage() {
@@ -166,7 +171,7 @@ export default function WidgetEditPage() {
       setAssistantDisclaimer(theme.disclaimer || "");
       setCategoriesText(
         (Array.isArray(theme.categories) ? theme.categories : [])
-          .map((c: any) => [c.id, c.label, c.icon].filter(Boolean).join(" | "))
+          .map((c: any) => [c.id, c.label, c.icon, c.more ? "more" : ""].filter(Boolean).join(" | "))
           .join("\n"),
       );
       setAccentColorsText((Array.isArray(theme.accent_colors) ? theme.accent_colors : []).join(", "));
@@ -682,13 +687,14 @@ export default function WidgetEditPage() {
                       value={categoriesText}
                       onChange={(e) => setCategoriesText(e.target.value)}
                       rows={3}
-                      placeholder={"setup | Set up | settings\nfind | Find | search\nanalyze | Analyze | chart"}
+                      placeholder={"setup | Set up | settings\nfind | Find | search\nanalyze | Analyze | chart | more"}
                       className={`${inputClass} resize-none font-mono text-sm`}
                     />
                     <p className="mt-1 text-xs text-ash">
                       Give each of the agent&apos;s suggestion prompts a matching <code>category</code> id. Icons:
                       settings, search, chart, building, car, coins, pin, map, users, user, wallet, navigation, help,
-                      or an emoji.
+                      or an emoji. Add <code>| more</code> to list a topic under the + until the user pins it (up to
+                      16 topics).
                     </p>
                   </div>
                   <div className="grid gap-4 sm:grid-cols-2">

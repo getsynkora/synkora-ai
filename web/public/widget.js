@@ -106,6 +106,28 @@
       "ai_step_done": "Done",
       "ai_step_failed": "Failed",
       "ai_narrow": "Narrow panel",
+      "ai_topics": "Topics",
+      "ai_more_topics": "More topics",
+      "ai_show_as_chip": "Show as chip",
+      "ai_pin_topic": "Show {label} as a chip",
+      "ai_guides": "{n} guides",
+      "ai_guide": "1 guide",
+      "ai_context": "Context:",
+      "ai_remove_context": "Ask without this page",
+      "ai_add_context": "Add context: {label}",
+      "ai_ask_about": "Ask about {title}…",
+      "ai_rows": "{n} rows",
+      "ai_row": "1 row",
+      "ai_message": "Message",
+      "ai_draft_hint": "Change the text here before you send it.",
+      "ai_draft_sent": "Sent as written above.",
+      "ai_step_running": "In progress",
+      "ai_working": "Working: step {n} of {total}",
+      "ai_today": "Today",
+      "ai_earlier": "Earlier",
+      "ai_no_chats": "No chats yet. Ask something and it will be kept here.",
+      "ai_delete_chat": "Delete chat: {title}",
+      "ai_close_chats": "Close recent chats",
       "send_us_a_message": "Send us a message",
       "powered_by_ai": "Powered by AI",
       "powered_by_prefix": "Powered by ",
@@ -193,6 +215,28 @@
       "ai_step_done": "Erledigt",
       "ai_step_failed": "Fehlgeschlagen",
       "ai_narrow": "Bereich verkleinern",
+      "ai_topics": "Themen",
+      "ai_more_topics": "Weitere Themen",
+      "ai_show_as_chip": "Als Chip zeigen",
+      "ai_pin_topic": "{label} als Chip zeigen",
+      "ai_guides": "{n} Anleitungen",
+      "ai_guide": "1 Anleitung",
+      "ai_context": "Kontext:",
+      "ai_remove_context": "Ohne diese Seite fragen",
+      "ai_add_context": "Kontext hinzufügen: {label}",
+      "ai_ask_about": "Frage zu {title} …",
+      "ai_rows": "{n} Zeilen",
+      "ai_row": "1 Zeile",
+      "ai_message": "Nachricht",
+      "ai_draft_hint": "Ändern Sie den Text hier, bevor Sie ihn senden.",
+      "ai_draft_sent": "So gesendet, wie oben geschrieben.",
+      "ai_step_running": "In Arbeit",
+      "ai_working": "In Arbeit: Schritt {n} von {total}",
+      "ai_today": "Heute",
+      "ai_earlier": "Früher",
+      "ai_no_chats": "Noch keine Chats. Stellen Sie eine Frage, sie wird hier gespeichert.",
+      "ai_delete_chat": "Chat löschen: {title}",
+      "ai_close_chats": "Letzte Chats schließen",
       "send_us_a_message": "Schreiben Sie uns",
       "powered_by_ai": "Bereitgestellt von KI",
       "powered_by_prefix": "Bereitgestellt von ",
@@ -409,6 +453,49 @@
       });
   }
 
+  // A markdown table. A column is right-aligned when its separator says so (---:) or it holds only figures.
+  // In a cell, text after <br> is a second, quieter line; a lone percentage gets a bar; a first-column cell
+  // with a second line (a person and their email, say) gets their initials. The row count is filled in by
+  // the assistant layout (data-rows).
+  var TABLE_FIGURE = /^[-−+]?[$€£¥]?\s?\d[\d.,\s]*(%|[a-zA-Z€$]{0,3})?$/;
+  function mdTable(headers, separators, rows) {
+    var split = function (cell) {
+      var parts = String(cell || "").split(/<br\s*\/?>/i);
+      return { main: parts[0].trim(), sub: parts.slice(1).join(" ").trim() };
+    };
+    var cells = rows.map(function (r) { return r.map(split); });
+    var right = headers.map(function (_, c) {
+      if (/^\s*[^:]*-+:\s*$/.test(separators[c] || "")) return true;
+      var filled = cells.filter(function (r) { return r[c] && r[c].main; });
+      return filled.length > 0 && filled.every(function (r) { return TABLE_FIGURE.test(r[c].main.replace(/[*_`]/g, "")); });
+    });
+    var html = '<div class="snkr-table-wrap"><table><thead><tr>';
+    headers.forEach(function (h, c) { html += "<th" + (right[c] ? ' class="snkr-tb-right"' : "") + ">" + inlineMd(h) + "</th>"; });
+    html += "</tr></thead><tbody>";
+    cells.forEach(function (r) {
+      html += "<tr>";
+      r.forEach(function (cell, c) {
+        var plain = cell.main.replace(/[*_`]/g, "");
+        var pct = /^(\d{1,3}(?:[.,]\d+)?)\s?%$/.exec(plain);
+        var share = pct ? parseFloat(pct[1].replace(",", ".")) : NaN;
+        var cls = [];
+        if (right[c]) cls.push("snkr-tb-right");
+        if (c === 0) cls.push("snkr-tb-first");
+        if (/^[-−]\s?[$€£¥]?\d/.test(plain)) cls.push("snkr-tb-neg");
+        var inner = inlineMd(cell.main) +
+          (cell.sub ? '<span class="snkr-tb-sub">' + inlineMd(cell.sub) + "</span>" : "") +
+          (share >= 0 && share <= 100 ? '<span class="snkr-tb-bar"><i style="width:' + share + '%"></i></span>' : "");
+        if (c === 0 && cell.sub && plain) {
+          var initials = plain.split(/\s+/).filter(Boolean).slice(0, 2).map(function (w) { return w.charAt(0); }).join("").toUpperCase();
+          inner = '<span class="snkr-tb-person"><span class="snkr-tb-av" aria-hidden="true">' + esc(initials) + "</span><span>" + inner + "</span></span>";
+        }
+        html += "<td" + (cls.length ? ' class="' + cls.join(" ") + '"' : "") + ">" + inner + "</td>";
+      });
+      html += "</tr>";
+    });
+    return html + '</tbody></table><div class="snkr-tb-foot" data-rows="' + rows.length + '"></div></div>';
+  }
+
   function mdParse(text, streaming, copyLabel) {
     if (!text) return "";
 
@@ -446,18 +533,12 @@
 
       // ── Table ──────────────────────────────────────────────────────
       if (line.includes("|") && i + 1 < lines.length && /^\|?[\s:\-|]+\|/.test(lines[i + 1])) {
-        var headers = parseCells(line);
-        i += 2; // skip header + separator
-        var tHtml = '<div class="snkr-table-wrap"><table><thead><tr>';
-        headers.forEach(function (h) { tHtml += "<th>" + inlineMd(h) + "</th>"; });
-        tHtml += "</tr></thead><tbody>";
-        while (i < lines.length && lines[i].includes("|")) {
-          tHtml += "<tr>";
-          parseCells(lines[i]).forEach(function (c) { tHtml += "<td>" + inlineMd(c) + "</td>"; });
-          tHtml += "</tr>";
-          i++;
-        }
-        out += tHtml + "</tbody></table></div>";
+        out += mdTable(parseCells(line), parseCells(lines[i + 1]), (function () {
+          var rows = [];
+          i += 2; // skip header + separator
+          while (i < lines.length && lines[i].includes("|")) { rows.push(parseCells(lines[i])); i++; }
+          return rows;
+        }()));
         continue;
       }
 
@@ -1295,15 +1376,49 @@
     .snkr-assistant #snkr-close { margin-left: 2px; }
     #snkr-ai-new[hidden] + #snkr-ai-wide { margin-left: auto; }
     #snkr-ai-hist ~ #snkr-ai-new[hidden] + #snkr-ai-wide { margin-left: 0; }
-    .snkr-assistant #snkr-hist-overlay { background: #fff; border-radius: inherit; animation: none; }
-    .snkr-assistant #snkr-hist-overlay-hdr { height: 56px; border-bottom-color: var(--ai-border, #E9EAEB); }
-    .snkr-assistant #snkr-hist-overlay-title { font-size: 16px; font-weight: 600; color: var(--ai-ink, #181D27); }
-    .snkr-assistant #snkr-hist-overlay-back { background: transparent; border-radius: 8px; color: #717680; }
-    .snkr-assistant #snkr-hist-overlay-back:hover { background: #F5F5F5; }
-    .snkr-assistant #snkr-hist-overlay-body { padding: 12px 16px; display: flex; flex-direction: column; gap: 6px; }
-    .snkr-assistant .snkr-hist-ol-item { border: 1px solid var(--ai-border, #E9EAEB); border-radius: 10px; padding: 10px 12px; }
-    .snkr-assistant .snkr-hist-ol-item:hover { background: var(--ai-hover, #FAFAFA); }
-    .snkr-assistant .snkr-hist-ol-item.is-current { background: #F4F3FF; border-color: #EFEDFD; }
+    /* recent chats: a drawer from the left edge over the dimmed panel */
+    #snkr-ai-scrim {
+      position: absolute; inset: 0; z-index: 20; background: rgba(24,29,39,0.2); border-radius: inherit;
+      opacity: 0; visibility: hidden; transition: opacity 0.2s ease, visibility 0.2s;
+    }
+    #snkr-ai-drawer {
+      position: absolute; top: 0; bottom: 0; left: 0; z-index: 21; width: 288px; max-width: 100%;
+      display: flex; flex-direction: column; background: #fff; border-right: 1px solid var(--ai-border);
+      border-radius: 16px 0 0 16px; box-shadow: 0 12px 28px -6px rgba(10,13,18,0.16), 0 4px 8px -4px rgba(10,13,18,0.06);
+      transform: translateX(-100%); visibility: hidden; transition: transform 0.2s ease-in, visibility 0.2s;
+    }
+    #snkr-ai-drawer.open { transform: none; visibility: visible; transition: transform 0.25s ease-out, visibility 0s; }
+    #snkr-ai-drawer.open ~ #snkr-ai-scrim, #snkr-ai-scrim.open { opacity: 1; visibility: visible; }
+    .snkr-ai-dr-head { flex: none; display: flex; align-items: center; gap: 8px; height: 56px; padding: 0 12px 0 16px; border-bottom: 1px solid var(--ai-border); color: var(--ai-muted); }
+    .snkr-ai-dr-head h3 { margin: 0; font-size: 14px; font-weight: 600; color: var(--ai-ink); }
+    .snkr-ai-dr-head .snkr-ai-hdr-btn { margin-left: auto; }
+    .snkr-ai-dr-new { flex: none; padding: 8px; }
+    .snkr-ai-dr-new button {
+      display: flex; align-items: center; justify-content: center; gap: 8px; width: 100%; height: 36px;
+      font: inherit; font-size: 13px; font-weight: 500; color: var(--ai-ink); background: #fff;
+      border: 1px solid var(--ai-border-strong); border-radius: 8px; cursor: pointer;
+    }
+    .snkr-ai-dr-new button svg { color: #535862; }
+    .snkr-ai-dr-new button:hover, .snkr-ai-dr-new button:focus-visible { background: var(--ai-hover); }
+    .snkr-ai-dr-body { flex: 1; min-height: 0; overflow-y: auto; padding: 0 8px 8px; }
+    .snkr-ai-dr-group { padding: 8px 8px 4px; font-size: 12px; font-weight: 500; color: var(--ai-muted); }
+    .snkr-ai-dr-list { list-style: none; margin: 0; padding: 0; }
+    .snkr-ai-dr-row { display: flex; align-items: center; border-radius: 8px; }
+    .snkr-ai-dr-row:hover, .snkr-ai-dr-row.is-current { background: #F5F5F5; }
+    .snkr-ai-dr-open {
+      flex: 1; min-width: 0; padding: 6px 4px 6px 8px; text-align: left; background: transparent; border: 0;
+      border-radius: 8px; cursor: pointer; font: inherit;
+    }
+    .snkr-ai-dr-title, .snkr-ai-dr-meta { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+    .snkr-ai-dr-title { font-size: 13px; font-weight: 500; color: var(--ai-ink); }
+    .snkr-ai-dr-meta { font-size: 12px; color: var(--ai-muted); }
+    .snkr-ai-dr-del {
+      flex: none; display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; margin-right: 4px;
+      background: transparent; border: 0; border-radius: 6px; color: var(--ai-muted); cursor: pointer; opacity: 0;
+    }
+    .snkr-ai-dr-row:hover .snkr-ai-dr-del, .snkr-ai-dr-del:focus-visible { opacity: 1; }
+    .snkr-ai-dr-del:hover, .snkr-ai-dr-del:focus-visible { background: var(--ai-border); color: var(--ai-ink); }
+    .snkr-ai-dr-empty { margin: 0; padding: 10px 8px; font-size: 13px; color: var(--ai-muted); }
 
     .snkr-assistant #snkr-messages { background: #fff; padding: 16px; gap: 0; }
     #snkr-ai-welcome {
@@ -1324,6 +1439,49 @@
       background: var(--snkr-ai-grad); -webkit-background-clip: text; background-clip: text; -webkit-text-fill-color: transparent;
     }
     .snkr-ai-sub { margin: 6px 0 0; max-width: 420px; font-size: 14px; line-height: 20px; color: var(--ai-muted); text-wrap: balance; }
+    /* topics: chips under the greeting, then a "+" listing every topic, where each can be kept as a chip */
+    .snkr-ai-topics { position: relative; display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; width: 100%; margin-top: 16px; }
+    .snkr-ai-topics:empty { display: none; }
+    .snkr-ai-more {
+      display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 30px; padding: 0;
+      color: #535862; background: #fff; border: 1px solid var(--ai-border); border-radius: 999px; cursor: pointer; outline: none;
+      transition: background-color 0.12s ease, border-color 0.12s ease;
+    }
+    .snkr-ai-more svg { transition: transform 0.18s ease; }
+    .snkr-ai-more:hover, .snkr-ai-more:focus-visible { background: var(--ai-hover); border-color: var(--ai-border-strong); }
+    .snkr-ai-more[aria-expanded="true"] { background: #F5F5F5; border-color: var(--ai-border-strong); }
+    .snkr-ai-more[aria-expanded="true"] svg { transform: rotate(45deg); }
+    .snkr-ai-menu {
+      position: absolute; top: 100%; left: 50%; z-index: 5; width: 270px; max-width: 100%; margin-top: 8px; padding: 8px;
+      text-align: left; background: #fff; border: 1px solid var(--ai-border); border-radius: 14px;
+      box-shadow: 0 12px 28px -6px rgba(10,13,18,0.16), 0 4px 8px -4px rgba(10,13,18,0.06);
+      transform: translateX(-50%); transform-origin: top; animation: snkr-ai-menu-in 0.2s cubic-bezier(0.2,0.9,0.3,1.2);
+    }
+    .snkr-ai-menu[hidden] { display: none; }
+    @keyframes snkr-ai-menu-in { from { opacity: 0; transform: translate(-50%, -6px) scale(0.96); } }
+    .snkr-ai-menu-head { display: flex; justify-content: space-between; padding: 4px 8px 6px; font-size: 12px; font-weight: 500; color: var(--ai-muted); }
+    .snkr-ai-menu ul { list-style: none; margin: 0; padding: 0; }
+    .snkr-ai-menu li { display: flex; align-items: center; gap: 4px; }
+    .snkr-ai-menu-pick {
+      flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; height: 36px; padding: 0 8px;
+      font: inherit; font-size: 14px; font-weight: 500; color: var(--ai-ink); text-align: left;
+      background: transparent; border: 0; border-radius: 8px; cursor: pointer; outline: none;
+    }
+    .snkr-ai-menu-pick.is-active { font-weight: 600; background: #F5F5F5; }
+    .snkr-ai-menu-pick:hover, .snkr-ai-menu-pick:focus-visible, .snkr-ai-menu-pin:hover, .snkr-ai-menu-pin:focus-visible { background: #F5F5F5; }
+    .snkr-ai-menu-pick .snkr-ai-ic svg { width: 16px; height: 16px; }
+    .snkr-ai-menu-pick.is-active .snkr-ai-ic { color: var(--ai-ink); }
+    .snkr-ai-menu-label { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+    .snkr-ai-menu-count { flex: none; margin-left: auto; font-size: 12px; font-weight: 400; color: var(--ai-muted); }
+    .snkr-ai-menu-pin {
+      flex: none; display: inline-flex; align-items: center; justify-content: center; width: 36px; height: 36px;
+      background: transparent; border: 0; border-radius: 8px; cursor: pointer; outline: none;
+    }
+    .snkr-ai-menu-pin span {
+      display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; color: #fff;
+      background: #fff; border: 1px solid var(--ai-border-strong); border-radius: 5px; transition: background-color 0.12s ease;
+    }
+    .snkr-ai-menu-pin[aria-pressed="true"] span { background: var(--ai-ink); border-color: var(--ai-ink); }
     .snkr-ai-starters { display: flex; flex-direction: column; gap: 6px; width: 100%; margin-top: 20px; }
     .snkr-ai-starter {
       display: flex; align-items: center; gap: 10px; width: 100%; min-height: 44px; padding: 8px 10px 8px 12px;
@@ -1351,6 +1509,42 @@
     .snkr-assistant .snkr-row.user .snkr-bubble {
       background: var(--ai-ink); color: #fff; font-size: 14px; line-height: 20px;
       padding: 10px 12px; border-radius: 12px 4px 12px 12px;
+    }
+    /* the page a question was asked about, above it */
+    .snkr-ai-uctx { display: flex; align-items: center; gap: 4px; margin-bottom: 2px; font-size: 11px; font-weight: 500; line-height: 16px; color: rgba(255,255,255,0.7); }
+    .snkr-ai-uctx svg { flex: none; }
+    /* tables: a card with quiet headers, figures on the right and the row count below */
+    /* a wide table scrolls inside the answer rather than widening it */
+    .snkr-assistant .snkr-row.agent .snkr-row-inner > .snkr-bubble, .snkr-assistant .snkr-ai-col > .snkr-bubble { min-width: 0; }
+    .snkr-assistant .snkr-row.agent .snkr-bubble .snkr-table-wrap {
+      max-width: 100%; margin: 12px 0 0; overflow-x: auto; background: #fff; border: 1px solid var(--ai-border); border-radius: 10px;
+    }
+    .snkr-assistant .snkr-table-wrap table { width: 100%; border-collapse: collapse; font-size: 13px; line-height: 18px; text-align: left; }
+    .snkr-assistant .snkr-table-wrap th {
+      padding: 6px 12px; font-size: 11px; font-weight: 500; letter-spacing: 0.04em; text-transform: uppercase;
+      color: var(--ai-muted); background: #FAFAFA; border: 0;
+    }
+    .snkr-assistant .snkr-table-wrap td { padding: 8px 12px; color: #535862; white-space: nowrap; border: 0; border-top: 1px solid var(--ai-border); background: none; }
+    .snkr-assistant .snkr-table-wrap td.snkr-tb-first { font-weight: 500; color: var(--ai-ink); white-space: normal; }
+    .snkr-assistant .snkr-table-wrap tr:nth-child(even) td { background: none; }
+    .snkr-assistant .snkr-table-wrap .snkr-tb-right { text-align: right; font-variant-numeric: tabular-nums; }
+    .snkr-assistant .snkr-table-wrap td.snkr-tb-neg { font-weight: 600; color: #D92D20; }
+    .snkr-assistant .snkr-row.agent .snkr-bubble .snkr-table-wrap td code {
+      margin-left: 4px; padding: 0 6px; font-size: 11px; font-weight: 500; line-height: 16px; white-space: nowrap;
+      color: #DC6803; background: #FFFAEB; border: 0; border-radius: 6px;
+    }
+    .snkr-assistant .snkr-row.agent .snkr-bubble .snkr-table-wrap td code:first-child { margin-left: 0; }
+    .snkr-tb-sub { display: block; font-size: 12px; font-weight: 400; color: var(--ai-muted); white-space: normal; }
+    .snkr-tb-bar { display: block; width: 64px; height: 4px; margin: 4px 0 0 auto; overflow: hidden; border-radius: 999px; background: var(--ai-border, #E9EAEB); }
+    .snkr-tb-bar i { display: block; height: 100%; border-radius: inherit; background: var(--snkr-ai-2, #6D6BF6); }
+    .snkr-tb-person { display: flex; align-items: center; gap: 10px; }
+    .snkr-tb-av {
+      flex: none; display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px;
+      font-size: 11px; font-weight: 600; color: #535862; background: #F0F0EE; border-radius: 50%;
+    }
+    .snkr-tb-foot { display: none; }
+    .snkr-assistant .snkr-tb-foot:not(:empty) {
+      display: block; padding: 6px 12px; font-size: 12px; color: var(--ai-muted); background: #FAFAFA; border-top: 1px solid var(--ai-border);
     }
     .snkr-assistant .snkr-row.agent .snkr-bubble {
       position: relative; background: transparent; color: var(--ai-body);
@@ -1415,51 +1609,80 @@
     .snkr-ai-step.failed i { border: 0; animation: none; background: #F04438; border-radius: 50%; }
     .snkr-ai-step.failed span { color: #B42318; }
     /* the card for a change the agent wants to make */
-    .snkr-ai-plan {
-      margin-top: 14px; padding: 16px 18px; background: #fff; border: 1px solid var(--ai-border); border-radius: 14px;
-      box-shadow: 0 1px 2px rgba(10,13,18,0.04);
-    }
-    .snkr-ai-plan-head { display: flex; align-items: center; gap: 10px; font-size: 15px; color: var(--ai-ink); }
+    .snkr-ai-plan-group { display: flex; flex-direction: column; gap: 8px; margin-top: 14px; }
+    .snkr-ai-plan-group > .snkr-ai-plan { margin-top: 0; }
+    .snkr-ai-plan, .snkr-ai-draft { padding: 12px; background: #fff; border: 1px solid var(--ai-border); border-radius: 10px; }
+    .snkr-ai-plan { margin-top: 14px; }
+    .snkr-ai-plan-head { display: flex; align-items: center; gap: 8px; font-size: 14px; line-height: 20px; color: var(--ai-ink); }
     .snkr-ai-plan-head strong { font-weight: 600; }
     .snkr-ai-plan-icon { display: inline-flex; color: #DC6803; }
-    .snkr-ai-plan-bar { height: 6px; margin: 14px 0 4px; border-radius: 999px; background: var(--ai-step-bg); overflow: hidden; }
+    .snkr-ai-plan-icon svg { width: 16px; height: 16px; }
+    .snkr-ai-plan-quote {
+      margin: 8px 0 0; padding: 6px 10px; font-size: 13px; line-height: 18px; color: #414651; white-space: pre-wrap; overflow-wrap: anywhere;
+      background: #FAFAFA; border-left: 3px solid var(--snkr-ai-2); border-radius: 8px;
+    }
+    .snkr-ai-plan-quote:empty { display: none; }
+    .snkr-ai-plan-bar { height: 6px; margin: 12px 0 0; border-radius: 999px; background: var(--ai-border); overflow: hidden; }
     .snkr-ai-plan-bar[hidden] { display: none; }
     .snkr-ai-plan-bar i {
       display: block; height: 100%; border-radius: inherit; background: var(--snkr-ai-2);
-      transform: scaleX(0); transform-origin: left; transition: transform 0.4s ease;
+      transform: scaleX(0); transform-origin: left; transition: transform 0.5s ease;
     }
-    .snkr-ai-plan-steps { list-style: none; margin: 12px 0 0; padding: 0; }
-    .snkr-ai-plan-step { display: flex; align-items: flex-start; gap: 10px; padding: 5px 0; font-size: 14px; line-height: 22px; color: var(--ai-body); }
-    .snkr-ai-plan-mark {
-      flex: none; display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px;
-    }
-    .snkr-ai-plan-mark::before { content: ""; width: 5px; height: 5px; border-radius: 50%; background: var(--ai-subtle); }
+    .snkr-ai-plan-steps { list-style: none; margin: 8px 0 0; padding: 0; }
+    .snkr-ai-plan-step { display: flex; align-items: flex-start; gap: 8px; padding: 2px 0; font-size: 13px; line-height: 20px; color: #414651; }
+    .snkr-ai-plan-mark { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 4px; height: 20px; }
+    .snkr-ai-plan-mark::before { content: ""; width: 4px; height: 4px; border-radius: 50%; background: var(--ai-subtle); }
     .snkr-ai-plan-text { flex: 1; min-width: 0; }
-    .snkr-ai-plan-state { flex: none; font-size: 13px; color: var(--ai-muted); }
-    .snkr-ai-plan-step.running .snkr-ai-plan-mark::before {
-      width: 12px; height: 12px; background: none; border: 2px solid var(--ai-border); border-top-color: var(--snkr-ai-2);
+    .snkr-ai-plan-state { flex: none; font-size: 12px; white-space: nowrap; color: var(--ai-muted); }
+    /* confirmed: the lines become a checklist, ticked off as the work is done */
+    .snkr-ai-plan.is-confirmed .snkr-ai-plan-step { padding: 4px 0; color: var(--ai-subtle); }
+    .snkr-ai-plan.is-confirmed .snkr-ai-plan-mark { width: 20px; height: 20px; border: 1px solid var(--ai-border-strong); border-radius: 50%; box-sizing: border-box; }
+    .snkr-ai-plan.is-confirmed .snkr-ai-plan-mark::before { display: none; }
+    .snkr-ai-plan.is-confirmed .snkr-ai-plan-step.running { font-weight: 500; color: var(--ai-ink); }
+    .snkr-ai-plan.is-confirmed .snkr-ai-plan-step.running .snkr-ai-plan-mark { border: 0; background: var(--ai-chip-bg); }
+    .snkr-ai-plan.is-confirmed .snkr-ai-plan-step.running .snkr-ai-plan-mark::before {
+      display: block; width: 10px; height: 10px; background: none; border: 2px solid var(--ai-step-bg); border-top-color: var(--ai-ink);
       animation: snkr-ai-turn 0.8s linear infinite;
     }
-    .snkr-ai-plan-step.done .snkr-ai-plan-mark { border-radius: 50%; background: #ECFDF3; color: #079455; }
-    .snkr-ai-plan-step.done .snkr-ai-plan-mark::before, .snkr-ai-plan-step.failed .snkr-ai-plan-mark::before { display: none; }
-    .snkr-ai-plan-step.failed .snkr-ai-plan-mark { border-radius: 50%; background: #FEF3F2; }
+    .snkr-ai-plan-step.running .snkr-ai-plan-state { font-weight: 500; color: var(--ai-ink); }
+    .snkr-ai-plan.is-confirmed .snkr-ai-plan-step.done { color: #414651; }
+    .snkr-ai-plan.is-confirmed .snkr-ai-plan-step.done .snkr-ai-plan-mark { border: 0; background: #ECFDF3; color: #079455; }
+    .snkr-ai-plan-mark svg { width: 12px; height: 12px; }
+    .snkr-ai-plan.is-confirmed .snkr-ai-plan-step.failed { color: #B42318; }
+    .snkr-ai-plan.is-confirmed .snkr-ai-plan-step.failed .snkr-ai-plan-mark { border: 0; background: #FEF3F2; }
     .snkr-ai-plan-step.failed .snkr-ai-plan-state { color: #B42318; }
-    .snkr-ai-plan-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 16px; }
+    .snkr-ai-plan-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
     .snkr-ai-plan-actions button {
-      height: 38px; padding: 0 16px; font: inherit; font-size: 14px; font-weight: 600; border-radius: 10px; cursor: pointer;
-      transition: background-color 0.12s ease, filter 0.12s ease;
+      height: 36px; padding: 0 14px; font: inherit; font-size: 14px; font-weight: 600; border-radius: 8px; cursor: pointer;
+      transition: background-color 0.12s ease, filter 0.12s ease, opacity 0.12s ease;
     }
+    .snkr-ai-plan-actions button:disabled { opacity: 0.5; cursor: not-allowed; }
     .snkr-ai-plan-yes { color: #fff; background: var(--ai-ink); border: 1px solid var(--ai-ink); }
-    .snkr-ai-plan-yes:hover, .snkr-ai-plan-yes:focus-visible { filter: brightness(1.25); }
+    .snkr-ai-plan-yes:not(:disabled):hover, .snkr-ai-plan-yes:focus-visible { filter: brightness(1.25); }
     .snkr-ai-plan-no { color: var(--ai-ink); background: #fff; border: 1px solid var(--ai-border-strong); }
     .snkr-ai-plan-no:hover, .snkr-ai-plan-no:focus-visible { background: var(--ai-hover); }
     .snkr-ai-plan-foot {
-      display: flex; align-items: center; gap: 8px; margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--ai-border);
-      font-size: 14px; font-weight: 600; color: var(--ai-muted);
+      display: flex; align-items: center; gap: 6px; margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--ai-border);
+      font-size: 13px; font-weight: 500; color: var(--ai-muted);
     }
     .snkr-ai-plan-foot[hidden] { display: none; }
-    .snkr-ai-plan.is-confirmed .snkr-ai-plan-foot { color: #079455; }
+    .snkr-ai-plan.is-confirmed .snkr-ai-plan-foot { color: var(--ai-ink); }
+    .snkr-ai-plan.is-finished .snkr-ai-plan-foot { color: #079455; }
     .snkr-ai-plan.is-cancelled .snkr-ai-plan-step { color: var(--ai-subtle); }
+    /* a message the agent drafted, which the user can rewrite before it goes */
+    .snkr-ai-draft-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; font-weight: 500; color: var(--ai-muted); }
+    .snkr-ai-draft-head > span:first-child { display: inline-flex; align-items: center; gap: 6px; }
+    .snkr-ai-draft-count { font-variant-numeric: tabular-nums; }
+    .snkr-ai-draft-count.is-over { color: #D92D20; }
+    .snkr-ai-draft-text {
+      display: block; box-sizing: border-box; width: 100%; margin-top: 8px; padding: 8px; resize: none;
+      font: inherit; font-size: 14px; line-height: 20px; color: var(--ai-ink);
+      background: #FAFAFA; border: 1px solid var(--ai-border); border-radius: 8px; outline: none; transition: border-color 0.12s ease, background-color 0.12s ease;
+    }
+    .snkr-ai-draft-text:focus { background: #fff; border-color: var(--snkr-ai-2); }
+    .snkr-ai-draft-sent { margin: 8px 0 0; font-size: 14px; line-height: 20px; color: var(--ai-ink); white-space: pre-wrap; overflow-wrap: anywhere; }
+    .snkr-ai-draft-hint { margin: 6px 0 0; font-size: 12px; color: var(--ai-muted); }
+    .snkr-ai-draft-hint:empty { display: none; }
     .snkr-ai-step.done i {
       border: 0; animation: none; background: var(--ai-step-bg);
       -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 6.2l2.2 2.2 4.8-4.8' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / 12px no-repeat;
@@ -1493,8 +1716,32 @@
 
     /* footer: categories, composer, disclaimer */
     .snkr-assistant #snkr-footer { padding: 10px 16px 12px; border-top-color: var(--ai-border); }
-    #snkr-ai-cats { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
-    #snkr-ai-cats:empty { display: none; }
+    /* the page the question is about: follows the page you are on, and can be taken off */
+    #snkr-ai-ctx:empty { display: none; }
+    .snkr-ai-ctx {
+      display: flex; align-items: center; gap: 6px; margin-bottom: 6px; padding: 4px 4px 4px 10px;
+      font-size: 13px; line-height: 18px; color: #535862; background: #F5F5F5; border-radius: 10px;
+    }
+    .snkr-ai-ctx > svg { flex: none; color: var(--ai-muted); }
+    .snkr-ai-ctx-pill {
+      display: inline-flex; align-items: center; gap: 6px; min-width: 0; padding: 2px 8px 2px 6px; font-weight: 500;
+      color: var(--ai-ink); background: #fff; border: 1px solid #D9D6FE; border-radius: 6px;
+    }
+    .snkr-ai-ctx-pill span, .snkr-ai-ctx-add span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+    .snkr-ai-ctx-pill .snkr-ai-ic svg { width: 14px; height: 14px; }
+    .snkr-ai-ctx-x {
+      flex: none; display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; margin-left: auto; padding: 0;
+      color: var(--ai-muted); background: transparent; border: 0; border-radius: 6px; cursor: pointer;
+    }
+    .snkr-ai-ctx-x:hover, .snkr-ai-ctx-x:focus-visible { color: var(--ai-ink); background: var(--ai-border); }
+    .snkr-ai-ctx-add {
+      display: flex; align-items: center; gap: 6px; max-width: 100%; height: 34px; margin-bottom: 6px; padding: 0 10px;
+      font: inherit; font-size: 13px; font-weight: 500; color: var(--ai-muted); background: transparent;
+      border: 1px dashed var(--ai-border-strong); border-radius: 10px; cursor: pointer;
+    }
+    .snkr-ai-ctx-add:hover, .snkr-ai-ctx-add:focus-visible { color: var(--ai-ink); background: var(--ai-hover); border-color: #A4A7AE; }
+    .snkr-ai-ctx-add svg { flex: none; }
+    .snkr-assistant .snkr-ctx-bar { display: none !important; }
     .snkr-ai-cat {
       display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 12px 0 10px;
       font: inherit; font-size: 13px; font-weight: 500; color: var(--ai-body); cursor: pointer; outline: none;
@@ -1561,6 +1808,7 @@
       width: 100%; height: 100%; border: 0; border-radius: 0; box-shadow: none; animation: none;
     }
     .snkr-embedded #snkr-expand-btn { display: none; }
+    .snkr-embedded #snkr-ai-drawer { border-radius: 0; }
   `;
 
   // ─── Icons ────────────────────────────────────────────────────────────────────
@@ -1680,9 +1928,20 @@
     for (var i = 0; i < pages.length && out.length < 100; i++) {
       var p = pages[i];
       if (!p || typeof p.path !== "string" || !PAGE_PATH.test(p.path) || !p.title) continue;
-      out.push({ path: p.path, title: String(p.title).slice(0, 80), description: String(p.description || "").slice(0, 200) });
+      var page = { path: p.path, title: String(p.title).slice(0, 80), description: String(p.description || "").slice(0, 200) };
+      // The part of the app the page is in ("Operations"), for the context chip
+      if (p.section) page.section = String(p.section).slice(0, 40);
+      out.push(page);
     }
     return out;
+  }
+
+  // A list of ids kept in this browser (nothing when storage is off)
+  function readList(key) {
+    try {
+      var list = JSON.parse(localStorage.getItem(key) || "[]");
+      return Array.isArray(list) ? list.filter(function (x) { return typeof x === "string"; }) : [];
+    } catch (_) { return []; }
   }
 
   function resolveContainer(c) {
@@ -2450,7 +2709,9 @@
       if (isOperator) {
         self._fillBubble(self._row("agent"), m.content, "md", true);
       } else {
-        self._fillBubble(self._row(isUser ? "user" : "agent"), m.content, isUser ? "text" : "md", false);
+        var bubble = self._row(isUser ? "user" : "agent");
+        self._fillBubble(bubble, m.content, isUser ? "text" : "md", false);
+        if (isUser) self._userContext(bubble, m.context);
       }
     });
   };
@@ -2458,6 +2719,7 @@
   // The signed-in user's past conversations from the server (the same list the mobile apps
   // show), in the history overlay. Picking one opens it.
   Widget.prototype._openServerHistory = function () {
+    if (this._assistant) { this._openAiDrawer(); return; }
     var self = this;
     var body = this._histBody;
     var note = function (key) {
@@ -2495,6 +2757,115 @@
         });
       })
       .catch(function () { note("no_previous_conversations"); });
+  };
+
+  // Recent chats in the assistant layout: a drawer from the left, grouped by day, each with the page it was
+  // asked about, and a way to delete one.
+  Widget.prototype._openAiDrawer = function () {
+    var self = this;
+    var drawer = this._aiDrawer;
+    if (!drawer) {
+      drawer = this._aiDrawer = document.createElement("aside");
+      drawer.id = "snkr-ai-drawer";
+      drawer.setAttribute("aria-label", this._t("recent_chats"));
+      drawer.innerHTML =
+        '<div class="snkr-ai-dr-head"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>' +
+        '<h3></h3><button type="button" class="snkr-ai-hdr-btn">' + X_ICON + '</button></div>' +
+        '<div class="snkr-ai-dr-new"><button type="button"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg><span></span></button></div>' +
+        '<div class="snkr-ai-dr-body"></div>';
+      drawer.querySelector("h3").textContent = this._t("recent_chats");
+      var close = drawer.querySelector(".snkr-ai-dr-head button");
+      close.setAttribute("aria-label", this._t("ai_close_chats"));
+      close.title = this._t("ai_close_chats");
+      close.addEventListener("click", function (e) { e.stopPropagation(); self._closeAiDrawer(); });
+      drawer.querySelector(".snkr-ai-dr-new span").textContent = this._t("new_chat");
+      drawer.querySelector(".snkr-ai-dr-new button").addEventListener("click", function (e) {
+        e.stopPropagation();
+        self._closeAiDrawer();
+        if (!self.streaming) self._newChat();
+      });
+      drawer.addEventListener("keydown", function (e) {
+        if (e.key === "Escape") { e.stopPropagation(); self._closeAiDrawer(); }
+      });
+      var scrim = this._aiScrim = document.createElement("div");
+      scrim.id = "snkr-ai-scrim";
+      scrim.addEventListener("click", function (e) { e.stopPropagation(); self._closeAiDrawer(); });
+      this._panel.appendChild(drawer);
+      this._panel.appendChild(scrim);
+    }
+    var body = drawer.querySelector(".snkr-ai-dr-body");
+    body.innerHTML = "";
+    drawer.classList.add("open");
+    drawer.querySelector(".snkr-ai-dr-head button").focus();
+    var empty = function () {
+      body.innerHTML = '<p class="snkr-ai-dr-empty"></p>';
+      body.firstChild.textContent = self._t("ai_no_chats");
+    };
+    fetch(this.apiUrl + "/widgets/sessions?page_size=30", { headers: this._authHeaders() })
+      .then(function (res) { return res.ok ? res.json() : null; })
+      .then(function (json) {
+        var payload = (json && json.data) || json || {};
+        var sessions = (Array.isArray(payload.sessions) ? payload.sessions : []).filter(function (s) { return s && s.id; });
+        if (!sessions.length) { empty(); return; }
+        var today = new Date().toDateString();
+        var groups = [{ label: self._t("ai_today"), items: [] }, { label: self._t("ai_earlier"), items: [] }];
+        sessions.forEach(function (s) {
+          var at = Date.parse(s.last_activity_at || s.created_at) || 0;
+          groups[new Date(at).toDateString() === today ? 0 : 1].items.push({ s: s, at: at });
+        });
+        body.innerHTML = "";
+        groups.forEach(function (g) {
+          if (!g.items.length) return;
+          var head = document.createElement("div");
+          head.className = "snkr-ai-dr-group";
+          head.textContent = g.label;
+          var ul = document.createElement("ul");
+          ul.className = "snkr-ai-dr-list";
+          g.items.forEach(function (it) {
+            var s = it.s;
+            var title = s.first_message || self._t("conversation");
+            var li = document.createElement("li");
+            li.className = "snkr-ai-dr-row" + (s.id === self.conversationId ? " is-current" : "");
+            li.innerHTML = '<button type="button" class="snkr-ai-dr-open"><span class="snkr-ai-dr-title"></span><span class="snkr-ai-dr-meta"></span></button>' +
+              '<button type="button" class="snkr-ai-dr-del">' + X_ICON + '</button>';
+            li.querySelector(".snkr-ai-dr-title").textContent = title;
+            li.querySelector(".snkr-ai-dr-meta").textContent = (s.context ? s.context + " · " : "") + self._ago(it.at);
+            li.querySelector(".snkr-ai-dr-open").addEventListener("click", function (e) {
+              e.stopPropagation();
+              self._closeAiDrawer();
+              if (s.id !== self.conversationId) self._openServerConversation(s.id);
+            });
+            var del = li.querySelector(".snkr-ai-dr-del");
+            del.setAttribute("aria-label", self._t("ai_delete_chat", { title: title }));
+            del.title = self._t("ai_delete_chat", { title: title });
+            del.addEventListener("click", function (e) {
+              e.stopPropagation();
+              del.disabled = true;
+              fetch(self.apiUrl + "/widgets/sessions/" + encodeURIComponent(s.id), { method: "DELETE", headers: self._authHeaders() })
+                .then(function (res) {
+                  del.disabled = false;
+                  if (!res.ok) return;
+                  ul.removeChild(li);
+                  if (!ul.children.length) { body.removeChild(head); body.removeChild(ul); }
+                  if (!body.querySelector(".snkr-ai-dr-row")) empty();
+                  if (s.id === self.conversationId && !self.streaming) self._newChat();
+                })
+                .catch(function () { del.disabled = false; });
+            });
+            ul.appendChild(li);
+          });
+          body.appendChild(head);
+          body.appendChild(ul);
+        });
+      })
+      .catch(empty);
+  };
+
+  Widget.prototype._closeAiDrawer = function () {
+    if (!this._aiDrawer || !this._aiDrawer.classList.contains("open")) return;
+    this._aiDrawer.classList.remove("open");
+    var hist = this._shadow.getElementById("snkr-ai-hist");
+    if (hist) hist.focus();
   };
 
   Widget.prototype._openServerConversation = function (conversationId) {
@@ -2653,6 +3024,7 @@
   Widget.prototype._setPageContext = function (context) {
     this._pageContext = context || null;
     this._hasCustomContext = !!context;
+    this._ctxOff = false;
     this._ctxBarOpen = false; // start collapsed on every new context
     this._syncContextBar();
   };
@@ -2660,11 +3032,99 @@
   Widget.prototype._clearPageContext = function () {
     this._pageContext = this._basePageContext();
     this._hasCustomContext = false;
+    this._ctxOff = false;
     this._ctxBarOpen = false;
     this._syncContextBar();
   };
 
+  // The page the panel is beside, from the host's pages: the longest path the address starts with.
+  Widget.prototype._currentPage = function () {
+    var here = [location.pathname, location.hash.replace(/^#!?/, "")];
+    var best = null;
+    (this._pages || []).forEach(function (p) {
+      var hit = here.some(function (h) {
+        return h === p.path || (p.path !== "/" && h.indexOf(p.path.replace(/\/$/, "") + "/") === 0);
+      });
+      if (hit && (!best || p.path.length > best.path.length)) best = p;
+    });
+    return best;
+  };
+
+  // What the context chip shows: "Trips | Trip 4411" on a record (the host's setContext label or summary),
+  // "Operations | Tasks" on a page of a section, else the page's name. Null when there is nothing to name.
+  Widget.prototype._aiContext = function () {
+    var ctx = this._hasCustomContext ? this._pageContext : null;
+    var page = this._currentPage();
+    var detail = ctx ? String(ctx.label || _contextLabel(ctx, this._t.bind(this))).slice(0, 80) : "";
+    if (!page && !detail) return null;
+    var title = page ? page.title : detail;
+    var label = page && detail ? page.title + " | " + detail
+      : page && page.section && page.section !== page.title ? page.section + " | " + page.title
+      : title;
+    return { title: title, label: label };
+  };
+
+  Widget.prototype._renderContextChip = function () {
+    var slot = this._aiCtx;
+    if (!slot) return;
+    var self = this;
+    var ctx = this._aiContext();
+    slot.innerHTML = "";
+    this._input.placeholder = ctx && !this._ctxOff ? this._t("ai_ask_about", { title: ctx.title }) : this._cfg.placeholder || this._t("message_placeholder");
+    if (!ctx) return;
+    var plus = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>';
+    if (this._ctxOff) {
+      var add = document.createElement("button");
+      add.type = "button";
+      add.className = "snkr-ai-ctx-add";
+      add.innerHTML = plus + "<span></span>";
+      add.querySelector("span").textContent = this._t("ai_add_context", { label: ctx.label });
+      add.addEventListener("click", function (e) {
+        e.stopPropagation();
+        self._ctxOff = false;
+        self._renderContextChip();
+        var x = slot.querySelector(".snkr-ai-ctx-x");
+        if (x) x.focus();
+      });
+      slot.appendChild(add);
+      return;
+    }
+    var chip = document.createElement("div");
+    chip.className = "snkr-ai-ctx";
+    chip.innerHTML = AI_PIN + '<span></span><span class="snkr-ai-ctx-pill">' + aiIcon("pin") + '<span></span></span>' +
+      '<button type="button" class="snkr-ai-ctx-x">' + I.xsm + '</button>';
+    chip.querySelector("span").textContent = this._t("ai_context");
+    var pill = chip.querySelector(".snkr-ai-ctx-pill");
+    pill.title = ctx.label;
+    pill.querySelector("span:last-child").textContent = ctx.label;
+    var x = chip.querySelector(".snkr-ai-ctx-x");
+    x.title = this._t("ai_remove_context");
+    x.setAttribute("aria-label", this._t("ai_remove_context"));
+    x.addEventListener("click", function (e) {
+      e.stopPropagation();
+      self._ctxOff = true;
+      self._renderContextChip();
+      var back = slot.querySelector(".snkr-ai-ctx-add");
+      if (back) back.focus();
+    });
+    slot.appendChild(chip);
+  };
+
+  // The page context sent with a question: none when the user took the page off, and the chip's label with it
+  // (kept with the question, for its label in the chat and in recent chats)
+  Widget.prototype._contextToSend = function () {
+    if (!this._assistant) return this._pageContext || undefined;
+    if (this._ctxOff) return undefined;
+    var ctx = this._aiContext();
+    var out = {};
+    var base = this._pageContext || {};
+    Object.keys(base).forEach(function (k) { out[k] = base[k]; });
+    if (ctx) out.label = ctx.label;
+    return out;
+  };
+
   Widget.prototype._syncContextBar = function () {
+    if (this._assistant) this._renderContextChip();
     if (!this._ctxBars) return; // called before _mount() finished wiring refs
     var ctx = this._hasCustomContext ? this._pageContext : null;
     var label = _contextLabel(ctx, this._t.bind(this));
@@ -3514,6 +3974,8 @@
       accents: accents,
       categories: (a.categories || []).filter(function (c) { return c && c.id && c.label; }),
       active: null,
+      // topics the user has switched from how they come (a chip hidden, a "more" one pinned), in this browser
+      switched: readList("snkr-topics:" + this.widgetId),
     };
     this._panel.classList.add("snkr-assistant");
     this._host.style.setProperty("--snkr-ai-grad", "linear-gradient(135deg," + accents.join(",") + ")");
@@ -3576,16 +4038,25 @@
       this._aiWelcome = document.createElement("div");
       this._aiWelcome.id = "snkr-ai-welcome";
       this._body.insertBefore(this._aiWelcome, this._messages);
-      this._aiCats = document.createElement("div");
-      this._aiCats.id = "snkr-ai-cats";
+      this._aiCtx = document.createElement("div");
+      this._aiCtx.id = "snkr-ai-ctx";
       var inputBox = sh.getElementById("snkr-input-box");
-      inputBox.parentNode.insertBefore(this._aiCats, inputBox);
+      inputBox.parentNode.insertBefore(this._aiCtx, inputBox);
+      // the menu of topics closes on a press anywhere else, in the panel or on the page
+      document.addEventListener("click", function (e) {
+        if (!self._aiMenuOpen) return;
+        var inside = (e.composedPath ? e.composedPath() : [e.target]).some(function (n) {
+          return n.classList && n.classList.contains("snkr-ai-topics");
+        });
+        if (!inside) { self._aiMenuOpen = false; self._renderTopics(); }
+      });
       this._aiDisclaimer = document.createElement("p");
       this._aiDisclaimer.id = "snkr-ai-disclaimer";
       inputBox.parentNode.appendChild(this._aiDisclaimer);
     }
     this._aiDisclaimer.textContent = a.disclaimer || "";
     this._renderWelcome();
+    this._syncContextBar();
     if (this._isOpen) this._showChat();
   };
 
@@ -3689,6 +4160,9 @@
 
   var SHIELD_ICON = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-3.5 8-10V5l-8-3-8 3v7c0 6.5 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>';
   var CHECK_ICON = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>';
+  var X_ICON = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>';
+  var MESSAGE_ICON = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><path d="M8 9h8M8 13h5"/></svg>';
+  var AI_PIN = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 21s-7-6.1-7-11.5A7 7 0 0 1 19 9.5C19 14.9 12 21 12 21z"/><circle cx="12" cy="9.5" r="2.5"/></svg>';
 
   // The plan step a tool call carries out: the step number it starts with ("2. …"), or else the step that
   // shares most of its words with the call's description.
@@ -3724,16 +4198,20 @@
 
   // The card for a change the agent wants to make: its title, the steps and the agent's confirm label.
   // Confirming sends "Confirmed: <title>" (no chat bubble) and the card then ticks each step off as the
-  // tool call doing it finishes; cancelling sends "Cancelled: <title>".
+  // tool call doing it finishes; cancelling sends "Cancelled: <title>". When the change sends a message, a
+  // draft of it comes first, which the user can rewrite; the card quotes it and a confirmation carries it.
   Widget.prototype._planCard = function (plan) {
     var self = this;
     var title = String(plan.title || "");
     var stepsText = Array.isArray(plan.steps) ? plan.steps : [];
+    var limit = parseInt(plan.message_limit, 10) || 0;
+    var draft = typeof plan.message === "string" && plan.message.trim() ? this._draftCard(plan.message, limit) : null;
     var card = document.createElement("div");
     card.className = "snkr-ai-plan";
     card.innerHTML =
       '<div class="snkr-ai-plan-head"><span class="snkr-ai-plan-icon">' + SHIELD_ICON + '</span><strong></strong></div>' +
-      '<div class="snkr-ai-plan-bar" hidden><i></i></div>' +
+      '<p class="snkr-ai-plan-quote"></p>' +
+      '<div class="snkr-ai-plan-bar" hidden role="progressbar" aria-valuemin="0"><i></i></div>' +
       '<ul class="snkr-ai-plan-steps"></ul>' +
       '<div class="snkr-ai-plan-actions"><button type="button" class="snkr-ai-plan-yes"></button>' +
       '<button type="button" class="snkr-ai-plan-no"></button></div>' +
@@ -3755,19 +4233,41 @@
     yes.textContent = String(plan.confirm_label || title);
     no.textContent = this._t("ai_cancel");
     var running = {};
+    var quote = card.querySelector(".snkr-ai-plan-quote");
+    bar.setAttribute("aria-valuemax", String(items.length));
+    if (draft) {
+      var sync = function () {
+        var text = draft.text();
+        quote.textContent = text;
+        yes.disabled = !text.trim() || (limit > 0 && text.length > limit);
+      };
+      draft.onChange = sync;
+      sync();
+    }
 
+    var setFoot = function (icon, text, finished) {
+      foot.innerHTML = icon + "<span></span>";
+      foot.querySelector("span").textContent = text;
+      card.classList.toggle("is-finished", !!finished);
+    };
     var progress = function () {
       var finished = items.filter(function (i) { return i.done; }).length;
       bar.querySelector("i").style.transform = "scaleX(" + (items.length ? finished / items.length : 0) + ")";
+      bar.setAttribute("aria-valuenow", String(finished));
+      if (finished >= items.length) setFoot(CHECK_ICON, self._t("ai_confirmed"), true);
+      else setFoot("", self._t("ai_working", { n: finished + 1, total: items.length }), false);
     };
     var tracker = {
       start: function (description, key) {
         var match = planStepFor(items, description);
         if (!match) return false;
         match.el.classList.add("running");
+        match.el.querySelector(".snkr-ai-plan-state").textContent = self._t("ai_step_running");
         running[key] = match;
         return true;
       },
+      // the run that carried the plan out is over
+      end: function () { setFoot(CHECK_ICON, self._t("ai_confirmed"), true); },
       finish: function (key, failed) {
         var item = running[key];
         if (!item) return false;
@@ -3783,23 +4283,73 @@
     };
 
     var answer = function (confirmed) {
-      if (self.streaming) return;
+      if (self.streaming || (confirmed && yes.disabled)) return;
       card.classList.add(confirmed ? "is-confirmed" : "is-cancelled");
       card.querySelector(".snkr-ai-plan-actions").remove();
       foot.hidden = false;
-      foot.innerHTML = (confirmed ? CHECK_ICON : "") + "<span></span>";
-      foot.querySelector("span").textContent = self._t(confirmed ? "ai_confirmed" : "ai_cancelled");
+      var message = draft ? draft.lock(confirmed) : "";
       if (confirmed) {
         bar.hidden = false;
         progress();
+      } else {
+        setFoot(X_ICON, self._t("ai_cancelled"), false);
       }
       self._quietSend = true;
-      self._ask((confirmed ? "Confirmed: " : "Cancelled: ") + title);
+      self._ask((confirmed ? "Confirmed: " : "Cancelled: ") + title + (confirmed && message ? "\n\nMessage:\n" + message : ""));
       if (confirmed) self._plan = tracker;
     };
     yes.addEventListener("click", function (e) { e.stopPropagation(); answer(true); });
     no.addEventListener("click", function (e) { e.stopPropagation(); answer(false); });
-    return card;
+    if (!draft) return card;
+    var group = document.createElement("div");
+    group.className = "snkr-ai-plan-group";
+    group.appendChild(draft.el);
+    group.appendChild(card);
+    return group;
+  };
+
+  // A message the agent drafted: the user can rewrite it until the change is confirmed or cancelled.
+  Widget.prototype._draftCard = function (text, limit) {
+    var el = document.createElement("div");
+    el.className = "snkr-ai-draft";
+    el.innerHTML =
+      '<div class="snkr-ai-draft-head"><span>' + MESSAGE_ICON + '<span></span></span><span class="snkr-ai-draft-count"></span></div>' +
+      '<textarea class="snkr-ai-draft-text" rows="3"></textarea>' +
+      '<p class="snkr-ai-draft-hint"></p>';
+    el.querySelector(".snkr-ai-draft-head span span").textContent = this._t("ai_message");
+    var area = el.querySelector("textarea");
+    var count = el.querySelector(".snkr-ai-draft-count");
+    var hint = el.querySelector(".snkr-ai-draft-hint");
+    area.value = text.trim();
+    area.setAttribute("aria-label", this._t("ai_message"));
+    if (limit > 0) area.maxLength = limit;
+    hint.textContent = this._t("ai_draft_hint");
+    var self = this;
+    var api = {
+      el: el,
+      onChange: null,
+      text: function () { return area.value; },
+      // sent or not, the text stays as it was left
+      lock: function (sent) {
+        var final = area.value.trim();
+        var p = document.createElement("p");
+        p.className = "snkr-ai-draft-sent";
+        p.textContent = final;
+        area.parentNode.replaceChild(p, area);
+        hint.textContent = sent ? self._t("ai_draft_sent") : "";
+        return final;
+      },
+    };
+    var update = function () {
+      count.textContent = limit > 0 ? area.value.length + " / " + limit : String(area.value.length);
+      count.classList.toggle("is-over", limit > 0 && area.value.length > limit);
+      if (api.onChange) api.onChange();
+    };
+    area.addEventListener("input", update);
+    // typing in the draft is not typing a question
+    area.addEventListener("keydown", function (e) { e.stopPropagation(); });
+    update();
+    return api;
   };
 
   Widget.prototype._ask = function (text) {
@@ -3819,27 +4369,7 @@
     var newBtn = this._shadow.getElementById("snkr-ai-new");
     if (newBtn) newBtn.hidden = empty;
 
-    var cats = a.categories;
-    var active = cats.some(function (c) { return c.id === a.active; }) ? a.active : (cats[0] ? cats[0].id : "");
-
-    // Categories: quick filters for the starter questions
-    this._aiCats.innerHTML = "";
-    cats.forEach(function (c) {
-      var btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "snkr-ai-cat" + (c.id === active ? " is-active" : "");
-      btn.setAttribute("aria-pressed", c.id === active ? "true" : "false");
-      btn.innerHTML = aiIcon(c.icon) + esc(c.label);
-      btn.addEventListener("click", function (e) {
-        e.stopPropagation();
-        a.active = c.id;
-        // with a chat open, a category takes you back to its starter questions
-        if (self._messages.querySelector(".snkr-row") && !self.streaming) self._newChat();
-        else self._renderWelcome();
-      });
-      self._aiCats.appendChild(btn);
-    });
-    if (!empty) return;
+    if (!empty) { this._aiMenuOpen = false; return; }
 
     var first = String((this._user && this._user.name) || "").trim().split(/\s+/)[0] || "";
     // A greeting with {name} needs a name; without one, the plain greeting is used.
@@ -3850,8 +4380,135 @@
       '<div class="snkr-ai-hero">' + this._mark() + '</div>' +
       '<h3 class="snkr-ai-greet">' + esc(greeting) + '</h3>' +
       '<p class="snkr-ai-sub">' + esc(a.subtitle || this._t("ai_subtitle")) + '</p>' +
+      '<div class="snkr-ai-topics"></div>' +
       '<div class="snkr-ai-starters"></div>';
-    var list = this._aiWelcome.querySelector(".snkr-ai-starters");
+    this._renderTopics();
+    this._renderStarters();
+  };
+
+  // The topic in use: the one picked, else the first chip
+  Widget.prototype._aiActiveTopic = function () {
+    var a = this._assistant;
+    var cats = a.categories;
+    if (cats.some(function (c) { return c.id === a.active; })) return a.active;
+    var first = cats.filter(this._aiPinned.bind(this))[0] || cats[0];
+    return first ? first.id : "";
+  };
+
+  // A topic is a chip as it comes (a "more" one is not), unless the user switched it
+  Widget.prototype._aiPinned = function (c) {
+    return !c.more !== (this._assistant.switched.indexOf(c.id) !== -1);
+  };
+
+  // The chips (the pinned topics, and the one in use), then the "+" with every topic
+  Widget.prototype._renderTopics = function () {
+    var a = this._assistant;
+    var row = this._aiWelcome && this._aiWelcome.querySelector(".snkr-ai-topics");
+    if (!a || !row) return;
+    var self = this;
+    var cats = a.categories;
+    var active = this._aiActiveTopic();
+    var pick = function (id) {
+      a.active = id;
+      self._aiMenuOpen = false;
+      self._renderTopics();
+      self._renderStarters();
+    };
+    row.innerHTML = "";
+    if (!cats.length) return;
+    cats.forEach(function (c) {
+      if (!self._aiPinned(c) && c.id !== active) return;
+      var btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "snkr-ai-cat" + (c.id === active ? " is-active" : "");
+      btn.setAttribute("aria-pressed", c.id === active ? "true" : "false");
+      btn.innerHTML = aiIcon(c.icon) + esc(c.label);
+      btn.addEventListener("click", function (e) { e.stopPropagation(); pick(c.id); });
+      row.appendChild(btn);
+    });
+
+    var more = document.createElement("button");
+    more.type = "button";
+    more.className = "snkr-ai-more";
+    more.title = this._aiMenuOpen ? "" : this._t("ai_more_topics");
+    more.setAttribute("aria-label", this._t("ai_more_topics"));
+    more.setAttribute("aria-haspopup", "true");
+    more.setAttribute("aria-expanded", this._aiMenuOpen ? "true" : "false");
+    more.innerHTML = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>';
+    more.addEventListener("click", function (e) {
+      e.stopPropagation();
+      self._aiMenuOpen = !self._aiMenuOpen;
+      self._renderTopics();
+      if (self._aiMenuOpen) {
+        var firstRow = row.querySelector(".snkr-ai-menu-pick");
+        if (firstRow) firstRow.focus();
+      }
+    });
+    row.appendChild(more);
+    if (!this._aiMenuOpen) return;
+
+    var counts = {};
+    (this._cfg.suggestions || []).forEach(function (s) {
+      if (s && s.category) counts[s.category] = (counts[s.category] || 0) + 1;
+    });
+    var menu = document.createElement("div");
+    menu.className = "snkr-ai-menu";
+    menu.innerHTML = '<div class="snkr-ai-menu-head"><span></span><span></span></div><ul></ul>';
+    menu.querySelector(".snkr-ai-menu-head span").textContent = this._t("ai_topics");
+    menu.querySelector(".snkr-ai-menu-head span + span").textContent = this._t("ai_show_as_chip");
+    var ul = menu.querySelector("ul");
+    cats.forEach(function (c) {
+      var li = document.createElement("li");
+      var n = counts[c.id] || 0;
+      var open = document.createElement("button");
+      open.type = "button";
+      open.className = "snkr-ai-menu-pick" + (c.id === active ? " is-active" : "");
+      open.innerHTML = aiIcon(c.icon) + '<span class="snkr-ai-menu-label">' + esc(c.label) + '</span>' +
+        '<span class="snkr-ai-menu-count">' + esc(n === 1 ? self._t("ai_guide") : self._t("ai_guides", { n: n })) + '</span>';
+      open.addEventListener("click", function (e) { e.stopPropagation(); pick(c.id); });
+      var pin = document.createElement("button");
+      pin.type = "button";
+      pin.className = "snkr-ai-menu-pin";
+      var pinned = self._aiPinned(c);
+      pin.setAttribute("aria-pressed", pinned ? "true" : "false");
+      pin.setAttribute("aria-label", self._t("ai_pin_topic", { label: c.label }));
+      pin.innerHTML = '<span>' + (pinned ? CHECK_ICON : "") + '</span>';
+      pin.addEventListener("click", function (e) {
+        e.stopPropagation();
+        var at = a.switched.indexOf(c.id);
+        if (at === -1) a.switched.push(c.id); else a.switched.splice(at, 1);
+        try { localStorage.setItem("snkr-topics:" + self.widgetId, JSON.stringify(a.switched)); } catch (_) {}
+        self._renderTopics();
+        var again = row.querySelectorAll(".snkr-ai-menu-pin")[cats.indexOf(c)];
+        if (again) again.focus();
+      });
+      li.appendChild(open);
+      li.appendChild(pin);
+      ul.appendChild(li);
+    });
+    menu.addEventListener("keydown", function (e) {
+      if (e.key !== "Escape") return;
+      e.stopPropagation();
+      self._aiMenuOpen = false;
+      self._renderTopics();
+      var plus = row.querySelector(".snkr-ai-more");
+      if (plus) plus.focus();
+    });
+    row.appendChild(menu);
+    // the list opens below the chips: scroll the welcome so all of it shows (layout offsets, so the opening
+    // animation's scale does not count)
+    var welcome = this._aiWelcome;
+    var bottom = row.offsetTop + menu.offsetTop + menu.offsetHeight + 12;
+    if (bottom > welcome.scrollTop + welcome.clientHeight) welcome.scrollTop = bottom - welcome.clientHeight;
+  };
+
+  // The starter questions of the topic in use
+  Widget.prototype._renderStarters = function () {
+    var list = this._aiWelcome && this._aiWelcome.querySelector(".snkr-ai-starters");
+    if (!list) return;
+    var self = this;
+    var active = this._aiActiveTopic();
+    list.innerHTML = "";
     (this._cfg.suggestions || []).forEach(function (s) {
       if (!s || typeof s !== "object") return;
       if (active && s.category && s.category !== active) return;
@@ -3868,6 +4525,11 @@
 
   // Turn links that stand on a line of their own into buttons below the answer.
   Widget.prototype._decorateAnswer = function (bubble, arriving) {
+    var self = this;
+    Array.prototype.forEach.call(bubble.querySelectorAll(".snkr-tb-foot[data-rows]"), function (foot) {
+      var n = parseInt(foot.getAttribute("data-rows"), 10) || 0;
+      foot.textContent = n === 1 ? self._t("ai_row") : self._t("ai_rows", { n: n });
+    });
     var actions = [];
     var questions = [];
     // With a page list from the host, an in-app link must be one of its pages; any other is left as text.
@@ -4064,10 +4726,21 @@
     return this._row("agent");
   };
 
-  Widget.prototype._addUser = function (text) {
+  Widget.prototype._addUser = function (text, context) {
     var b = this._row("user");
     b.textContent = text;
     b._snkrRaw = { text: String(text || ""), fmt: "text" };
+    this._userContext(b, context);
+  };
+
+  // The page a question was asked about, above it (assistant layout)
+  Widget.prototype._userContext = function (bubble, context) {
+    if (!this._assistant || !context) return;
+    var label = document.createElement("span");
+    label.className = "snkr-ai-uctx";
+    label.innerHTML = AI_PIN.replace(/width="16" height="16"/, 'width="12" height="12"') + "<span></span>";
+    label.querySelector("span").textContent = String(context);
+    bubble.insertBefore(label, bubble.firstChild);
   };
 
   Widget.prototype._addError = function (text) {
@@ -4126,8 +4799,9 @@
 
     this._input.value = "";
     this._input.style.height = "auto";
+    var pageContext = this._contextToSend();
     if (this._quietSend) this._quietSend = false;
-    else this._addUser(text);
+    else this._addUser(text, pageContext && pageContext.label);
 
     var self = this;
     this._typingEl = this._typing();
@@ -4169,7 +4843,7 @@
           user_hash: this._userHash || undefined,
           identity_token: this._identityToken || undefined,
           session_token: this._sessionToken || undefined,
-          page_context: this._pageContext || undefined,
+          page_context: pageContext,
           pages: this._assistant && this._pages.length ? this._pages : undefined,
         }),
       });
@@ -4322,6 +4996,7 @@
       answerBubble = cardBubble;
     }
     // A confirmed plan only follows the run that carries it out
+    if (this._plan && this._plan.end) this._plan.end();
     this._plan = null;
     // What the agent did stays above its answer
     this._aiStepsFinish(answerBubble);
@@ -4633,7 +5308,7 @@
     // Replace the list of pages the assistant may link to, e.g. after the user's permissions change.
     setPages: function (id, pages) {
       var w = this._i[id];
-      if (w) w._pages = normalizePages(pages);
+      if (w) { w._pages = normalizePages(pages); w._syncContextBar(); }
     },
     setContext: function (id, context) {
       var w = this._i[id];

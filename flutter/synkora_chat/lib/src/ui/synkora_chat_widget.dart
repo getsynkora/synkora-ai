@@ -11,6 +11,7 @@ import '../client/synkora_client.dart';
 import '../controller/synkora_chat_controller.dart';
 import '../l10n/synkora_chat_strings.dart';
 import '../theme/chat_text_styles.dart';
+import 'markdown_segments.dart';
 import 'message_bubble.dart';
 // suggestion_chips.dart intentionally kept for custom emptyStateWidget use
 

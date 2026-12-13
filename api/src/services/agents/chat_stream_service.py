@@ -125,7 +125,12 @@ ASSISTANT_LAYOUT_PROMPT = (
     "written as the user would ask them, each on a line of its own in this form: - [Question?](#ask)\n"
     "- If you cannot help with the request, say so in one sentence and list up to five questions you can "
     "answer, in the same - [Question?](#ask) form.\n"
-    "- Do not use headings or tables unless the user asks for detail."
+    "- Do not use headings unless the user asks for detail.\n"
+    "- When the answer is a list of records (riders, trips, invoices and the like), show them as a markdown table "
+    "with a few short columns. Put a second detail in the same cell after <br>, for example Jane Doe<br>jane@example.com. "
+    "Write a status in backticks, for example `Overdue`. Write a share as a percentage, for example 42%. "
+    "Right-align number columns (---:). If you show only some of the records, say how many there are in all, "
+    "for example 'Showing 10 of 240', in the sentence before the table."
 )
 
 # Added for assistant-layout widgets with "Ask before making changes" (theme_config confirm_changes).
@@ -135,7 +140,8 @@ CONFIRM_CHANGES_PROMPT = (
     "request_confirmation with a short title, each change as a step and the confirm button label, then stop: "
     "write one short sentence saying what will change, with no links or follow-up questions. Make the change "
     "only after the user replies 'Confirmed: …'. If they reply 'Cancelled: …', make no change and say so in one "
-    "sentence. Questions and look-ups need no confirmation."
+    "sentence. Questions and look-ups need no confirmation. When the change sends a message, pass its full text as "
+    "message: the user sees it as a draft they can edit."
 )
 
 # Added for assistant-layout widgets with "Show each step while working" (theme_config show_steps).

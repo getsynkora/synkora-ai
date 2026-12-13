@@ -134,6 +134,10 @@ class _AssistantLayoutState extends State<_AssistantLayout> {
   final _focus = FocusNode();
   String? _activeCategory;
   String? _pendingText;
+  // the "+" list of every topic, opened under the chips
+  final _topicsMenu = OverlayPortalController();
+  final _topicsLink = LayerLink();
+  final _topicsGroup = Object();
   bool _scrollPending = false;
 
   SynkoraChatController get _c => widget.controller;
@@ -200,35 +204,51 @@ class _AssistantLayoutState extends State<_AssistantLayout> {
     _focus.requestFocus();
   }
 
-  // Past conversations in a sheet; picking one opens it here.
+  // Recent chats in a drawer from the left edge; picking one opens it here.
   Future<void> _openHistory() async {
     _focus.unfocus();
     unawaited(_c.loadSessions());
-    final picked = await showModalBottomSheet<String>(
+    final picked = await showGeneralDialog<String>(
       context: context,
-      backgroundColor: Colors.white,
-      isScrollControlled: true,
-      shape: const RoundedRectangleBorder(
-          borderRadius: BorderRadius.vertical(top: Radius.circular(16))),
-      builder: (_) => _HistorySheet(controller: _c),
+      barrierDismissible: true,
+      barrierLabel: SynkoraChatStrings.of(context).close,
+      barrierColor: const Color(0x33181D27),
+      transitionDuration: const Duration(milliseconds: 250),
+      pageBuilder: (_, __, ___) => SynkoraChatStringsScope(
+        strings: _c.strings,
+        child: _HistoryDrawer(controller: _c),
+      ),
+      transitionBuilder: (_, animation, __, child) => SlideTransition(
+        position: Tween(begin: const Offset(-1, 0), end: Offset.zero).animate(
+            CurvedAnimation(
+                parent: animation,
+                curve: Curves.easeOut,
+                reverseCurve: Curves.easeIn)),
+        child: child,
+      ),
     );
     if (picked == null || !mounted || _busy) return;
-    if (picked != _c.conversationId) await _c.resumeSession(picked);
+    if (picked == _HistoryDrawer.newChat) {
+      await _newChat();
+    } else if (picked != _c.conversationId) {
+      await _c.resumeSession(picked);
+    }
   }
 
   void _pickCategory(String id) {
+    _topicsMenu.hide();
     setState(() => _activeCategory = id);
-    // With a chat open, a category takes you back to its starter questions.
-    if (_c.messages.isNotEmpty && !_busy) _newChat();
   }
 
   String get _activeCategoryId {
     final categories = _theme.categories;
     if (categories.isEmpty) return '';
     final active = _activeCategory;
-    return categories.any((c) => c.id == active)
-        ? active!
-        : categories.first.id;
+    if (categories.any((c) => c.id == active)) return active!;
+    // the first chip, else the first topic
+    return categories
+        .firstWhere(_c.isTopicPinned, orElse: () => categories.first)
+        .id;
   }
 
   List<SuggestionPrompt> get _starters {
@@ -407,6 +427,8 @@ class _AssistantLayoutState extends State<_AssistantLayout> {
                   plan: plan,
                   onConfirmPlan: () => _c.confirmPlan(msg.id),
                   onCancelPlan: () => _c.cancelPlan(msg.id),
+                  onEditMessage: (text) => _c.editPlanMessage(msg.id, text),
+                  canConfirmPlan: plan == null || _c.canConfirmPlan(plan),
                 ),
         );
       },
@@ -482,6 +504,10 @@ class _AssistantLayoutState extends State<_AssistantLayout> {
                 textAlign: TextAlign.center,
                 style: _aText(14, color: _aMuted, height: 1.43)),
           ),
+          if (_theme.categories.isNotEmpty) ...[
+            const SizedBox(height: 16),
+            _topics(s),
+          ],
           const SizedBox(height: 20),
           for (final prompt in starters) ...[
             _StarterButton(
@@ -495,6 +521,77 @@ class _AssistantLayoutState extends State<_AssistantLayout> {
     );
   }
 
+  // The chips (the pinned topics, and the one in use), then a "+" that lists
+  // every topic, where each can be kept as a chip or not.
+  Widget _topics(SynkoraChatStrings s) {
+    final categories = _theme.categories;
+    final active = _activeCategoryId;
+    final counts = <String, int>{};
+    for (final p
+        in _c.config?.suggestionPrompts ?? const <SuggestionPrompt>[]) {
+      if (p.category.isNotEmpty)
+        counts[p.category] = (counts[p.category] ?? 0) + 1;
+    }
+    return TapRegion(
+      groupId: _topicsGroup,
+      onTapOutside: (_) {
+        if (_topicsMenu.isShowing) setState(_topicsMenu.hide);
+      },
+      child: OverlayPortal(
+        controller: _topicsMenu,
+        overlayChildBuilder: (_) => Align(
+          alignment: Alignment.topLeft,
+          child: CompositedTransformFollower(
+            link: _topicsLink,
+            targetAnchor: Alignment.bottomCenter,
+            followerAnchor: Alignment.topCenter,
+            offset: const Offset(0, 8),
+            child: TapRegion(
+              groupId: _topicsGroup,
+              child: SynkoraChatStringsScope(
+                strings: _c.strings,
+                child: ListenableBuilder(
+                  listenable: _c,
+                  builder: (_, __) => _TopicsMenu(
+                    categories: categories,
+                    active: _activeCategoryId,
+                    counts: counts,
+                    isPinned: _c.isTopicPinned,
+                    onPick: _pickCategory,
+                    onToggle: _c.toggleTopic,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+        child: CompositedTransformTarget(
+          link: _topicsLink,
+          child: Wrap(
+            alignment: WrapAlignment.center,
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              for (final category in categories)
+                if (_c.isTopicPinned(category) || category.id == active)
+                  _CategoryChip(
+                    category: category,
+                    active: category.id == active,
+                    gradient: _gradient,
+                    onTap: () => _pickCategory(category.id),
+                  ),
+              _MoreTopicsButton(
+                open: _topicsMenu.isShowing,
+                tooltip: s.assistantMoreTopics,
+                onTap: () => setState(_topicsMenu.toggle),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _footer(SynkoraChatStrings s, {required bool canType}) {
     final bottomInset = MediaQuery.of(context).viewPadding.bottom;
     if (_c.isHandoffActive) {
@@ -502,7 +599,6 @@ class _AssistantLayoutState extends State<_AssistantLayout> {
           padding: EdgeInsets.only(bottom: bottomInset),
           child: const _HandoffFooter());
     }
-    final categories = _theme.categories;
     final canSend = canType && _input.text.trim().isNotEmpty && !_busy;
     final focused = _focus.hasFocus;
     return Container(
@@ -513,25 +609,6 @@ class _AssistantLayoutState extends State<_AssistantLayout> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         mainAxisSize: MainAxisSize.min,
         children: [
-          if (categories.isNotEmpty) ...[
-            SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: Row(
-                children: [
-                  for (final category in categories) ...[
-                    _CategoryChip(
-                      category: category,
-                      active: category.id == _activeCategoryId,
-                      gradient: _gradient,
-                      onTap: () => _pickCategory(category.id),
-                    ),
-                    const SizedBox(width: 6),
-                  ],
-                ],
-              ),
-            ),
-            const SizedBox(height: 10),
-          ],
           // the composer: its edge turns into the gradient while typing
           AnimatedContainer(
             duration: const Duration(milliseconds: 120),
@@ -653,13 +730,16 @@ class _HeaderButton extends StatelessWidget {
   }
 }
 
-// The user's past conversations, newest first. Pops with the picked one's id.
-class _HistorySheet extends StatelessWidget {
+// Recent chats, newest first, grouped by day: a drawer from the left edge.
+// Pops with the picked chat's id, or [newChat].
+class _HistoryDrawer extends StatelessWidget {
   final SynkoraChatController controller;
 
-  const _HistorySheet({required this.controller});
+  const _HistoryDrawer({required this.controller});
 
-  String _when(DateTime at, SynkoraChatStrings s) {
+  static const newChat = '\u0000new';
+
+  static String ago(DateTime at, SynkoraChatStrings s) {
     final diff = DateTime.now().difference(at);
     if (diff.inMinutes < 1) return s.now;
     if (diff.inMinutes < 60) return s.minutesAgo(diff.inMinutes);
@@ -671,108 +751,354 @@ class _HistorySheet extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final s = SynkoraChatStrings.of(context);
-    final maxHeight = MediaQuery.of(context).size.height * 0.7;
-    return SafeArea(
-      child: ConstrainedBox(
-        constraints: BoxConstraints(maxHeight: maxHeight),
-        child: ListenableBuilder(
-          listenable: controller,
-          builder: (context, _) {
-            final sessions = controller.sessions;
-            final Widget body;
-            if (sessions.isEmpty && controller.sessionsLoading) {
-              body = const Padding(
-                padding: EdgeInsets.all(32),
-                child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
-              );
-            } else if (sessions.isEmpty) {
-              body = Padding(
-                padding: const EdgeInsets.all(32),
-                child: Center(
-                    child: Text(s.noPreviousSessions,
-                        style: _aText(14, color: _aMuted))),
-              );
-            } else {
-              body = Flexible(
-                child: ListView.separated(
-                  shrinkWrap: true,
-                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-                  itemCount: sessions.length,
-                  separatorBuilder: (_, __) => const SizedBox(height: 6),
-                  itemBuilder: (context, i) {
-                    final session = sessions[i];
-                    final current = session.id == controller.conversationId;
-                    final preview = (session.firstMessage ?? '').trim();
-                    return Material(
-                      color: current ? _aChipBg : Colors.white,
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(10),
-                        side: BorderSide(color: current ? _aStepBg : _aBorder),
-                      ),
-                      child: InkWell(
-                        borderRadius: BorderRadius.circular(10),
-                        onTap: () => Navigator.of(context).pop(session.id),
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 12, vertical: 10),
-                          child: Row(
-                            children: [
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(
-                                        preview.isEmpty
-                                            ? s.conversation
-                                            : preview,
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: _aText(14,
-                                            weight: FontWeight.w500,
-                                            color: _aInk)),
-                                    const SizedBox(height: 2),
-                                    Text(_when(session.lastActivityAt, s),
-                                        style: _aText(12, color: _aMuted)),
-                                  ],
-                                ),
-                              ),
-                              const Icon(Icons.chevron_right_rounded,
-                                  size: 18, color: _aSubtle),
-                            ],
+    final width = MediaQuery.of(context).size.width;
+    return Align(
+      alignment: Alignment.centerLeft,
+      child: Material(
+        color: Colors.white,
+        elevation: 0,
+        child: Container(
+          width: width < 360 ? width * 0.86 : 300,
+          height: double.infinity,
+          decoration: const BoxDecoration(
+            border: Border(right: BorderSide(color: _aBorder)),
+            boxShadow: [
+              BoxShadow(
+                  color: Color(0x290A0D12),
+                  blurRadius: 28,
+                  offset: Offset(0, 12),
+                  spreadRadius: -6),
+            ],
+          ),
+          child: SafeArea(
+            right: false,
+            child: ListenableBuilder(
+              listenable: controller,
+              builder: (context, _) => Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  SizedBox(
+                    height: 56,
+                    child: Padding(
+                      padding: const EdgeInsets.only(left: 16, right: 8),
+                      child: Row(
+                        children: [
+                          const Icon(Icons.schedule_rounded,
+                              size: 18, color: _aMuted),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(s.assistantRecentChats,
+                                style: _aText(14,
+                                    weight: FontWeight.w600, color: _aInk)),
                           ),
-                        ),
+                          _HeaderButton(
+                              icon: Icons.close_rounded,
+                              tooltip: s.close,
+                              onTap: () => Navigator.of(context).pop()),
+                        ],
                       ),
-                    );
-                  },
+                    ),
+                  ),
+                  const Divider(height: 1, thickness: 1, color: _aBorder),
+                  Padding(
+                    padding: const EdgeInsets.all(8),
+                    child: OutlinedButton.icon(
+                      onPressed: controller.isStreaming
+                          ? null
+                          : () => Navigator.of(context).pop(newChat),
+                      icon: const Icon(Icons.edit_outlined,
+                          size: 16, color: Color(0xFF535862)),
+                      label: Text(s.newChat,
+                          style: _aText(13,
+                              weight: FontWeight.w500, color: _aInk)),
+                      style: OutlinedButton.styleFrom(
+                        minimumSize: const Size.fromHeight(38),
+                        side: const BorderSide(color: _aBorderStrong),
+                        shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(8)),
+                      ),
+                    ),
+                  ),
+                  Expanded(child: _list(context, s)),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _list(BuildContext context, SynkoraChatStrings s) {
+    final sessions = controller.sessions;
+    if (sessions.isEmpty) {
+      if (controller.sessionsLoading) {
+        return const Center(
+            child: SizedBox(
+                width: 20,
+                height: 20,
+                child: CircularProgressIndicator(strokeWidth: 2)));
+      }
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
+        child: Text(s.assistantNoChats, style: _aText(13, color: _aMuted)),
+      );
+    }
+    final now = DateTime.now();
+    bool isToday(DateTime at) {
+      final local = at.toLocal();
+      return local.year == now.year &&
+          local.month == now.month &&
+          local.day == now.day;
+    }
+
+    final groups = [
+      (s.assistantToday, sessions.where((x) => isToday(x.lastActivityAt))),
+      (s.assistantEarlier, sessions.where((x) => !isToday(x.lastActivityAt))),
+    ];
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
+      children: [
+        for (final (label, items) in groups)
+          if (items.isNotEmpty) ...[
+            Padding(
+              padding: const EdgeInsets.fromLTRB(8, 8, 8, 4),
+              child: Text(label,
+                  style: _aText(12, weight: FontWeight.w500, color: _aMuted)),
+            ),
+            for (final session in items) _row(context, s, session),
+          ],
+      ],
+    );
+  }
+
+  Widget _row(
+      BuildContext context, SynkoraChatStrings s, WidgetSession session) {
+    final current = session.id == controller.conversationId;
+    final preview = (session.firstMessage ?? '').trim();
+    final title = preview.isEmpty ? s.conversation : preview;
+    return Material(
+      color: current ? const Color(0xFFF5F5F5) : Colors.transparent,
+      borderRadius: BorderRadius.circular(8),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(8),
+        onTap: () => Navigator.of(context).pop(session.id),
+        child: Padding(
+          padding: const EdgeInsets.only(left: 8, top: 6, bottom: 6),
+          child: Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style:
+                            _aText(13, weight: FontWeight.w500, color: _aInk)),
+                    Text(ago(session.lastActivityAt, s),
+                        maxLines: 1, style: _aText(12, color: _aMuted)),
+                  ],
                 ),
-              );
-            }
-            return Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(20, 16, 8, 8),
+              ),
+              IconButton(
+                tooltip: s.assistantDeleteChat(title),
+                onPressed: () => controller.deleteSession(session.id),
+                icon: const Icon(Icons.close_rounded, size: 16),
+                color: _aMuted,
+                visualDensity: VisualDensity.compact,
+                style: IconButton.styleFrom(
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(6))),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// The "+" after the topic chips; turns into an x while the list is open.
+class _MoreTopicsButton extends StatelessWidget {
+  final bool open;
+  final String tooltip;
+  final VoidCallback onTap;
+
+  const _MoreTopicsButton(
+      {required this.open, required this.tooltip, required this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    return Tooltip(
+      message: open ? '' : tooltip,
+      child: Semantics(
+        button: true,
+        label: tooltip,
+        expanded: open,
+        child: GestureDetector(
+          onTap: onTap,
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 120),
+            width: 32,
+            height: 32,
+            decoration: BoxDecoration(
+              color: open ? const Color(0xFFF5F5F5) : Colors.white,
+              shape: BoxShape.circle,
+              border: Border.all(color: open ? _aBorderStrong : _aBorder),
+            ),
+            child: AnimatedRotation(
+              turns: open ? 0.125 : 0,
+              duration: const Duration(milliseconds: 180),
+              child: const Icon(Icons.add_rounded,
+                  size: 18, color: Color(0xFF535862)),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Every topic, with how many guides it has: a row opens its starter
+/// questions, the tick keeps it as a chip or not.
+class _TopicsMenu extends StatelessWidget {
+  final List<AssistantCategory> categories;
+  final String active;
+  final Map<String, int> counts;
+  final bool Function(AssistantCategory) isPinned;
+  final void Function(String id) onPick;
+  final void Function(String id) onToggle;
+
+  const _TopicsMenu({
+    required this.categories,
+    required this.active,
+    required this.counts,
+    required this.isPinned,
+    required this.onPick,
+    required this.onToggle,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final s = SynkoraChatStrings.of(context);
+    final width = MediaQuery.of(context).size.width;
+    return Material(
+      color: Colors.white,
+      elevation: 0,
+      borderRadius: BorderRadius.circular(14),
+      child: Container(
+        width: width < 300 ? width - 24 : 270,
+        padding: const EdgeInsets.all(8),
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: _aBorder),
+          boxShadow: const [
+            BoxShadow(
+                color: Color(0x290A0D12),
+                blurRadius: 28,
+                offset: Offset(0, 12),
+                spreadRadius: -6),
+            BoxShadow(
+                color: Color(0x0F0A0D12),
+                blurRadius: 8,
+                offset: Offset(0, 4),
+                spreadRadius: -4),
+          ],
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(8, 4, 8, 6),
+              child: Row(
+                children: [
+                  Expanded(
+                      child: Text(s.assistantTopics,
+                          style: _aText(12,
+                              weight: FontWeight.w500, color: _aMuted))),
+                  Text(s.assistantShowAsChip,
+                      style:
+                          _aText(12, weight: FontWeight.w500, color: _aMuted)),
+                ],
+              ),
+            ),
+            for (final category in categories) _row(s, category),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _row(SynkoraChatStrings s, AssistantCategory category) {
+    final on = category.id == active;
+    final pinned = isPinned(category);
+    final icon = _aIcon(category.icon, size: 16, color: on ? _aInk : _aMuted);
+    return Row(
+      children: [
+        Expanded(
+          child: Material(
+            color: on ? const Color(0xFFF5F5F5) : Colors.transparent,
+            borderRadius: BorderRadius.circular(8),
+            child: InkWell(
+              borderRadius: BorderRadius.circular(8),
+              onTap: () => onPick(category.id),
+              child: SizedBox(
+                height: 38,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
                   child: Row(
                     children: [
+                      if (icon != null) ...[icon, const SizedBox(width: 10)],
                       Expanded(
-                        child: Text(s.headerYourConversations,
-                            style: _aText(16,
-                                weight: FontWeight.w600, color: _aInk)),
+                        child: Text(category.label,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: _aText(14,
+                                weight: on ? FontWeight.w600 : FontWeight.w500,
+                                color: _aInk)),
                       ),
-                      _HeaderButton(
-                          icon: Icons.close_rounded,
-                          tooltip: s.close,
-                          onTap: () => Navigator.of(context).pop()),
+                      Text(s.assistantGuides(counts[category.id] ?? 0),
+                          style: _aText(12, color: _aMuted)),
                     ],
                   ),
                 ),
-                body,
-              ],
-            );
-          },
+              ),
+            ),
+          ),
         ),
-      ),
+        const SizedBox(width: 4),
+        Semantics(
+          button: true,
+          toggled: pinned,
+          label: s.assistantPinTopic(category.label),
+          child: InkWell(
+            borderRadius: BorderRadius.circular(8),
+            onTap: () => onToggle(category.id),
+            child: SizedBox(
+              width: 38,
+              height: 38,
+              child: Center(
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 120),
+                  width: 18,
+                  height: 18,
+                  decoration: BoxDecoration(
+                    color: pinned ? _aInk : Colors.white,
+                    borderRadius: BorderRadius.circular(5),
+                    border: Border.all(color: pinned ? _aInk : _aBorderStrong),
+                  ),
+                  child: pinned
+                      ? const Icon(Icons.check_rounded,
+                          size: 13, color: Colors.white)
+                      : null,
+                ),
+              ),
+            ),
+          ),
+        ),
+      ],
     );
   }
 }
@@ -956,6 +1282,8 @@ class _AnswerRow extends StatelessWidget {
   final ChangePlan? plan;
   final VoidCallback? onConfirmPlan;
   final VoidCallback? onCancelPlan;
+  final void Function(String text)? onEditMessage;
+  final bool canConfirmPlan;
 
   const _AnswerRow({
     required this.message,
@@ -968,6 +1296,8 @@ class _AnswerRow extends StatelessWidget {
     this.plan,
     this.onConfirmPlan,
     this.onCancelPlan,
+    this.onEditMessage,
+    this.canConfirmPlan = true,
   });
 
   @override
@@ -991,24 +1321,38 @@ class _AnswerRow extends StatelessWidget {
                     : _AssistantSteps(steps: activity, accent: accents[1]))
                 : _withSteps(_AnswerBubble(
                     content: message.content,
+                    accent: accents[1],
                     done: !streaming,
                     busy: busy,
                     onAsk: onAsk,
                     onLinkTap: onLinkTap,
                     pagePaths: pagePaths,
-                    footer: plan == null
-                        ? null
-                        : _PlanCard(
-                            plan: plan!,
-                            accent: accents[1],
-                            busy: busy,
-                            onConfirm: onConfirmPlan,
-                            onCancel: onCancelPlan,
-                          ),
+                    footer: plan == null ? null : _planCards(plan!),
                   )),
           ),
         ],
       ),
+    );
+  }
+
+  // A drafted message the user can rewrite, then the card to confirm the change
+  Widget _planCards(ChangePlan plan) {
+    final card = _PlanCard(
+      plan: plan,
+      accent: accents[1],
+      busy: busy,
+      canConfirm: canConfirmPlan,
+      onConfirm: onConfirmPlan,
+      onCancel: onCancelPlan,
+    );
+    if (!plan.drafted) return card;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _DraftCard(plan: plan, accent: accents[1], onChanged: onEditMessage),
+        const SizedBox(height: 8),
+        card,
+      ],
     );
   }
 
@@ -1038,9 +1382,11 @@ class _AnswerBubble extends StatefulWidget {
 
   /// Shown under the answer, e.g. the card to confirm a change.
   final Widget? footer;
+  final Color accent;
 
   const _AnswerBubble({
     required this.content,
+    required this.accent,
     required this.done,
     required this.busy,
     required this.onAsk,
@@ -1108,16 +1454,23 @@ class _AnswerBubbleState extends State<_AnswerBubble>
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               if (parts.markdown.isNotEmpty)
-                MarkdownBody(
-                  data: parts.markdown,
-                  selectable: true,
-                  softLineBreak: true,
-                  styleSheet: _answerStyle(),
-                  bulletBuilder: _bullet,
-                  onTapLink: (text, href, title) {
-                    if (href != null) _openLink(href);
-                  },
-                ),
+                for (final (i, segment)
+                    in splitMarkdownTables(parts.markdown).indexed) ...[
+                  if (i > 0) const SizedBox(height: 12),
+                  if (segment.isTable)
+                    _AnswerTable(markdown: segment.text, accent: widget.accent)
+                  else
+                    MarkdownBody(
+                      data: segment.text,
+                      selectable: true,
+                      softLineBreak: true,
+                      styleSheet: _answerStyle(),
+                      bulletBuilder: _bullet,
+                      onTapLink: (text, href, title) {
+                        if (href != null) _openLink(href);
+                      },
+                    ),
+                ],
               if (widget.footer != null) ...[
                 if (parts.markdown.isNotEmpty) const SizedBox(height: 14),
                 widget.footer!,
@@ -1264,15 +1617,14 @@ class _AnswerBubbleState extends State<_AnswerBubble>
   }
 }
 
-/// What the agent is doing while the answer is on its way: the current step
-/// turns, finished ones are ticked.
-/// The card for a change the agent wants to make: its title, the steps and the
-/// agent's confirm label. Once confirmed it shows progress and ticks each step
-/// off as the tool call doing it finishes.
+/// The card for a change the agent wants to make: its title, the message it
+/// sends (if any), the steps and the agent's confirm label. Once confirmed the
+/// steps become a checklist that is ticked off as the work is done.
 class _PlanCard extends StatelessWidget {
   final ChangePlan plan;
   final Color accent;
   final bool busy;
+  final bool canConfirm;
   final VoidCallback? onConfirm;
   final VoidCallback? onCancel;
 
@@ -1280,6 +1632,7 @@ class _PlanCard extends StatelessWidget {
       {required this.plan,
       required this.accent,
       required this.busy,
+      this.canConfirm = true,
       this.onConfirm,
       this.onCancel});
 
@@ -1287,15 +1640,17 @@ class _PlanCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final s = SynkoraChatStrings.of(context);
     final proposed = plan.status == ChangePlanStatus.proposed;
-    final confirmed = plan.status == ChangePlanStatus.confirmed;
-    final body = _aText(14,
-        color: plan.status == ChangePlanStatus.cancelled ? _aSubtle : _aBody,
-        height: 1.5);
+    final going = plan.status == ChangePlanStatus.confirmed;
+    final finished = plan.steps
+        .where((x) =>
+            x.state == PlanStepState.done || x.state == PlanStepState.failed)
+        .length;
+    final allDone = going && (plan.finished || finished >= plan.steps.length);
     return Container(
-      padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+      padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
         color: Colors.white,
-        borderRadius: BorderRadius.circular(14),
+        borderRadius: BorderRadius.circular(10),
         border: Border.all(color: _aBorder),
       ),
       child: Column(
@@ -1303,80 +1658,59 @@ class _PlanCard extends StatelessWidget {
         children: [
           Row(
             children: [
-              const Icon(Icons.verified_user_outlined, size: 20, color: _aWarn),
-              const SizedBox(width: 10),
+              const Icon(Icons.verified_user_outlined, size: 16, color: _aWarn),
+              const SizedBox(width: 8),
               Expanded(
                   child: Text(plan.title,
                       style:
-                          _aText(15, weight: FontWeight.w600, color: _aInk))),
+                          _aText(14, weight: FontWeight.w600, color: _aInk))),
             ],
           ),
-          if (confirmed) ...[
-            const SizedBox(height: 14),
+          // the message it will send, as it stands now
+          if (plan.drafted && plan.message.trim().isNotEmpty)
+            Container(
+              margin: const EdgeInsets.only(top: 8),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              decoration: BoxDecoration(
+                color: _aHover,
+                borderRadius: BorderRadius.circular(8),
+                border: Border(left: BorderSide(color: accent, width: 3)),
+              ),
+              child: Text(plan.message.trim(),
+                  style: _aText(13, color: _aBody, height: 1.4)),
+            ),
+          if (going) ...[
+            const SizedBox(height: 12),
             ClipRRect(
               borderRadius: BorderRadius.circular(999),
               child: TweenAnimationBuilder<double>(
                 tween: Tween(end: plan.progress),
-                duration: const Duration(milliseconds: 400),
+                duration: const Duration(milliseconds: 500),
                 builder: (context, value, _) => LinearProgressIndicator(
                   value: value,
                   minHeight: 6,
                   color: accent,
-                  backgroundColor: _aStepBg,
+                  backgroundColor: _aBorder,
                 ),
               ),
             ),
           ],
           const SizedBox(height: 8),
-          for (final step in plan.steps)
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: 5),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  SizedBox(width: 22, height: 22, child: _mark(step.state)),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: MarkdownBody(
-                      data: step.text,
-                      styleSheet: MarkdownStyleSheet(
-                        p: body,
-                        code:
-                            _aText(13.5, weight: FontWeight.w600, color: _aInk)
-                                .copyWith(backgroundColor: _aChipBg),
-                      ),
-                    ),
-                  ),
-                  if (step.state == PlanStepState.done ||
-                      step.state == PlanStepState.failed)
-                    Padding(
-                      padding: const EdgeInsets.only(left: 8, top: 1),
-                      child: Text(
-                        step.state == PlanStepState.done
-                            ? s.assistantStepDone
-                            : s.assistantStepFailed,
-                        style: _aText(13,
-                            color: step.state == PlanStepState.done
-                                ? _aMuted
-                                : _aFailed),
-                      ),
-                    ),
-                ],
-              ),
-            ),
+          for (final step in plan.steps) _step(s, step, going),
           if (proposed) ...[
             const SizedBox(height: 12),
             Wrap(
-              spacing: 10,
-              runSpacing: 10,
+              spacing: 8,
+              runSpacing: 8,
               children: [
                 FilledButton(
-                  onPressed: busy ? null : onConfirm,
+                  onPressed: busy || !canConfirm ? null : onConfirm,
                   style: FilledButton.styleFrom(
                     backgroundColor: _aInk,
-                    minimumSize: const Size(0, 40),
+                    disabledBackgroundColor: _aInk.withValues(alpha: 0.5),
+                    minimumSize: const Size(0, 38),
                     shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(10)),
+                        borderRadius: BorderRadius.circular(8)),
                   ),
                   child: Text(plan.confirmLabel,
                       style: _aText(14,
@@ -1386,9 +1720,9 @@ class _PlanCard extends StatelessWidget {
                   onPressed: busy ? null : onCancel,
                   style: OutlinedButton.styleFrom(
                     side: const BorderSide(color: _aBorderStrong),
-                    minimumSize: const Size(0, 40),
+                    minimumSize: const Size(0, 38),
                     shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(10)),
+                        borderRadius: BorderRadius.circular(8)),
                   ),
                   child: Text(s.assistantCancel,
                       style: _aText(14, weight: FontWeight.w600, color: _aInk)),
@@ -1398,18 +1732,32 @@ class _PlanCard extends StatelessWidget {
           ] else ...[
             const SizedBox(height: 12),
             const Divider(height: 1, color: _aBorder),
-            const SizedBox(height: 12),
+            const SizedBox(height: 10),
             Row(
               children: [
-                if (confirmed) ...[
-                  const Icon(Icons.check_rounded, size: 18, color: _aDone),
+                if (!going) ...[
+                  const Icon(Icons.close_rounded, size: 16, color: _aMuted),
+                  const SizedBox(width: 6),
+                ] else if (allDone) ...[
+                  const Icon(Icons.check_rounded, size: 16, color: _aDone),
                   const SizedBox(width: 6),
                 ],
-                Text(
-                  confirmed ? s.assistantConfirmed : s.assistantCancelled,
-                  style: _aText(14,
-                      weight: FontWeight.w600,
-                      color: confirmed ? _aDone : _aMuted),
+                Expanded(
+                  child: Text(
+                    !going
+                        ? s.assistantCancelled
+                        : allDone
+                            ? s.assistantConfirmed
+                            : s.assistantWorking(
+                                finished + 1, plan.steps.length),
+                    style: _aText(13,
+                        weight: FontWeight.w500,
+                        color: !going
+                            ? _aMuted
+                            : allDone
+                                ? _aDone
+                                : _aInk),
+                  ),
                 ),
               ],
             ),
@@ -1419,33 +1767,414 @@ class _PlanCard extends StatelessWidget {
     );
   }
 
+  Widget _step(SynkoraChatStrings s, PlanStep step, bool going) {
+    final state = step.state;
+    final color = !going
+        ? (plan.status == ChangePlanStatus.cancelled ? _aSubtle : _aBody)
+        : switch (state) {
+            PlanStepState.pending => _aSubtle,
+            PlanStepState.running => _aInk,
+            PlanStepState.done => _aBody,
+            PlanStepState.failed => _aFailed,
+          };
+    final text = _aText(13,
+        color: color,
+        weight: going && state == PlanStepState.running
+            ? FontWeight.w500
+            : FontWeight.w400,
+        height: 1.5);
+    final label = !going
+        ? null
+        : switch (state) {
+            PlanStepState.running => s.assistantStepRunning,
+            PlanStepState.done => s.assistantStepDone,
+            PlanStepState.failed => s.assistantStepFailed,
+            PlanStepState.pending => null,
+          };
+    return Padding(
+      padding: EdgeInsets.symmetric(vertical: going ? 4 : 2),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          going
+              ? SizedBox(width: 20, height: 20, child: _mark(state))
+              : SizedBox(
+                  width: 4,
+                  height: 20,
+                  child: Center(
+                    child: Container(
+                        width: 4,
+                        height: 4,
+                        decoration: const BoxDecoration(
+                            color: _aSubtle, shape: BoxShape.circle)),
+                  ),
+                ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: MarkdownBody(
+              data: step.text,
+              styleSheet: MarkdownStyleSheet(
+                p: text,
+                code: _aText(12.5, weight: FontWeight.w600, color: _aInk)
+                    .copyWith(backgroundColor: _aChipBg),
+              ),
+            ),
+          ),
+          if (label != null)
+            Padding(
+              padding: const EdgeInsets.only(left: 8, top: 1),
+              child: Text(label,
+                  style: _aText(12,
+                      weight: state == PlanStepState.running
+                          ? FontWeight.w500
+                          : FontWeight.w400,
+                      color: state == PlanStepState.running
+                          ? _aInk
+                          : state == PlanStepState.failed
+                              ? _aFailed
+                              : _aMuted)),
+            ),
+        ],
+      ),
+    );
+  }
+
   Widget _mark(PlanStepState state) {
     switch (state) {
       case PlanStepState.running:
-        return Padding(
-          padding: const EdgeInsets.all(4),
-          child: CircularProgressIndicator(
-              strokeWidth: 2, color: accent, backgroundColor: _aBorder),
+        return Container(
+          padding: const EdgeInsets.all(5),
+          decoration:
+              const BoxDecoration(color: _aChipBg, shape: BoxShape.circle),
+          child: const CircularProgressIndicator(
+              strokeWidth: 1.8, color: _aInk, backgroundColor: _aStepBg),
         );
       case PlanStepState.done:
         return const DecoratedBox(
           decoration: BoxDecoration(color: _aDoneBg, shape: BoxShape.circle),
-          child: Icon(Icons.check_rounded, size: 14, color: _aDone),
+          child: Icon(Icons.check_rounded, size: 13, color: _aDone),
         );
       case PlanStepState.failed:
         return const DecoratedBox(
           decoration: BoxDecoration(color: _aFailedBg, shape: BoxShape.circle),
-          child: Icon(Icons.close_rounded, size: 14, color: _aFailed),
+          child: Icon(Icons.close_rounded, size: 13, color: _aFailed),
         );
       case PlanStepState.pending:
-        return Center(
-          child: Container(
-              width: 5,
-              height: 5,
-              decoration:
-                  const BoxDecoration(color: _aSubtle, shape: BoxShape.circle)),
+        return DecoratedBox(
+          decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              border: Border.all(color: _aBorderStrong)),
         );
     }
+  }
+}
+
+/// A message the agent drafted for a change, which the user can rewrite in
+/// place until the change is confirmed or cancelled.
+class _DraftCard extends StatefulWidget {
+  final ChangePlan plan;
+  final Color accent;
+  final void Function(String text)? onChanged;
+
+  const _DraftCard({required this.plan, required this.accent, this.onChanged});
+
+  @override
+  State<_DraftCard> createState() => _DraftCardState();
+}
+
+class _DraftCardState extends State<_DraftCard> {
+  late final _text = TextEditingController(text: widget.plan.message);
+
+  @override
+  void dispose() {
+    _text.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final s = SynkoraChatStrings.of(context);
+    final plan = widget.plan;
+    final locked = plan.status != ChangePlanStatus.proposed;
+    final limit = plan.messageLimit;
+    final length = locked ? plan.message.length : _text.text.length;
+    final over = limit > 0 && length > limit;
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: _aBorder),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.chat_outlined, size: 14, color: _aMuted),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(s.assistantMessage,
+                    style: _aText(12, weight: FontWeight.w500, color: _aMuted)),
+              ),
+              Text(limit > 0 ? '$length / $limit' : '$length',
+                  style: _aText(12,
+                          weight: FontWeight.w500,
+                          color: over ? const Color(0xFFD92D20) : _aMuted)
+                      .copyWith(
+                          fontFeatures: const [FontFeature.tabularFigures()])),
+            ],
+          ),
+          const SizedBox(height: 8),
+          if (locked)
+            SelectableText(plan.message,
+                style: _aText(14, color: _aInk, height: 1.43))
+          else
+            TextField(
+              controller: _text,
+              minLines: 3,
+              maxLines: 6,
+              maxLength: limit > 0 ? limit : null,
+              buildCounter: (_,
+                      {required currentLength,
+                      required isFocused,
+                      maxLength}) =>
+                  null,
+              onChanged: (value) {
+                setState(() {});
+                widget.onChanged?.call(value);
+              },
+              style: _aText(14, color: _aInk, height: 1.43),
+              cursorColor: widget.accent,
+              decoration: InputDecoration(
+                isDense: true,
+                filled: true,
+                fillColor: _aHover,
+                contentPadding: const EdgeInsets.all(8),
+                enabledBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(8),
+                    borderSide: const BorderSide(color: _aBorder)),
+                focusedBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(8),
+                    borderSide: BorderSide(color: widget.accent)),
+              ),
+            ),
+          if (!locked || plan.status == ChangePlanStatus.confirmed) ...[
+            const SizedBox(height: 6),
+            Text(locked ? s.assistantDraftSent : s.assistantDraftHint,
+                style: _aText(12, color: _aMuted)),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+/// A table in an answer, as a card: quiet headers, figures on the right, a
+/// second line after `<br>` (with initials for a person in the first column),
+/// percentages as bars, negative amounts in red, `statuses` as badges and the
+/// row count below.
+class _AnswerTable extends StatelessWidget {
+  final String markdown;
+  final Color accent;
+
+  const _AnswerTable({required this.markdown, required this.accent});
+
+  static final _figure =
+      RegExp(r'^[-−+]?[$€£¥]?\s?\d[\d.,\s]*(%|[a-zA-Z€$]{0,3})?$');
+  static final _share = RegExp(r'^(\d{1,3}(?:[.,]\d+)?)\s?%$');
+  static final _negative = RegExp(r'^[-−]\s?[$€£¥]?\d');
+  static final _code = RegExp(r'`([^`]+)`');
+
+  static List<String> cells(String line) {
+    var row = line.trim();
+    if (row.startsWith('|')) row = row.substring(1);
+    if (row.endsWith('|')) row = row.substring(0, row.length - 1);
+    return row.split('|').map((c) => c.trim()).toList();
+  }
+
+  static String plain(String text) => text.replaceAll(RegExp(r'[*_`]'), '');
+
+  @override
+  Widget build(BuildContext context) {
+    final s = SynkoraChatStrings.of(context);
+    final lines = markdown.split('\n');
+    final headers = cells(lines[0]);
+    final separators = cells(lines[1]);
+    final rows = [
+      for (final line in lines.skip(2))
+        [
+          for (final cell in cells(line))
+            () {
+              final parts =
+                  cell.split(RegExp(r'<br\s*/?>', caseSensitive: false));
+              return (
+                main: parts.first.trim(),
+                sub: parts.skip(1).join(' ').trim()
+              );
+            }()
+        ]
+    ];
+    final right = [
+      for (var c = 0; c < headers.length; c++)
+        RegExp(r'^[^:]*-+:$')
+                .hasMatch(c < separators.length ? separators[c] : '') ||
+            () {
+              final filled = rows
+                  .where((r) => c < r.length && r[c].main.isNotEmpty)
+                  .toList();
+              return filled.isNotEmpty &&
+                  filled.every((r) => _figure.hasMatch(plain(r[c].main)));
+            }()
+    ];
+    const head = Color(0xFFFAFAFA);
+    return Container(
+      clipBehavior: Clip.antiAlias,
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: _aBorder),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Table(
+              defaultColumnWidth: const IntrinsicColumnWidth(),
+              defaultVerticalAlignment: TableCellVerticalAlignment.middle,
+              border: const TableBorder(
+                  horizontalInside: BorderSide(color: _aBorder)),
+              children: [
+                TableRow(
+                  decoration: const BoxDecoration(color: head),
+                  children: [
+                    for (var c = 0; c < headers.length; c++)
+                      Padding(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 12, vertical: 6),
+                        child: Text(plain(headers[c]).toUpperCase(),
+                            textAlign: right[c] ? TextAlign.right : null,
+                            style: _aText(11,
+                                    weight: FontWeight.w500, color: _aMuted)
+                                .copyWith(letterSpacing: 0.4)),
+                      ),
+                  ],
+                ),
+                for (final row in rows)
+                  TableRow(children: [
+                    for (var c = 0; c < headers.length; c++)
+                      _cell(c < row.length ? row[c] : (main: '', sub: ''), c,
+                          right[c]),
+                  ]),
+              ],
+            ),
+          ),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+            decoration: const BoxDecoration(
+                color: head, border: Border(top: BorderSide(color: _aBorder))),
+            child: Text(s.assistantRows(rows.length),
+                style: _aText(12, color: _aMuted)),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _cell(({String main, String sub}) cell, int column, bool right) {
+    final text = plain(cell.main);
+    final share = _share.firstMatch(text);
+    final shareValue = share == null
+        ? null
+        : double.tryParse(share.group(1)!.replaceAll(',', '.'));
+    final first = column == 0;
+    final negative = _negative.hasMatch(text);
+    final style = negative
+        ? _aText(13, weight: FontWeight.w600, color: const Color(0xFFD92D20))
+        : first
+            ? _aText(13, weight: FontWeight.w500, color: _aInk)
+            : _aText(13, color: const Color(0xFF535862));
+    // the text, with `statuses` as small badges
+    final spans = <InlineSpan>[];
+    var at = 0;
+    for (final m in _code.allMatches(cell.main)) {
+      final before = plain(cell.main.substring(at, m.start));
+      if (before.trim().isNotEmpty) spans.add(TextSpan(text: before));
+      spans.add(WidgetSpan(
+        alignment: PlaceholderAlignment.middle,
+        child: Container(
+          margin: EdgeInsets.only(left: spans.isEmpty ? 0 : 4),
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+          decoration: BoxDecoration(
+              color: const Color(0xFFFFFAEB),
+              borderRadius: BorderRadius.circular(6)),
+          child: Text(m.group(1)!,
+              style: _aText(11, weight: FontWeight.w500, color: _aWarn)),
+        ),
+      ));
+      at = m.end;
+    }
+    final rest = plain(cell.main.substring(at));
+    if (rest.trim().isNotEmpty || spans.isEmpty)
+      spans.add(TextSpan(text: rest));
+    Widget content = Column(
+      crossAxisAlignment:
+          right ? CrossAxisAlignment.end : CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text.rich(TextSpan(style: style, children: spans),
+            textAlign: right ? TextAlign.right : null),
+        if (cell.sub.isNotEmpty)
+          Text(plain(cell.sub), style: _aText(12, color: _aMuted)),
+        if (shareValue != null && shareValue <= 100)
+          Container(
+            width: 64,
+            height: 4,
+            margin: const EdgeInsets.only(top: 4),
+            decoration: BoxDecoration(
+                color: _aBorder, borderRadius: BorderRadius.circular(999)),
+            alignment: Alignment.centerLeft,
+            child: FractionallySizedBox(
+              widthFactor: shareValue / 100,
+              child: Container(
+                  decoration: BoxDecoration(
+                      color: accent, borderRadius: BorderRadius.circular(999))),
+            ),
+          ),
+      ],
+    );
+    if (first && cell.sub.isNotEmpty && text.trim().isNotEmpty) {
+      final initials = text
+          .trim()
+          .split(RegExp(r'\s+'))
+          .take(2)
+          .map((w) => w.characters.first.toUpperCase())
+          .join();
+      content = Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            width: 28,
+            height: 28,
+            alignment: Alignment.center,
+            decoration: const BoxDecoration(
+                color: Color(0xFFF0F0EE), shape: BoxShape.circle),
+            child: Text(initials,
+                style: _aText(11,
+                    weight: FontWeight.w600, color: const Color(0xFF535862))),
+          ),
+          const SizedBox(width: 10),
+          content,
+        ],
+      );
+    }
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      child: Align(
+          alignment: right ? Alignment.centerRight : Alignment.centerLeft,
+          child: content),
+    );
   }
 }
 

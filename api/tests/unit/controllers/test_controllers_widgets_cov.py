@@ -534,6 +534,46 @@ class TestListSessions:
         assert "closed_at IS NULL" in statement if session_status == "active" else "closed_at IS NOT NULL" in statement
 
 
+class TestDeleteSession:
+    def test_invalid_session_id(self, client):
+        response = client.delete("/widgets/sessions/nope", headers=KEY)
+
+        assert response.status_code == 400
+
+    def test_needs_the_widget_key(self, client):
+        response = client.delete(f"/widgets/sessions/{uuid.uuid4()}")
+
+        assert response.status_code == 401
+
+    def test_needs_the_user(self, client, db, public):
+        response = client.delete(f"/widgets/sessions/{uuid.uuid4()}", headers=KEY)
+
+        assert response.status_code == 400
+        db.execute.assert_not_awaited()
+
+    def test_user_deletes_own_chat(self, client, db, public):
+        conversation = SimpleNamespace(deleted_at=None)
+        db.execute.return_value = res(one=conversation)
+        session_id = uuid.uuid4()
+        response = client.delete(f"/widgets/sessions/{session_id}", headers={**KEY, "X-Widget-User-Id": "u1"})
+
+        assert response.status_code == 200
+        assert response.json()["data"] == {"id": str(session_id)}
+        assert conversation.deleted_at is not None
+        statement = str(db.execute.await_args.args[0])
+        assert "external_user_id" in statement and "deleted_at IS NULL" in statement
+        public.scope.assert_called_once()
+        public.guard.assert_awaited_once()
+        db.commit.assert_awaited_once()
+
+    def test_someone_elses_chat_is_not_found(self, client, db, public):
+        db.execute.return_value = res(one=None)
+        response = client.delete(f"/widgets/sessions/{uuid.uuid4()}", headers={**KEY, "X-Widget-User-Id": "u1"})
+
+        assert response.status_code == 404
+        db.commit.assert_not_awaited()
+
+
 class TestCloseSession:
     def test_invalid_session_id(self, client):
         response = client.post("/widgets/sessions/nope/close", headers=KEY)

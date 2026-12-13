@@ -1,7 +1,10 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
 import 'dart:ui' show Locale;
 
 import 'package:flutter/foundation.dart';
+import 'package:path_provider/path_provider.dart';
 
 import '../cache/cache_database.dart';
 import '../cache/local_cache.dart';
@@ -215,6 +218,59 @@ class SynkoraChatController extends ChangeNotifier {
     _pages = List.unmodifiable(pages.where((p) => p.isValid).take(100));
   }
 
+  // ---------------------------------------------------------------------------
+  // Topics: which ones the user has switched from how they come (a chip
+  // hidden, a "more" one shown), kept on this device
+  // ---------------------------------------------------------------------------
+
+  List<String> _switchedTopics = const [];
+  List<String> get switchedTopics => _switchedTopics;
+
+  /// Whether [category] shows as a chip.
+  bool isTopicPinned(AssistantCategory category) =>
+      !category.more != _switchedTopics.contains(category.id);
+
+  void toggleTopic(String id) {
+    _switchedTopics = _switchedTopics.contains(id)
+        ? [..._switchedTopics.where((t) => t != id)]
+        : [..._switchedTopics, id];
+    _notify();
+    unawaited(_saveTopics());
+  }
+
+  Future<File?> _topicsFile() async {
+    try {
+      final dir = await getApplicationSupportDirectory();
+      final name = _client.widgetKey.replaceAll(RegExp(r'[^A-Za-z0-9]'), '');
+      return File(
+          '${dir.path}/synkora_topics_${name.length > 24 ? name.substring(0, 24) : name}.json');
+    } catch (_) {
+      return null; // no storage here (e.g. tests): kept for this run only
+    }
+  }
+
+  Future<void> _loadTopics() async {
+    try {
+      final file = await _topicsFile();
+      if (file == null || !await file.exists()) return;
+      final list = jsonDecode(await file.readAsString());
+      if (list is List) {
+        _switchedTopics = [
+          for (final id in list)
+            if (id is String) id
+        ];
+        _notify();
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _saveTopics() async {
+    try {
+      final file = await _topicsFile();
+      await file?.writeAsString(jsonEncode(_switchedTopics));
+    } catch (_) {}
+  }
+
   void _addStep(String label, {String? key}) {
     final clean = label
         .replaceFirst(RegExp(r'^[^\p{L}\p{N}]+', unicode: true), '')
@@ -288,6 +344,7 @@ class SynkoraChatController extends ChangeNotifier {
   // ---------------------------------------------------------------------------
 
   Future<void> init() async {
+    unawaited(_loadTopics());
     _isLoading = true;
     _error = null;
     _notify();
@@ -548,6 +605,10 @@ class SynkoraChatController extends ChangeNotifier {
     } finally {
       _isStreaming = false;
       // a confirmed plan only follows the run that carries it out
+      final planId = _activePlanId;
+      if (planId != null && _plans[planId] != null) {
+        _plans[planId] = _plans[planId]!.copyWith(finished: true);
+      }
       _activePlanId = null;
       _runningPlanSteps.clear();
       _notify();
@@ -568,18 +629,39 @@ class SynkoraChatController extends ChangeNotifier {
   Future<void> cancelPlan(String messageId) =>
       _answerPlan(messageId, confirmed: false);
 
+  /// The user rewrote the message on the card under [messageId].
+  void editPlanMessage(String messageId, String text) {
+    final plan = _plans[messageId];
+    if (plan == null || plan.status != ChangePlanStatus.proposed) return;
+    _plans[messageId] = plan.copyWith(message: text);
+    _notify();
+  }
+
+  /// Whether [plan] can be confirmed: its message, if it has one, is not
+  /// empty and within its limit.
+  bool canConfirmPlan(ChangePlan plan) {
+    if (!plan.drafted) return true;
+    final text = plan.message.trim();
+    return text.isNotEmpty &&
+        (plan.messageLimit == 0 || plan.message.length <= plan.messageLimit);
+  }
+
   Future<void> _answerPlan(String messageId, {required bool confirmed}) async {
     final plan = _plans[messageId];
     if (plan == null ||
         plan.status != ChangePlanStatus.proposed ||
-        _isStreaming) return;
+        _isStreaming ||
+        (confirmed && !canConfirmPlan(plan))) return;
+    final message = plan.message.trim();
     _plans[messageId] = plan.copyWith(
+        message: message,
         status: confirmed
             ? ChangePlanStatus.confirmed
             : ChangePlanStatus.cancelled);
     _notify();
     final send = this.send(
-        '${confirmed ? 'Confirmed' : 'Cancelled'}: ${plan.title}',
+        '${confirmed ? 'Confirmed' : 'Cancelled'}: ${plan.title}'
+        '${confirmed && message.isNotEmpty ? '\n\nMessage:\n$message' : ''}',
         quiet: true);
     if (confirmed) _activePlanId = messageId;
     await send;
@@ -827,6 +909,22 @@ class SynkoraChatController extends ChangeNotifier {
       return s;
     }).toList();
     _notify();
+  }
+
+  /// Delete one of the user's chats. Deleting the open one starts a new chat.
+  /// Returns whether the server deleted it.
+  Future<bool> deleteSession(String sessionId) async {
+    final uid = user?.id ?? userId;
+    if (uid == null) return false;
+    final ok = await _client.deleteSession(sessionId: sessionId, userId: uid);
+    if (!ok) return false;
+    _sessions = _sessions.where((s) => s.id != sessionId).toList();
+    if (sessionId == _conversationId && !_isStreaming) {
+      await startNewSession();
+    } else {
+      _notify();
+    }
+    return true;
   }
 
   /// Resume an existing session: sets conversation ID and loads its messages.
