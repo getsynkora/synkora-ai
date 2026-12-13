@@ -1,3 +1,16 @@
+## 1.17.2
+
+- **Steps stay with the answer.** In the assistant layout the steps no longer
+  disappear when the answer starts: they stay above it while it streams and
+  after it is done. Two or more fold into "{n} steps", which opens them again.
+  `SynkoraChatController.stepsFor(messageId)`.
+- **No classic flash while loading.** Until the widget's settings arrive, a
+  plain loading screen is shown instead of the classic layout.
+- **Expired visitor sessions recover.** When the server refuses a stored
+  anonymous session (they last a day), the client drops it and sends the
+  message once more as a new conversation, instead of failing with an error.
+- Reply ids are unique even within the same millisecond.
+
 ## 1.17.1
 
 - **Asking before a change.** When the widget's "Ask before making changes"
