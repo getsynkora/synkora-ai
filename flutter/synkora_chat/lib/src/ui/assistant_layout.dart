@@ -200,6 +200,22 @@ class _AssistantLayoutState extends State<_AssistantLayout> {
     _focus.requestFocus();
   }
 
+  // Past conversations in a sheet; picking one opens it here.
+  Future<void> _openHistory() async {
+    _focus.unfocus();
+    unawaited(_c.loadSessions());
+    final picked = await showModalBottomSheet<String>(
+      context: context,
+      backgroundColor: Colors.white,
+      isScrollControlled: true,
+      shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(16))),
+      builder: (_) => _HistorySheet(controller: _c),
+    );
+    if (picked == null || !mounted || _busy) return;
+    if (picked != _c.conversationId) await _c.resumeSession(picked);
+  }
+
   void _pickCategory(String id) {
     setState(() => _activeCategory = id);
     // With a chat open, a category takes you back to its starter questions.
@@ -291,25 +307,38 @@ class _AssistantLayoutState extends State<_AssistantLayout> {
           children: [
             _AssistantMark(size: 24, colors: _accents),
             const SizedBox(width: 8),
-            Flexible(
-              child: Text(title,
-                  overflow: TextOverflow.ellipsis,
-                  style: _aText(16, weight: FontWeight.w600, color: _aInk)),
-            ),
-            if (_theme.badge.isNotEmpty) ...[
-              const SizedBox(width: 8),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                decoration: BoxDecoration(
-                    color: const Color(0xFFF5F5F5),
-                    borderRadius: BorderRadius.circular(999)),
-                child: Text(_theme.badge,
-                    style: _aText(11,
-                        weight: FontWeight.w600,
-                        color: const Color(0xFF535862))),
+            // The title takes all the free space, so the buttons sit at the right edge.
+            Expanded(
+              child: Row(
+                children: [
+                  Flexible(
+                    child: Text(title,
+                        overflow: TextOverflow.ellipsis,
+                        style:
+                            _aText(16, weight: FontWeight.w600, color: _aInk)),
+                  ),
+                  if (_theme.badge.isNotEmpty) ...[
+                    const SizedBox(width: 8),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 8, vertical: 2),
+                      decoration: BoxDecoration(
+                          color: const Color(0xFFF5F5F5),
+                          borderRadius: BorderRadius.circular(999)),
+                      child: Text(_theme.badge,
+                          style: _aText(11,
+                              weight: FontWeight.w600,
+                              color: const Color(0xFF535862))),
+                    ),
+                  ],
+                ],
               ),
-            ],
-            const Spacer(),
+            ),
+            if (_c.canListSessions)
+              _HeaderButton(
+                  icon: Icons.history_rounded,
+                  tooltip: s.headerYourConversations,
+                  onTap: _busy ? null : _openHistory),
             if (_c.messages.isNotEmpty)
               _HeaderButton(
                   icon: Icons.edit_outlined,
@@ -620,6 +649,130 @@ class _HeaderButton extends StatelessWidget {
       style: IconButton.styleFrom(
           shape:
               RoundedRectangleBorder(borderRadius: BorderRadius.circular(8))),
+    );
+  }
+}
+
+// The user's past conversations, newest first. Pops with the picked one's id.
+class _HistorySheet extends StatelessWidget {
+  final SynkoraChatController controller;
+
+  const _HistorySheet({required this.controller});
+
+  String _when(DateTime at, SynkoraChatStrings s) {
+    final diff = DateTime.now().difference(at);
+    if (diff.inMinutes < 1) return s.now;
+    if (diff.inMinutes < 60) return s.minutesAgo(diff.inMinutes);
+    if (diff.inHours < 24) return s.hoursAgo(diff.inHours);
+    if (diff.inDays < 7) return s.daysAgo(diff.inDays);
+    return s.weeksAgo(diff.inDays ~/ 7);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final s = SynkoraChatStrings.of(context);
+    final maxHeight = MediaQuery.of(context).size.height * 0.7;
+    return SafeArea(
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxHeight: maxHeight),
+        child: ListenableBuilder(
+          listenable: controller,
+          builder: (context, _) {
+            final sessions = controller.sessions;
+            final Widget body;
+            if (sessions.isEmpty && controller.sessionsLoading) {
+              body = const Padding(
+                padding: EdgeInsets.all(32),
+                child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
+              );
+            } else if (sessions.isEmpty) {
+              body = Padding(
+                padding: const EdgeInsets.all(32),
+                child: Center(
+                    child: Text(s.noPreviousSessions,
+                        style: _aText(14, color: _aMuted))),
+              );
+            } else {
+              body = Flexible(
+                child: ListView.separated(
+                  shrinkWrap: true,
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+                  itemCount: sessions.length,
+                  separatorBuilder: (_, __) => const SizedBox(height: 6),
+                  itemBuilder: (context, i) {
+                    final session = sessions[i];
+                    final current = session.id == controller.conversationId;
+                    final preview = (session.firstMessage ?? '').trim();
+                    return Material(
+                      color: current ? _aChipBg : Colors.white,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(10),
+                        side: BorderSide(color: current ? _aStepBg : _aBorder),
+                      ),
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(10),
+                        onTap: () => Navigator.of(context).pop(session.id),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 12, vertical: 10),
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                        preview.isEmpty
+                                            ? s.conversation
+                                            : preview,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: _aText(14,
+                                            weight: FontWeight.w500,
+                                            color: _aInk)),
+                                    const SizedBox(height: 2),
+                                    Text(_when(session.lastActivityAt, s),
+                                        style: _aText(12, color: _aMuted)),
+                                  ],
+                                ),
+                              ),
+                              const Icon(Icons.chevron_right_rounded,
+                                  size: 18, color: _aSubtle),
+                            ],
+                          ),
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              );
+            }
+            return Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 16, 8, 8),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(s.headerYourConversations,
+                            style: _aText(16,
+                                weight: FontWeight.w600, color: _aInk)),
+                      ),
+                      _HeaderButton(
+                          icon: Icons.close_rounded,
+                          tooltip: s.close,
+                          onTap: () => Navigator.of(context).pop()),
+                    ],
+                  ),
+                ),
+                body,
+              ],
+            );
+          },
+        ),
+      ),
     );
   }
 }

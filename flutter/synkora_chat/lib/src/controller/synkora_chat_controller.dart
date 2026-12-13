@@ -269,6 +269,9 @@ class SynkoraChatController extends ChangeNotifier {
   List<WidgetSession> get sessions => List.unmodifiable(_sessions);
   bool get sessionsLoading => _sessionsLoading;
 
+  /// Whether past conversations can be listed: only for a known user.
+  bool get canListSessions => (user?.id ?? userId) != null;
+
   /// True when the current conversation is closed (read-only).
   bool get isCurrentSessionClosed {
     if (_conversationId == null) return false;
@@ -828,7 +831,10 @@ class SynkoraChatController extends ChangeNotifier {
 
   /// Resume an existing session: sets conversation ID and loads its messages.
   Future<void> resumeSession(String conversationId) async {
+    if (_isStreaming) return;
     _conversationId = conversationId;
+    // A "new chat" pressed earlier must not split the resumed conversation.
+    _forceNewOnNextSend = false;
     _messages = [];
     _error = null;
     _isLoading = true;

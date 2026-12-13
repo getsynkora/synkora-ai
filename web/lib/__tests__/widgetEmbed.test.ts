@@ -498,6 +498,78 @@ describe("assistant layout", () => {
     });
   });
 
+  describe("history", () => {
+    const sessions = [
+      { id: "c2", first_message: "How do I top up?", last_activity_at: new Date().toISOString(), status: "active" },
+      { id: "c1", first_message: "I was charged twice", last_activity_at: new Date(Date.now() - 2 * 86400000).toISOString(), status: "closed" },
+    ];
+    const urls: string[] = [];
+
+    beforeEach(() => {
+      urls.length = 0;
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (url: string) => {
+          const u = String(url);
+          urls.push(u);
+          if (u.includes("/widgets/config")) return { ok: true, json: async () => config };
+          if (u.includes("/widgets/sessions")) return { ok: true, json: async () => ({ success: true, data: { sessions } }) };
+          if (u.includes("conversation_id=c1")) {
+            return {
+              ok: true,
+              json: async () => ({
+                data: {
+                  conversation_id: "c1",
+                  messages: [
+                    { role: "USER", content: "I was charged twice" },
+                    { role: "ASSISTANT", content: "Open the trip and tap **Contact support**." },
+                  ],
+                },
+              }),
+            };
+          }
+          return { ok: true, json: async () => ({ data: { messages: [] } }) };
+        }),
+      );
+    });
+
+    it("has no history button for a visitor who is not signed in", async () => {
+      config = assistantConfig();
+      const { shadow } = init();
+      await settle();
+
+      expect(shadow.getElementById("snkr-ai-hist")).toBeNull();
+    });
+
+    it("lists the user's past chats and opens the one picked", async () => {
+      config = assistantConfig();
+      const { widget, shadow } = init({ user: { id: "u1", name: "Maya" } });
+      await settle();
+      widget.conversationId = "c2";
+
+      (shadow.getElementById("snkr-ai-hist") as HTMLElement).click();
+      await settle();
+
+      expect(shadow.getElementById("snkr-hist-overlay")?.classList.contains("open")).toBe(true);
+      const items = Array.from(shadow.querySelectorAll("#snkr-hist-overlay-body .snkr-hist-ol-item"));
+      expect(items.map((i) => i.querySelector(".snkr-hist-ol-preview")?.textContent)).toEqual([
+        "How do I top up?",
+        "I was charged twice",
+      ]);
+      expect(items[0].classList.contains("is-current")).toBe(true);
+      expect(items[1].querySelector(".snkr-hist-ol-time")?.textContent).toBe("2d ago");
+
+      (items[1] as HTMLElement).click();
+      await settle();
+
+      expect(shadow.getElementById("snkr-hist-overlay")?.classList.contains("open")).toBe(false);
+      expect(urls.some((u) => u.includes("conversation_id=c1") && u.includes("external_user_id=u1"))).toBe(true);
+      expect(widget.conversationId).toBe("c1");
+      expect(shadow.querySelector(".snkr-row.user .snkr-bubble")?.textContent).toBe("I was charged twice");
+      expect(shadow.querySelector(".snkr-row.agent .snkr-bubble strong")?.textContent).toBe("Contact support");
+    });
+  });
+
   it("keeps a link inside a sentence as a link", async () => {
     config = assistantConfig();
     const { widget, shadow } = init();

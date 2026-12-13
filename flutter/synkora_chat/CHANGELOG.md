@@ -1,3 +1,15 @@
+## 1.17.3
+
+- **Header buttons at the right edge.** In the assistant layout the new chat
+  and close buttons sat in the middle of the header next to a short title;
+  they now line up at the right edge.
+- **History.** For a signed-in user, the assistant layout's header has a
+  history button. It lists the user's past conversations (newest first, with
+  their first question and when they were last active); picking one opens it.
+  `SynkoraChatController.canListSessions`.
+- A message sent after reopening a past conversation continues it, even when
+  "new chat" was pressed earlier.
+
 ## 1.17.2
 
 - **Steps stay with the answer.** In the assistant layout the steps no longer
