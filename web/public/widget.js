@@ -2088,7 +2088,9 @@
     host.style.setProperty("--snkr-rgb", hexToRgb(color));
     host.style.setProperty("--snkr-fg",  luminance(color) > 0.4 ? "#0F172A" : "#fff");
     if (this._container) {
-      host.style.cssText += ";display:block;width:100%;height:100%;";
+      // contain: inline-size keeps wide content (a table, a long word) from
+      // widening the host's column; it scrolls inside the panel instead
+      host.style.cssText += ";display:block;width:100%;height:100%;min-width:0;contain:inline-size;";
       this._container.appendChild(host);
     } else {
       document.body.appendChild(host);

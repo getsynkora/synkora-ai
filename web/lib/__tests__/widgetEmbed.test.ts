@@ -932,6 +932,9 @@ describe("launcher and embedding", () => {
     const host = box.querySelector("#snkr-w1") as HTMLElement;
     const shadow = host.shadowRoot as ShadowRoot;
     expect(shadow.getElementById("snkr-panel")?.classList.contains("snkr-embedded")).toBe(true);
+    // a wide table must not widen the host's column (it scrolls in the panel)
+    expect(parseFloat(host.style.minWidth)).toBe(0);
+    expect(host.style.getPropertyValue("contain")).toBe("inline-size");
     expect(toggleShown(shadow)).toBe(false);
     expect(panelOpen(shadow)).toBe(true);
 
