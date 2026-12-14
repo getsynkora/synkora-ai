@@ -289,6 +289,10 @@ class ConversationService:
                 rc = msg.message_metadata.get("reasoning_content")
                 if rc:
                     entry["reasoning_content"] = rc
+                # Ids and short values from that turn's tool results (see tool_facts.py)
+                facts = msg.message_metadata.get("tool_facts")
+                if facts:
+                    entry["tool_facts"] = facts
             # Host-supplied page context (widget page-context-awareness feature).
             # Stored per-turn so history replay reflects what was true at that turn.
             if role == "user" and msg.message_metadata:

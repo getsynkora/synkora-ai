@@ -107,6 +107,7 @@ class ChatService:
         timing: dict[str, float] | None = None,
         usage: dict[str, int] | None = None,
         reasoning_content: str | None = None,
+        tool_facts: list[str] | None = None,
         db: AsyncSession | None = None,
     ) -> Message | None:
         """
@@ -122,6 +123,7 @@ class ChatService:
             workflow_state: Workflow state
             timing: Timing metrics (duration, time_to_first_token)
             usage: Token usage (input_tokens, output_tokens, total_tokens)
+            tool_facts: Ids and short values from this turn's tool results, replayed on later turns
             db: Database session
 
         Returns:
@@ -151,6 +153,8 @@ class ChatService:
             )
             if reasoning_content:
                 metadata["reasoning_content"] = reasoning_content
+            if tool_facts:
+                metadata["tool_facts"] = tool_facts
 
             assistant_message = Message(
                 conversation_id=conversation_id,
@@ -174,6 +178,7 @@ class ChatService:
                 role="assistant",
                 content=content,
                 reasoning_content=reasoning_content,
+                tool_facts=tool_facts,
             )
 
             # Update conversation metadata cache
@@ -199,6 +204,7 @@ class ChatService:
         content: str,
         reasoning_content: str | None = None,
         page_context: dict[str, Any] | None = None,
+        tool_facts: list[str] | None = None,
     ) -> None:
         """
         Append a message to the conversation cache.
@@ -211,6 +217,7 @@ class ChatService:
             page_context: Host-supplied page context (widget page-context-awareness feature),
                 mirrored from message_metadata so cached history stays consistent with the
                 DB-load extraction in ConversationService.get_conversation_history_cached
+            tool_facts: Ids and short values from the turn's tool results, mirrored the same way
         """
         try:
             cache_service = get_conversation_cache()
@@ -219,6 +226,8 @@ class ChatService:
                 message["reasoning_content"] = reasoning_content
             if page_context:
                 message["page_context"] = page_context
+            if tool_facts:
+                message["tool_facts"] = tool_facts
             # Run cache update in background; store a strong ref so GC
             # cannot collect the task before it completes.
             task = asyncio.create_task(cache_service.append_message(conversation_id=conversation_id, message=message))

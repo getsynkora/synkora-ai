@@ -759,6 +759,27 @@ class TestStreamWithTools:
                 self.build_compute = build_compute
         return out, state, handler
 
+    async def test_successful_tool_results_leave_their_facts_for_later_turns(self, service):
+        events = [
+            {"type": "function_result", "name": "create_topup_link", "result": {"checkout_id": "co-1"}, "ok": True},
+            {"type": "function_result", "name": "get_topup_status", "result": {"error": "not found"}, "ok": False},
+            {"type": "function_result", "name": "search", "result": "plain text"},
+            {"type": "text", "content": "Pay here."},
+        ]
+        _, state, _ = await self._run(service, events, db=MagicMock())
+
+        assert state.tool_facts == ['create_topup_link → checkout_id="co-1"']
+
+    async def test_facts_are_redacted_like_the_results_the_model_saw(self, service):
+        events = [
+            {"type": "function_result", "name": "lookup", "result": {"email": "rider@example.com"}, "ok": True},
+            {"type": "text", "content": "Found."},
+        ]
+        db_agent = _db_agent(agent_metadata={"pii_redaction": {"redact_for_llm": True}})
+        _, state, _ = await self._run(service, events, db_agent=db_agent, db=MagicMock())
+
+        assert len(state.tool_facts) == 1 and "rider@example.com" not in state.tool_facts[0]
+
     async def test_rich_events_are_forwarded_and_recorded(self, service):
         events = [
             {"type": "llm_call", "status": "started", "model": "gpt-4o", "call_index": 0},
