@@ -2,6 +2,7 @@
 
 import json
 import uuid
+from datetime import timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -89,6 +90,10 @@ def world():
 
     service = svc.WhatsAppWebhookService(db)
     service._get_or_create_conversation = AsyncMock(return_value=conversation)
+    # a chat that was active a minute ago; a new conversation when one is started
+    service._last_message_at = AsyncMock(return_value=svc.datetime.now(svc.UTC).replace(tzinfo=None))
+    fresh = SimpleNamespace(id=uuid.uuid4(), handoff_status="none", external_user_id=None, external_org_id=None)
+    service._start_fresh_conversation = AsyncMock(return_value=fresh)
     service._post = post
     redis = FakeRedis()
     identity = SenderIdentity(
@@ -97,7 +102,14 @@ def world():
     resolve = AsyncMock(return_value=identity)
     with patch.object(svc, "_redis", return_value=redis), patch.object(svc, "resolve_sender", resolve):
         yield SimpleNamespace(
-            bot=bot, service=service, sent=sent, redis=redis, conversation=conversation, resolve=resolve, db=db
+            bot=bot,
+            service=service,
+            sent=sent,
+            redis=redis,
+            conversation=conversation,
+            fresh=fresh,
+            resolve=resolve,
+            db=db,
         )
 
 
@@ -320,6 +332,9 @@ async def test_tapping_a_bot_button_during_a_handoff_goes_back_to_the_assistant(
         await world.service._process_message(world.bot, tapped, {})
     assert world.conversation.handoff_status == "resolved"
     assert agent.calls[0]["message"] == "Menu"
+    # the assistant starts over: the handed-off conversation's history does not steer it
+    world.service._start_fresh_conversation.assert_awaited_once_with(world.bot, PHONE, "Menu")
+    assert agent.calls[0]["conversation_id"] == str(world.fresh.id)
     assert _replies(world.sent)[-1]["type"] == "interactive"
 
 
@@ -330,6 +345,55 @@ async def test_typing_menu_during_a_handoff_goes_back_to_the_assistant(world):
         await world.service._process_message(world.bot, _message(" Menu "), {})
     assert world.conversation.handoff_status == "resolved"
     assert len(agent.calls) == 1
+    assert agent.calls[0]["conversation_id"] == str(world.fresh.id)
+
+
+async def test_typing_menu_starts_a_new_conversation(world):
+    agent = FakeStream("Main menu")
+    with patch.object(svc, "_get_whatsapp_chat_service", return_value=agent):
+        await world.service._process_message(world.bot, _message("menu"), {})
+    world.service._start_fresh_conversation.assert_awaited_once()
+    assert agent.calls[0]["conversation_id"] == str(world.fresh.id)
+
+
+async def test_tapping_a_button_outside_a_handoff_keeps_the_conversation(world):
+    agent = FakeStream("Your account")
+    tapped = _message(type="interactive", interactive={"button_reply": {"id": "opt_0", "title": "My Account"}})
+    with patch.object(svc, "_get_whatsapp_chat_service", return_value=agent):
+        await world.service._process_message(world.bot, tapped, {})
+    world.service._start_fresh_conversation.assert_not_awaited()
+    assert agent.calls[0]["conversation_id"] == str(world.conversation.id)
+
+
+async def test_a_chat_quiet_for_a_day_starts_a_new_conversation(world):
+    world.service._last_message_at.return_value = svc.datetime.now(svc.UTC).replace(tzinfo=None) - timedelta(
+        seconds=svc.FRESH_AFTER_SECONDS + 60
+    )
+    agent = FakeStream("Hi!")
+    with patch.object(svc, "_get_whatsapp_chat_service", return_value=agent):
+        await world.service._process_message(world.bot, _message("hello"), {})
+    assert agent.calls[0]["conversation_id"] == str(world.fresh.id)
+
+
+async def test_a_handoff_nobody_picked_up_for_a_day_ends(world):
+    _in_handoff(world)
+    world.service._last_message_at.return_value = svc.datetime.now(svc.UTC).replace(tzinfo=None) - timedelta(
+        seconds=svc.FRESH_AFTER_SECONDS + 60
+    )
+    agent = FakeStream("Hi!")
+    with patch.object(svc, "_get_whatsapp_chat_service", return_value=agent):
+        await world.service._process_message(world.bot, _message("hello"), {})
+    assert world.conversation.handoff_status == "resolved"
+    assert agent.calls[0]["conversation_id"] == str(world.fresh.id)
+
+
+async def test_menu_as_the_first_message_uses_the_new_conversation(world):
+    world.service._last_message_at.return_value = None
+    agent = FakeStream("Main menu")
+    with patch.object(svc, "_get_whatsapp_chat_service", return_value=agent):
+        await world.service._process_message(world.bot, _message("menu"), {})
+    world.service._start_fresh_conversation.assert_not_awaited()
+    assert agent.calls[0]["conversation_id"] == str(world.conversation.id)
 
 
 async def test_a_support_agents_message_is_sent_to_the_whatsapp_user(world):

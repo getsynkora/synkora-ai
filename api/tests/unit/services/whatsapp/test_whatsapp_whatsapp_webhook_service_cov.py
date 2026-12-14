@@ -3,6 +3,7 @@
 import json
 import sys
 import uuid
+from datetime import timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -111,6 +112,10 @@ def world():
     service = svc.WhatsAppWebhookService(db)
     service.signature_verified = True
     service._get_or_create_conversation = AsyncMock(return_value=conversation)
+    # a chat that was active a minute ago; a new conversation when one is started
+    service._last_message_at = AsyncMock(return_value=svc.datetime.now(svc.UTC).replace(tzinfo=None))
+    fresh = SimpleNamespace(id=uuid.uuid4(), handoff_status="none", external_user_id=None, external_org_id=None)
+    service._start_fresh_conversation = AsyncMock(return_value=fresh)
     service._post = post
     redis = FakeRedis()
     with (
@@ -566,3 +571,55 @@ async def test_signed_reply_to_a_pending_approval_is_handled(world, text, reply)
     )
     assert _texts(world.sent) == [reply]
     assert key not in world.redis.store
+
+
+# --------------------------------------------------------------------------- starting over
+
+
+async def test_start_fresh_conversation_points_the_number_at_a_new_one():
+    bot = _bot()
+    mapping = SimpleNamespace(conversation_id=uuid.uuid4())
+    db = AsyncMock()
+    db.add = MagicMock()
+    result = MagicMock()
+    result.scalar_one_or_none.return_value = mapping
+    db.execute.return_value = result
+
+    conversation = await svc.WhatsAppWebhookService(db)._start_fresh_conversation(bot, PHONE, " menu ")
+
+    assert isinstance(conversation, Conversation)
+    assert conversation.name == "menu"
+    assert conversation.source == "whatsapp"
+    assert mapping.conversation_id == conversation.id
+    db.add.assert_called_once_with(conversation)  # the mapping is reused, not duplicated
+    db.commit.assert_awaited()
+
+
+async def test_start_fresh_conversation_maps_a_number_without_one():
+    db = AsyncMock()
+    db.add = MagicMock()
+    result = MagicMock()
+    result.scalar_one_or_none.return_value = None
+    db.execute.return_value = result
+
+    conversation = await svc.WhatsAppWebhookService(db)._start_fresh_conversation(_bot(), PHONE, "  ")
+
+    assert conversation.name == f"WhatsApp conversation with {PHONE}"
+    mapping = db.add.call_args_list[1].args[0]
+    assert (mapping.conversation_id, mapping.whatsapp_user_id) == (conversation.id, PHONE)
+
+
+@pytest.mark.parametrize(
+    ("stored", "expected"),
+    [
+        (None, None),
+        (svc.datetime(2026, 12, 13, 10, 0), svc.datetime(2026, 12, 13, 10, 0)),
+        (svc.datetime(2026, 12, 13, 18, 0, tzinfo=timezone(timedelta(hours=8))), svc.datetime(2026, 12, 13, 10, 0)),
+    ],
+)
+async def test_last_message_at_is_naive_utc(stored, expected):
+    db = AsyncMock()
+    result = MagicMock()
+    result.scalar.return_value = stored
+    db.execute.return_value = result
+    assert await svc.WhatsAppWebhookService(db)._last_message_at(SimpleNamespace(id=uuid.uuid4())) == expected
