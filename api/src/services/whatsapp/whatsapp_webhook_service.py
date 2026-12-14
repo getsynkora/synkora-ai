@@ -11,7 +11,7 @@ from typing import Any
 from uuid import UUID
 
 import httpx
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...models.agent import Agent
@@ -42,6 +42,9 @@ HANDOFF_NOTICE_SECONDS = 5 * 60  # remind the user they are with a person at mos
 # Typed words that take the user from a support agent back to the assistant. A tap on any of the
 # assistant's own buttons does the same.
 BACK_TO_ASSISTANT_WORDS = {"menu", "main menu", "bot", "assistant"}
+# A chat quiet for this long starts a new conversation, so the agent does not answer today's question
+# with days-old history (and a handoff nobody picked up ends). Matches WhatsApp's 24-hour reply window.
+FRESH_AFTER_SECONDS = 24 * 60 * 60
 
 # Message types that never need an answer (a reaction to a message, Meta system notices).
 _SILENT_TYPES = {"reaction", "system", "ephemeral", "unsupported", None}
@@ -393,14 +396,25 @@ class WhatsAppWebhookService:
         # Get or create conversation
         conversation = await self._get_or_create_conversation(bot, from_number, message_text=text)
 
-        # While a support agent has the conversation, the user's messages go to them, not to the AI. A tap on
-        # one of the assistant's buttons (or typing "menu") is the user asking for the assistant back.
-        if getattr(conversation, "handoff_status", None) == "active":
-            if meta.get("reply_id") or text.strip().lower() in BACK_TO_ASSISTANT_WORDS:
+        # Typing "menu" is the user starting over. While a support agent has the conversation, the user's
+        # messages go to them, not to the AI; a tap on one of the assistant's buttons (or "menu") is the user
+        # asking for the assistant back. Either way the assistant starts a new conversation, so the old one's
+        # history (and why it was handed off) does not steer its answers. So does a chat quiet for a day.
+        back_to_assistant = text.strip().lower() in BACK_TO_ASSISTANT_WORDS
+        in_handoff = getattr(conversation, "handoff_status", None) == "active"
+        last_message_at = await self._last_message_at(conversation)
+        stale = (
+            last_message_at is not None
+            and (datetime.now(UTC).replace(tzinfo=None) - last_message_at).total_seconds() > FRESH_AFTER_SECONDS
+        )
+        if in_handoff and not (back_to_assistant or meta.get("reply_id") or stale):
+            await self._pass_to_operator(bot, conversation, from_number, text, redis)
+            return
+        # (a conversation with nothing in it yet is already fresh)
+        if last_message_at is not None and (back_to_assistant or in_handoff or stale):
+            if in_handoff:
                 await self._leave_handoff(bot, conversation)
-            else:
-                await self._pass_to_operator(bot, conversation, from_number, text, redis)
-                return
+            conversation = await self._start_fresh_conversation(bot, from_number, text)
 
         started = time.monotonic()
         # Mark as read and show "typing…" while the agent starts, without waiting for Meta
@@ -477,6 +491,50 @@ class WhatsAppWebhookService:
         except Exception as e:  # noqa: BLE001
             logger.debug("WhatsApp handoff notice check failed: %s", e)
             return True
+
+    async def _last_message_at(self, conversation: Conversation) -> datetime | None:
+        """When the conversation's last message was written (naive UTC), or None when it has none."""
+        from ...models.message import Message
+
+        last = (
+            await self.db_session.execute(
+                select(func.max(Message.created_at)).where(Message.conversation_id == conversation.id)
+            )
+        ).scalar()
+        if last is not None and last.tzinfo is not None:
+            last = last.astimezone(UTC).replace(tzinfo=None)
+        return last
+
+    async def _start_fresh_conversation(self, bot: WhatsAppBot, user_phone: str, message_text: str) -> Conversation:
+        """Point this number at a new conversation; the old one stays, with its history, in the inbox."""
+        conversation = Conversation(
+            agent_id=bot.agent_id,
+            name=(message_text.strip()[:60] or f"WhatsApp conversation with {user_phone}"),
+            status=ConversationStatus.ACTIVE,
+            source="whatsapp",
+        )
+        self.db_session.add(conversation)
+        await self.db_session.flush()
+        wa_conv = (
+            await self.db_session.execute(
+                select(WhatsAppConversation).where(
+                    WhatsAppConversation.whatsapp_bot_id == bot.id,
+                    WhatsAppConversation.whatsapp_user_id == user_phone,
+                )
+            )
+        ).scalar_one_or_none()
+        if wa_conv is None:
+            self.db_session.add(
+                WhatsAppConversation(
+                    whatsapp_bot_id=bot.id, conversation_id=conversation.id, whatsapp_user_id=user_phone
+                )
+            )
+        else:
+            wa_conv.conversation_id = conversation.id
+        await self.db_session.commit()
+        await self.db_session.refresh(conversation)
+        logger.info("WhatsApp chat with bot %s starts a new conversation %s", bot.id, conversation.id)
+        return conversation
 
     async def _leave_handoff(self, bot: WhatsAppBot, conversation: Conversation) -> None:
         """The user went back to the assistant: end the handoff and tell the operator inbox."""
