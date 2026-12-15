@@ -1,4 +1,5 @@
 import '../styles/globals.css'
+import { connection } from 'next/server'
 import { Toaster } from 'react-hot-toast'
 import { SecurityInit } from '../components/common/SecurityInit'
 
@@ -39,11 +40,15 @@ const jsonLd = {
   },
 }
 
-export default function RootLayout({
+export default async function RootLayout({
   children,
 }: {
   children: React.ReactNode
 }) {
+  // Render per request: the script nonce in the Content-Security-Policy is new for every
+  // response, and a page built ahead of time would carry scripts without it.
+  await connection()
+
   return (
     <html lang="en">
       <body className="font-sans" suppressHydrationWarning>

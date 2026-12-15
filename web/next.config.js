@@ -47,7 +47,8 @@ const nextConfig = {
     const isDev = process.env.NODE_ENV === 'development'
     const apiUrl = process.env.NEXT_PUBLIC_API_URL || ''
 
-    // Build CSP — restrict where scripts can connect to prevent XSS token exfiltration
+    // Fallback CSP for responses that are not pages (files in /public, the API rewrite).
+    // Pages get a stricter policy with a per-request script nonce from proxy.ts, which replaces this one.
     const cspDirectives = [
       "default-src 'self'",
       // Next.js requires unsafe-inline for hydration scripts; unsafe-eval for some libs
