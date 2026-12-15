@@ -43,6 +43,7 @@ from src.services.agents.context_window_guard import get_context_guard
 from src.services.agents.execution_budget import chat_execution_deadline
 from src.services.agents.response_language import language_instruction
 from src.services.agents.token_counter import TokenCounter
+from src.services.agents.tool_facts import extract_tool_fact, join_turn_facts, recent_tool_facts_section
 from src.services.billing.quota_service import QuotaService, ReserveResult
 from src.services.cache.conversation_cache_service import get_conversation_cache
 from src.services.security.output_sanitizer import output_sanitizer as default_output_sanitizer
@@ -64,6 +65,7 @@ class StreamState:
     total_output_tokens: int = 0
     first_token_time: float | None = None
     tool_start_times: dict[str, float] = None  # Track tool execution start times
+    tool_facts: list[str] = None  # Ids and short values from this turn's tool results, kept for later turns
 
     def __post_init__(self):
         if self.diagram_data is None:
@@ -78,6 +80,8 @@ class StreamState:
             self.forms_data = []
         if self.tool_start_times is None:
             self.tool_start_times = {}
+        if self.tool_facts is None:
+            self.tool_facts = []
 
 
 def _resolve_page_context_for_persistence(
@@ -1221,6 +1225,7 @@ class ChatStreamService:
                             "total_tokens": total_input_tokens + state.total_output_tokens,
                         },
                         reasoning_content=_llm_reasoning_ctx.get(),
+                        tool_facts=join_turn_facts(state.tool_facts),
                         db=post_db,
                     )
                     _llm_reasoning_ctx.set(None)
@@ -2617,6 +2622,11 @@ class ChatStreamService:
                     f"**Note: If there are pending requests above, prioritize addressing them.**"
                 )
 
+            # Ids and short values from the latest tool results, which the replayed text alone doesn't carry
+            tool_facts_section = recent_tool_facts_section(conversation_history)
+            if tool_facts_section:
+                prompt_parts.append(tool_facts_section)
+
             # Extract structured messages for LLM (separate from system prompt)
             # Normalize role to lowercase to handle both "user"/"assistant" and "USER"/"ASSISTANT"
             # (MessageRole enum stores uppercase; cache may have mixed case from different code paths)
@@ -2969,6 +2979,12 @@ class ChatStreamService:
 
                     elif event["type"] == "function_result":
                         tool_name = event["name"]
+
+                        if event.get("ok") is not False:
+                            fact = extract_tool_fact(tool_name, event.get("result"))
+                            if fact:
+                                # The model saw this result redacted, so it gets the fact redacted too
+                                state.tool_facts.append(pii_redactor.redact_tool_result(fact) if pii_redactor else fact)
 
                         # Calculate execution duration
                         duration_ms = None
