@@ -78,8 +78,10 @@ dependencies = [
     # Push Notifications
     "firebase-admin>=6.0.0,<7.0.0",
     # SSO & SAML
-    # Pin xmlsec to 1.3.13 to avoid libxml2 version mismatch bug in newer versions
-    "xmlsec==1.3.13",
+    # xmlsec and lxml must carry the same libxml2. 1.3.13 was built from source against the system
+    # library while lxml's wheel bundles its own, and signing or verifying a SAML message crashed the
+    # process. The 1.3.18 wheel matches the lxml 6.1 wheel; move the two together.
+    "xmlsec==1.3.18",
     "python3-saml>=1.16.0,<2.0.0",
     # python-dateutil used by various date parsing helpers
     "python-dateutil>=2.8.2,<3.0.0",
