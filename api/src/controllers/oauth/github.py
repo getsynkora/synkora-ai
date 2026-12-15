@@ -250,6 +250,7 @@ async def github_callback(
 @router.post("/github/disconnect")
 async def github_disconnect(
     data: GitHubDisconnectRequest,
+    current_account: Account = Depends(get_current_account),
     tenant_id: uuid.UUID = Depends(get_current_tenant_id),
     db: AsyncSession = Depends(get_async_db),
 ):
@@ -259,6 +260,9 @@ async def github_disconnect(
     This removes the OAuth token from the tool configuration.
     SECURITY: Requires authentication and validates tenant ownership.
     """
+    # Revokes and removes a connection the whole workspace's agent uses, so it needs the same permission as
+    # making that shared connection: a plain member must not be able to cut an agent off from GitHub.
+    await _authorize_oauth_connection(db, current_account, tenant_id, user_level=False)
     try:
         # Convert agent_id string to UUID
         agent_uuid = uuid.UUID(data.agent_id)

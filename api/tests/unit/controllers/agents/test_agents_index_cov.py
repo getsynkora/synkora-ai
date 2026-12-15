@@ -515,7 +515,10 @@ class TestExecute:
         manager.execute_agent.side_effect = KeyError("support-bot")
         request = SimpleNamespace(agent_slug="support-bot", input_data={})
 
-        with pytest.raises(HTTPException) as exc_info:
+        with (
+            patch.object(index, "_execute_billing_refusal", AsyncMock(return_value=None)),
+            pytest.raises(HTTPException) as exc_info,
+        ):
             await index.execute_agent(request=request, tenant_id=TENANT_ID, db=db)
 
         assert exc_info.value.status_code == 404

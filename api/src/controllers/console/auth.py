@@ -510,6 +510,7 @@ async def refresh(request: Request, data: RefreshRequest, db: AsyncSession = Dep
             request.headers.get("x-forwarded-for"),
             request.headers.get("x-real-ip"),
         )
+        await _refuse_orphaned_extension_session(refresh_token)
         session_data = await SessionService.refresh_session(db, refresh_token, tenant_id, client_ip=client_ip)
 
         response_data = {
@@ -933,7 +934,9 @@ async def resend_verification(data: ResendVerificationRequest, db: AsyncSession 
     result = await db.execute(select(Account).filter_by(email=data.email))
     account = result.scalar_one_or_none()
 
-    if account and account.id:
+    # SECURITY: no link for a suspended, disabled or deleted account: the link would be a way
+    # back in. The answer below is the same either way.
+    if account and account.id and AuthService.may_receive_verification_email(account):
         from src.tasks.email_tasks import send_verification_email_task
 
         # Get base URL (tenant_id not needed; falls back to APP_BASE_URL env var)
@@ -1026,6 +1029,52 @@ def _validate_redirect_uri(redirect_uri: str) -> None:
         )
 
 
+# An extension session is a child of the dashboard session that authorised it.
+_EXTENSION_PARENT_PREFIX = "ext_session_parent:"
+
+
+def _session_started_at(account_id, family_id: str | None) -> float | None:
+    """Start time of a live session (refresh-token family); None when it has ended or is unknown."""
+    if not family_id:
+        return None
+    from src.services.security.token_blacklist import get_token_blacklist_service
+
+    return get_token_blacklist_service().get_session_created_at(account_id, family_id)
+
+
+async def _refuse_orphaned_extension_session(refresh_token: str) -> None:
+    """
+    SECURITY: an extension session ends with the dashboard session that authorised it, so a
+    session minted from a stolen access token does not survive the victim revoking that session.
+    """
+    try:
+        payload = AuthService.decode_token(refresh_token)
+    except Exception:
+        return  # not a usable token: refresh_session refuses it
+    account_id, family_id = payload.get("sub"), payload.get("fid")
+    if not account_id or not family_id:
+        return
+
+    from src.config.redis import get_redis_async
+
+    redis_client = get_redis_async()
+    if not redis_client:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Session service unavailable")
+    parent_family = await redis_client.get(f"{_EXTENSION_PARENT_PREFIX}{account_id}:{family_id}")
+    if not parent_family:
+        return  # an ordinary sign-in
+    if isinstance(parent_family, bytes):
+        parent_family = parent_family.decode()
+    if _session_started_at(account_id, parent_family) is None:
+        from src.services.security.token_blacklist import get_token_blacklist_service
+
+        get_token_blacklist_service().invalidate_refresh_token_family(account_id, family_id)
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="The session that authorised this extension has ended. Please sign in again.",
+        )
+
+
 @router.get("/extension/authorize")
 async def extension_authorize(
     code_challenge: str,
@@ -1077,6 +1126,15 @@ async def extension_authorize(
 
     import json
 
+    # SECURITY: the extension session is tied to the session that authorises it (see
+    # /extension/token), so only a real signed-in session can authorise one.
+    parent_family = token_payload.get("fid")
+    if _session_started_at(account.id, parent_family) is None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Authorising the extension needs a signed-in dashboard session",
+        )
+
     auth_code = secrets.token_urlsafe(48)
     await redis_client.setex(
         f"ext_auth_code:{auth_code}",
@@ -1088,6 +1146,7 @@ async def extension_authorize(
                 "redirect_uri": redirect_uri,
                 # SECURITY: an SSO-pinned dashboard session yields an equally pinned extension session
                 "sso_tid": token_payload.get(SSO_TENANT_CLAIM),
+                "parent_fid": parent_family,
             }
         ),
     )
@@ -1186,8 +1245,41 @@ async def extension_token(
     else:
         tenant_id, mfa_setup_required = await select_login_tenant(db, account, client_ip)
 
+    # SECURITY: the code only needs an access token to obtain, so the session it buys must not be
+    # worth more than the session that authorised it. The extension session takes that session's
+    # start time (same absolute lifetime cap, and it is not a "fresh sign-in" for
+    # re-authentication unless the parent is) and is refused at refresh once the parent has ended.
+    import secrets
+    import time
+
+    from src.services.security.token_blacklist import get_token_blacklist_service
+
+    parent_family = stored.get("parent_fid")
+    parent_started_at = _session_started_at(account.id, parent_family)
+    if parent_started_at is None or (time.time() - parent_started_at > settings.jwt_max_session_age_hours * 3600):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="The session that authorised this extension has ended. Please sign in again.",
+        )
+
+    family_id = secrets.token_urlsafe(16)
+    # Written before the session exists: create_session only sets the start time when none is stored
+    if not get_token_blacklist_service().store_session_created_at(account.id, family_id, parent_started_at):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Authorization service temporarily unavailable",
+        )
+    await redis_client.setex(
+        f"{_EXTENSION_PARENT_PREFIX}{account.id}:{family_id}", settings.jwt_refresh_token_expires, parent_family
+    )
+
     session_data = await SessionService.create_session(
-        db, account, tenant_id, sso_tenant_id=sso_tenant_id, mfa_setup_required=mfa_setup_required
+        db,
+        account,
+        tenant_id,
+        family_id=family_id,
+        sso_tenant_id=sso_tenant_id,
+        mfa_setup_required=mfa_setup_required,
     )
 
     logger.info("Extension tokens issued for account %s (tenant %s)", account.id, tenant_id)

@@ -40,10 +40,12 @@ class TestLoadModel:
         fake_cohere.Client.assert_called_once_with("ck")
         assert service.client is fake_cohere.Client.return_value
 
-    def test_litellm_sets_api_base_when_configured(self, fake_litellm):
-        service = EmbeddingService(provider="litellm", model_name="m", config={"api_base": "http://proxy"})
+    def test_litellm_keeps_api_base_out_of_the_shared_setting(self, fake_litellm):
+        shared = fake_litellm.api_base
+        with patch("src.services.agents.llm_client.tenant_base_url_error", return_value=None):
+            service = EmbeddingService(provider="litellm", model_name="m", config={"api_base": "http://proxy"})
         assert service.client is fake_litellm
-        assert fake_litellm.api_base == "http://proxy"
+        assert fake_litellm.api_base == shared
         assert service.provider == "LITELLM"
 
 

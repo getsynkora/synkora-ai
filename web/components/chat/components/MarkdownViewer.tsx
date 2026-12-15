@@ -12,6 +12,7 @@ const SyntaxHighlighter = dynamic(
 )
 import { FileText, Loader2, ExternalLink, ChevronDown, ChevronUp } from 'lucide-react'
 import DOMPurify from 'dompurify'
+import { MarkdownImage } from '@/components/ui/MarkdownImage'
 
 interface MarkdownViewerProps {
   url: string
@@ -164,6 +165,7 @@ export function MarkdownViewer({ url, primaryColor = '#0d9488', onError }: Markd
           <ReactMarkdown
             remarkPlugins={[remarkGfm]}
             components={{
+              img: MarkdownImage,
               code: ({ className, children, ...props }: any) => {
                 const match = /language-(\w+)/.exec(className || '')
                 const language = match ? match[1] : ''

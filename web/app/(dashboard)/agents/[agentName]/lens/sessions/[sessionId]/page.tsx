@@ -13,6 +13,7 @@ import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { getLensSessionDetail, type LensSessionDetailResponse, type LensTimelineEvent } from '@/lib/api/agent-lens'
 import AgentPageShell, { AgentPagePanel } from '@/components/agents/AgentPageShell'
+import { MarkdownImage } from '@/components/ui/MarkdownImage'
 
 // ---------------------------------------------------------------------------
 // Turn model — one turn = one user message + agent reasoning steps + assistant response
@@ -234,6 +235,8 @@ function MarkdownBody({ content }: { content: string }) {
     <ReactMarkdown
       remarkPlugins={[remarkGfm]}
       components={{
+        // Images on outside hosts are click-to-load: this text comes from customers and the model
+        img: MarkdownImage,
         // Inline code
         code({ className, children, ...props }) {
           const isBlock = className?.startsWith('language-')

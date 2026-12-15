@@ -318,8 +318,12 @@ class TestExecuteAgent:
     """Tests for execute_agent endpoint."""
 
     @pytest.mark.asyncio
+    @patch("src.controllers.agents.index._queue_execute_charge")
+    @patch("src.controllers.agents.index._execute_billing_refusal", new_callable=AsyncMock, return_value=None)
     @patch("src.controllers.agents.index.agent_manager")
-    async def test_execute_agent_success(self, mock_manager, mock_db, mock_tenant_id, sample_agent):
+    async def test_execute_agent_success(
+        self, mock_manager, _mock_billing, mock_charge, mock_db, mock_tenant_id, sample_agent
+    ):
         """Test successful agent execution."""
         from src.controllers.agents.index import execute_agent
 
@@ -336,6 +340,7 @@ class TestExecuteAgent:
 
         assert result.success is True
         assert "executed" in result.message
+        mock_charge.assert_called_once()
 
     @pytest.mark.asyncio
     @patch("src.controllers.agents.index.agent_manager")
@@ -356,8 +361,9 @@ class TestExecuteAgent:
         assert exc_info.value.status_code == 404
 
     @pytest.mark.asyncio
+    @patch("src.controllers.agents.index._execute_billing_refusal", new_callable=AsyncMock, return_value=None)
     @patch("src.controllers.agents.index.agent_manager")
-    async def test_execute_agent_exception(self, mock_manager, mock_db, mock_tenant_id, sample_agent):
+    async def test_execute_agent_exception(self, mock_manager, _mock_billing, mock_db, mock_tenant_id, sample_agent):
         """Test execution error handling."""
         from src.controllers.agents.index import execute_agent
 

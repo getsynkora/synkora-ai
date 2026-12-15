@@ -38,6 +38,10 @@ _SECRET_KEY_SUFFIXES = ("_auth", "_pass")
 _PUBLIC_KEYS = frozenset({"publishable_key", "client_side_token"})
 
 
+# Integration type whose settings belong to the platform operator, never to a tenant
+PLATFORM_INTEGRATION_TYPE = "platform"
+
+
 class MaskedSecretError(ValueError):
     """A masked placeholder was submitted that does not correspond to a stored secret."""
 
@@ -229,8 +233,10 @@ class IntegrationConfigService:
         Returns:
             Active IntegrationConfig or None
         """
-        # First, try to get tenant-specific config
-        if tenant_id is not None:
+        # First, try to get tenant-specific config.
+        # "platform" settings (the app base URL used to build SSO and OAuth redirects) are read from the
+        # platform row only: a tenant's own row of that type must not decide where its members are sent.
+        if tenant_id is not None and integration_type != PLATFORM_INTEGRATION_TYPE:
             stmt = select(IntegrationConfig).filter(
                 IntegrationConfig.tenant_id == tenant_id,
                 IntegrationConfig.integration_type == integration_type,

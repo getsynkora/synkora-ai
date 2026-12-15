@@ -10,8 +10,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Check branch naming convention
+        env:
+          # Passed as data: a branch name written into the script itself could run commands
+          HEAD_REF: ${{ github.head_ref }}
         run: |
-          BRANCH="${{ github.head_ref }}"
+          BRANCH="$HEAD_REF"
           PATTERN="^(feat|fix|chore|ci|docs|refactor|hotfix|infra|perf)/.+"
 
           echo "Branch: $BRANCH"

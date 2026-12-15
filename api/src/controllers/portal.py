@@ -144,6 +144,7 @@ def _portal_to_response(portal: TenantPortal) -> TenantPortalResponse:
 @public_router.get("/api/v1/portal/{tenant_slug}/config", response_model=PortalConfigResponse, tags=["portal"])
 async def get_portal_config(
     tenant_slug: str,
+    request: Request,
     db: AsyncSession = Depends(get_async_db),
 ) -> PortalConfigResponse:
     """
@@ -156,11 +157,15 @@ async def get_portal_config(
     featured: list[Agent] = []
     if portal.featured_agent_slugs:
         slugs = list(portal.featured_agent_slugs)[:12]
+        # Same rule as the agent list: featuring a members-only agent must not show it to anonymous visitors
+        visibility_values = ["public"]
+        if await _is_portal_member(request, portal.tenant_id, db):
+            visibility_values.append("members_only")
         result = await db.execute(
             select(Agent).where(
                 Agent.slug.in_(slugs),
                 Agent.tenant_id == portal.tenant_id,
-                Agent.portal_visibility.in_(["public", "members_only"]),
+                Agent.portal_visibility.in_(visibility_values),
                 Agent.status == "ACTIVE",
             )
         )

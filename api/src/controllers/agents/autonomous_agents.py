@@ -71,6 +71,26 @@ async def _get_task(agent_id: UUID, tenant_id: UUID, db: AsyncSession) -> Schedu
     return result.scalar_one_or_none()
 
 
+async def _validate_task_config(
+    agent: Agent, tenant_id: UUID, config: dict, previous_config: dict | None, db: AsyncSession
+) -> None:
+    """
+    Apply the scheduled-task API's reference checks to a config written here.
+
+    approval_channel_config is free-form JSON from the caller. A WhatsApp bot, session or conversation id in it
+    must be the tenant's own, or approval prompts and their reply routing would go through another tenant's bot.
+    """
+    from src.services.scheduler.scheduler_service import SchedulerService
+
+    try:
+        # Checked against the agent of this route, whatever agent id the stored config carries
+        await SchedulerService(db).validate_autonomous_config(
+            tenant_id, {**config, "agent_id": str(agent.id)}, previous_config
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+
+
 async def _memory_conversation(task: ScheduledTask, agent: Agent, db: AsyncSession) -> Conversation | None:
     """
     The task's memory conversation, only if it really is this agent's.
@@ -202,6 +222,21 @@ async def create_autonomous_config(
 
     sched = parse_schedule(body.schedule)
 
+    config = {
+        "agent_id": str(agent.id),
+        "goal": body.goal,
+        "max_steps": body.max_steps,
+        "autonomous_conversation_id": None,
+        # HITL approval settings
+        "require_approval": body.require_approval,
+        "approval_mode": body.approval_mode,
+        "require_approval_tools": body.require_approval_tools,
+        "approval_channel": body.approval_channel,
+        "approval_channel_config": body.approval_channel_config,
+        "approval_timeout_minutes": body.approval_timeout_minutes,
+    }
+    await _validate_task_config(agent, tenant_id, config, None, db)
+
     task = ScheduledTask(
         id=uuid.uuid4(),
         tenant_id=tenant_id,
@@ -213,19 +248,7 @@ async def create_autonomous_config(
         interval_seconds=sched.get("interval_seconds"),
         is_active=True,
         created_by=account.id,
-        config={
-            "agent_id": str(agent.id),
-            "goal": body.goal,
-            "max_steps": body.max_steps,
-            "autonomous_conversation_id": None,
-            # HITL approval settings
-            "require_approval": body.require_approval,
-            "approval_mode": body.approval_mode,
-            "require_approval_tools": body.require_approval_tools,
-            "approval_channel": body.approval_channel,
-            "approval_channel_config": body.approval_channel_config,
-            "approval_timeout_minutes": body.approval_timeout_minutes,
-        },
+        config=config,
     )
     db.add(task)
 
@@ -278,6 +301,7 @@ async def update_autonomous_config(
     if body.approval_timeout_minutes is not None:
         cfg["approval_timeout_minutes"] = body.approval_timeout_minutes
 
+    await _validate_task_config(agent, tenant_id, cfg, task.config, db)
     task.config = cfg
 
     if body.schedule is not None:

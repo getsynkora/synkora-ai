@@ -89,6 +89,42 @@ def _write_guard_error(db_type: Any, query: str) -> str | None:
     return read_only_sql_error(query, dialect_for(db_type))
 
 
+def _write_guard_result(connection: Any, query: str) -> dict[str, Any] | None:
+    """The refusal to return when *query* is not read-only, or None when it may run.
+
+    Checked inside every `_execute_*_query` helper, the one place all callers pass through: the inline
+    tool, the background analysis job and the pipeline tools. A guard only in the inline tool let an agent
+    run a write statement by asking for the query to run in the background.
+    """
+    if guard_error := _write_guard_error(str(connection.database_type), query):
+        return {"error": guard_error, "rows": [], "columns": [], "success": False}
+    return None
+
+
+def connection_attachment_error(runtime_context: Any, connection_id: Any) -> str | None:
+    """Why this agent may not use a database connection, or None when the connection is attached to it.
+
+    A tenant attaches connections to each agent. Every tool that reaches a connection checks this, so
+    someone talking to one agent cannot read a database attached only to another agent of the tenant.
+    No attachment means no access.
+    """
+    if isinstance(runtime_context, dict):
+        allowed = runtime_context.get("allowed_database_connections")
+    else:
+        allowed = getattr(runtime_context, "allowed_database_connections", None)
+    if not isinstance(allowed, (list, tuple, set, frozenset)) or not allowed:
+        return (
+            "No database connections are attached to this agent. "
+            "Attach connections in the agent's Database Connections settings first."
+        )
+    if str(connection_id) not in {str(item) for item in allowed}:
+        return (
+            f"Database connection '{connection_id}' is not attached to this agent. "
+            "Use internal_list_database_connections to see available connections."
+        )
+    return None
+
+
 # ---------------------------------------------------------------------------
 # Row-count guard — prevent LLM from fetching millions of raw rows
 # ---------------------------------------------------------------------------
@@ -367,13 +403,8 @@ async def internal_query_database(
             return {"success": False, "error": f"Database connection is not active. Status: {connection.status}"}
 
         # Write-statement guard: agents may only run read-only queries.
-        if guard_error := _write_guard_error(str(connection.database_type), query):
-            return {
-                "error": guard_error,
-                "rows": [],
-                "columns": [],
-                "success": False,
-            }
+        if refusal := _write_guard_result(connection, query):
+            return refusal
 
         # Execute query based on database type (use cached connector)
         db_type = normalise_db_type(connection.database_type)
@@ -446,6 +477,8 @@ async def internal_query_database(
 
 async def _execute_postgresql_query(connection: DatabaseConnection, query: str) -> dict[str, Any]:
     """Execute a PostgreSQL query using a cached connector."""
+    if refusal := _write_guard_result(connection, query):
+        return refusal
     try:
         connector = await _get_or_create_connector(connection)
         if connector is None:
@@ -484,6 +517,8 @@ async def _execute_postgresql_query(connection: DatabaseConnection, query: str) 
 
 async def _execute_elasticsearch_query(connection: DatabaseConnection, query: str) -> dict[str, Any]:
     """Execute an Elasticsearch query using a cached connector."""
+    if refusal := _write_guard_result(connection, query):
+        return refusal
     try:
         import json
 
@@ -534,6 +569,8 @@ async def _execute_elasticsearch_query(connection: DatabaseConnection, query: st
 
 async def _execute_generic_query(connection: DatabaseConnection, query: str) -> dict[str, Any]:
     """Execute a query on a MySQL or MongoDB connection using a cached connector."""
+    if refusal := _write_guard_result(connection, query):
+        return refusal
     db_type = str(connection.database_type).upper()
     display_type = db_type.lower()
     try:
@@ -769,6 +806,8 @@ async def _get_elasticsearch_schema(connection: DatabaseConnection) -> dict[str,
 
 async def _execute_sqlite_query(connection: DatabaseConnection, query: str) -> dict[str, Any]:
     """Execute a SQLite query using a cached connector."""
+    if refusal := _write_guard_result(connection, query):
+        return refusal
     try:
         connector = await _get_or_create_connector(connection)
         if connector is None:

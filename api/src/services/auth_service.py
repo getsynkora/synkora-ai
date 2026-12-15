@@ -991,7 +991,7 @@ class AuthService:
             email: User email
 
         Returns:
-            (account, reset_token) tuple if account exists, None otherwise
+            (account, reset_token) tuple if a reset link may be sent, None otherwise
         """
         result = await db.execute(select(Account).filter_by(email=email))
         account = result.scalar_one_or_none()
@@ -1000,9 +1000,11 @@ class AuthService:
             return None
 
         # SECURITY: SCIM-provisioned accounts use SSO exclusively and must not
-        # be able to set a local password via the reset flow.
+        # be able to set a local password via the reset flow. Refused the same way as an
+        # unknown address, so the answer does not reveal that the account exists.
         if await AuthService._is_scim_managed(db, account):
-            raise ValueError("This account is managed via SSO/SCIM and cannot reset its password directly.")
+            logger.info(f"Password reset not sent for SCIM-managed account {account.id}")
+            return None
 
         # Generate reset token
         reset_token = AuthService.generate_reset_token()
@@ -1143,6 +1145,23 @@ class AuthService:
         return account
 
     @staticmethod
+    def awaiting_email_verification(account: Account) -> bool:
+        """True only for a newly registered account that has never been verified or used.
+
+        SECURITY: INACTIVE is also the status of an account disabled for dormancy, so the
+        status alone is not enough: such an account has been verified or has signed in before.
+        """
+        return account.status == AccountStatus.INACTIVE and not account.email_verified_at and not account.last_login_at
+
+    @staticmethod
+    def may_receive_verification_email(account: Account) -> bool:
+        """A verification link is only for an active account or one still waiting for its first verification.
+
+        SECURITY: a suspended, disabled or deleted account must not be able to request one.
+        """
+        return account.status == AccountStatus.ACTIVE or AuthService.awaiting_email_verification(account)
+
+    @staticmethod
     async def send_verification_email(
         db: AsyncSession, account_id: uuid.UUID, base_url: str = "https://synkora.ai"
     ) -> dict:
@@ -1162,6 +1181,10 @@ class AuthService:
 
         if not account:
             return {"success": False, "message": "Account not found."}
+
+        if not AuthService.may_receive_verification_email(account):
+            logger.warning(f"Verification email refused for account {account.id}: account is not active")
+            return {"success": False, "message": "Account is not awaiting verification."}
 
         # Generate verification token
         verification_token = AuthService.generate_verification_token()
@@ -1229,12 +1252,20 @@ class AuthService:
                     "message": "This verification link has expired. Please request a new one.",
                 }
 
-        # Mark email as verified and activate account
+        # SECURITY: verification proves ownership of the mailbox, nothing more. It activates an
+        # account that is still waiting for its first verification; it must never lift a
+        # suspension or bring back a disabled or deleted account.
+        awaiting = AuthService.awaiting_email_verification(account)
+        if account.status != AccountStatus.ACTIVE and not awaiting:
+            logger.warning(f"Email verification refused for account {account.id}: status {account.status}")
+            account.email_verification_token = None
+            await db.commit()
+            return None
+
         account.email_verification_token = None
         account.email_verified_at = datetime.now(UTC).isoformat()
-
-        # Activate account
-        account.status = AccountStatus.ACTIVE
+        if awaiting:
+            account.status = AccountStatus.ACTIVE
 
         await db.commit()
         await db.refresh(account)

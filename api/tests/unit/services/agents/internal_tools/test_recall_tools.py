@@ -10,6 +10,17 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 
+@pytest.fixture(autouse=True)
+def _bot_is_this_agents():
+    """These tests cover the tool plumbing; the bot-to-agent binding has its own tests."""
+    with patch(
+        "src.services.agents.internal_tools.recall_tools.bot_belongs_to_agent",
+        new_callable=AsyncMock,
+        return_value=True,
+    ):
+        yield
+
+
 class TestGetRecallService:
     """Tests for _get_recall_service helper function."""
 
@@ -171,7 +182,7 @@ class TestInternalRecallListBots:
         from src.services.agents.internal_tools.recall_tools import internal_recall_list_bots
 
         mock_service = AsyncMock()
-        mock_service.list_bots = AsyncMock(
+        listing = AsyncMock(
             return_value={
                 "success": True,
                 "data": {
@@ -183,10 +194,13 @@ class TestInternalRecallListBots:
             }
         )
 
-        with patch(
-            "src.services.agents.internal_tools.recall_tools._get_recall_service",
-            new_callable=AsyncMock,
-            return_value=mock_service,
+        with (
+            patch(
+                "src.services.agents.internal_tools.recall_tools._get_recall_service",
+                new_callable=AsyncMock,
+                return_value=mock_service,
+            ),
+            patch("src.services.agents.internal_tools.recall_tools.list_agent_bots", new=listing),
         ):
             result = await internal_recall_list_bots(
                 status="done",
@@ -195,7 +209,8 @@ class TestInternalRecallListBots:
             )
 
             assert result["success"] is True
-            mock_service.list_bots.assert_called_once_with(status="done", limit=10)
+            # Only the running agent's bots are asked for
+            listing.assert_awaited_once_with(mock_service, "test", status="done", limit=10)
 
 
 class TestInternalRecallGetTranscript:

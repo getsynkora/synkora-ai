@@ -244,9 +244,10 @@ async def saml_acs(
     # Use RelayState as the post-login redirect path if it is a safe relative URL
     redirect_path = _sanitize_relay_state(RelayState)
 
-    # Pass the access token as a fragment parameter so it stays in JS memory
-    access_token = session_data["access_token"]
-    redirect_url = f"{frontend_base.rstrip('/')}{redirect_path}#saml_token={access_token}"
+    # SECURITY: no token in the URL. The dashboard opens the session from the HttpOnly refresh
+    # cookie set below; it does not accept a token from the address bar, because a crafted link
+    # could otherwise sign a browser in to someone else's workspace.
+    redirect_url = f"{frontend_base.rstrip('/')}{redirect_path}"
 
     response = RedirectResponse(url=redirect_url, status_code=status.HTTP_302_FOUND)
 
@@ -384,13 +385,15 @@ async def upsert_saml_config(
     data: SAMLConfigCreateRequest,
     current_account=Depends(get_current_account),
     tenant_id: uuid.UUID = Depends(get_current_tenant_id),
-    _: None = Depends(require_role(AccountRole.ADMIN)),
+    # SECURITY: whoever chooses the identity provider can sign in as any member of the
+    # workspace, the owner included, so only the owner may set it.
+    _: None = Depends(require_role(AccountRole.OWNER)),
     db: AsyncSession = Depends(get_async_db),
 ) -> dict:
     """
     Create or update the SAML configuration for the calling account's tenant.
 
-    Requires ADMIN or OWNER role.
+    Requires the OWNER role.
     Exactly one of `idp_metadata_url` or `idp_metadata_xml` must be provided.
     """
     from src.models.saml_config import SAMLConfig
@@ -432,13 +435,13 @@ async def upsert_saml_config(
 async def delete_saml_config(
     current_account=Depends(get_current_account),
     tenant_id: uuid.UUID = Depends(get_current_tenant_id),
-    _: None = Depends(require_role(AccountRole.ADMIN)),
+    _: None = Depends(require_role(AccountRole.OWNER)),
     db: AsyncSession = Depends(get_async_db),
 ) -> dict:
     """
     Delete the SAML configuration for the calling account's tenant.
 
-    Requires ADMIN or OWNER role.
+    Requires the OWNER role.
     Returns 404 if no config exists.
     """
     saml_config = await SAMLService.get_saml_config(db, tenant_id)

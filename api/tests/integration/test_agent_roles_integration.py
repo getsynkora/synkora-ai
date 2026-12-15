@@ -416,8 +416,13 @@ class TestAgentRolesSeedIntegration:
             headers=headers,
         )
 
-        # Accept 201 (created) or 500 (service error)
-        assert response.status_code in [status.HTTP_201_CREATED, status.HTTP_500_INTERNAL_SERVER_ERROR]
+        # System templates are shown to every tenant, so seeding needs a platform administrator:
+        # 403 for an ordinary tenant account, 201 (created) or 500 (service error) for a platform admin
+        assert response.status_code in [
+            status.HTTP_201_CREATED,
+            status.HTTP_403_FORBIDDEN,
+            status.HTTP_500_INTERNAL_SERVER_ERROR,
+        ]
 
         if response.status_code == status.HTTP_201_CREATED:
             data = response.json()

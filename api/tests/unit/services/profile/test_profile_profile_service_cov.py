@@ -18,6 +18,16 @@ ACCOUNT_ID = uuid4()
 _REAL_GENSALT = bcrypt.gensalt
 
 
+@pytest.fixture(autouse=True)
+def _credential_attempt_counter():
+    """The per-account attempt counter lives in Redis; these tests are not about it."""
+    with (
+        patch("src.services.auth_service.AuthService.register_credential_attempt", AsyncMock()),
+        patch("src.services.auth_service.AuthService.clear_credential_attempts", AsyncMock()),
+    ):
+        yield
+
+
 def _hash(password):
     return bcrypt.hashpw(password.encode(), _REAL_GENSALT(rounds=4)).decode()
 

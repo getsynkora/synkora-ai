@@ -13,9 +13,10 @@ from src.services.billing import paddle_service as mod
 from src.services.billing.paddle_service import PaddleService
 
 
-def _result(value=None):
+def _result(value=None, rows=()):
     result = MagicMock()
     result.scalar_one_or_none.return_value = value
+    result.scalars.return_value.all.return_value = list(rows)
     return result
 
 
@@ -341,7 +342,8 @@ class TestTransactionWebhooks:
 
     async def test_subscription_transaction_creates_new_tenant_subscription(self, service, db):
         tenant_id, plan_id = uuid4(), uuid4()
-        db.execute.side_effect = [_result(SimpleNamespace(id=plan_id)), _result(None)]
+        # plan, then no row by subscription id, by customer id or by tenant: the tenant has no subscription yet
+        db.execute.side_effect = [_result(SimpleNamespace(id=plan_id)), _result(None), _result(None), _result(None)]
         data = {
             "id": "txn",
             "subscription_id": "sub_9",
@@ -364,7 +366,12 @@ class TestTransactionWebhooks:
     async def test_proration_charge_does_not_start_new_period(self, service, db):
         plan_id = uuid4()
         existing = SimpleNamespace(
-            id=uuid4(), cancel_at_period_end=True, cancelled_at="then", current_period_start="start", status=None
+            id=uuid4(),
+            tenant_id=uuid4(),
+            cancel_at_period_end=True,
+            cancelled_at="then",
+            current_period_start="start",
+            status=None,
         )
         db.execute.side_effect = [_result(SimpleNamespace(id=plan_id)), _result(existing)]
         data = {

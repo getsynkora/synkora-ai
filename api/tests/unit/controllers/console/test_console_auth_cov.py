@@ -3,6 +3,7 @@
 import base64
 import hashlib
 import json
+import time
 import uuid
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -583,7 +584,15 @@ class TestExtensionHelpers:
 
 @pytest.fixture
 def ext(ctx):
-    with patch(f"{MOD}._allowed_extension_ids", return_value={EXT_ID}):
+    # The authorising dashboard session (family "parent-fid") started a minute ago
+    ctx.token_payload["fid"] = "parent-fid"
+    ctx.parent_started_at = time.time() - 60
+    with (
+        patch(f"{MOD}._allowed_extension_ids", return_value={EXT_ID}),
+        patch(f"{MOD}._session_started_at", side_effect=lambda _a, fid: ctx.parent_started_at if fid else None),
+        patch("src.services.security.token_blacklist.get_token_blacklist_service") as blacklist,
+    ):
+        ctx.blacklist = blacklist.return_value
         yield ctx
 
 
@@ -625,6 +634,7 @@ class TestExtensionAuthorize:
             "code_challenge": "c" * 43,
             "redirect_uri": REDIRECT,
             "sso_tid": sso_tenant,
+            "parent_fid": "parent-fid",
         }
 
 
@@ -641,6 +651,7 @@ class TestExtensionToken:
             "code_challenge": self._challenge(),
             "redirect_uri": REDIRECT,
             "sso_tid": None,
+            "parent_fid": "parent-fid",
         }
         data.update(overrides)
         ext.redis.getdel.return_value = json.dumps(data)
@@ -700,7 +711,10 @@ class TestExtensionToken:
         }
         args, kwargs = ext.session.create_session.await_args
         assert args[1:] == (ext.account, tenant_id)
+        family_id = kwargs.pop("family_id")
         assert kwargs == {"sso_tenant_id": None, "mfa_setup_required": True}
+        # the extension session starts when the authorising session started, not now
+        ext.blacklist.store_session_created_at.assert_called_once_with(ext.account.id, family_id, ext.parent_started_at)
         ext.enforce.assert_not_called()
 
     def test_sso_pinned_code_yields_pinned_session(self, ext):
@@ -715,4 +729,5 @@ class TestExtensionToken:
         ext.select_tenant.assert_not_called()
         args, kwargs = ext.session.create_session.await_args
         assert args[2] == sso_tenant
+        kwargs.pop("family_id")
         assert kwargs == {"sso_tenant_id": str(sso_tenant), "mfa_setup_required": False}

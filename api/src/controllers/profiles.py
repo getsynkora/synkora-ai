@@ -431,6 +431,8 @@ async def change_password(
 
         await _reissue_session_after_password_change(request, response, current_account.id, token_payload, db)
 
+    except HTTPException:
+        raise  # e.g. 429 from the per-account password attempt counter
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
     except Exception as e:
@@ -503,8 +505,11 @@ async def enable_two_factor(
         # Verify the user's current password before showing the 2FA secret. Accounts without a
         # password (social sign-in) re-authenticate by having signed in during the last 10 minutes.
         if current_account.password_hash:
+            # SECURITY: password guesses are counted per account, as on the other re-authentication prompts
+            await AuthService.register_credential_attempt(current_account.id, "reauth")
             if not AuthService.verify_password(request.password, current_account.password_hash):
                 raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid password")
+            await AuthService.clear_credential_attempts(current_account.id, "reauth")
         elif not _is_fresh_session(current_account.id, token_payload):
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,

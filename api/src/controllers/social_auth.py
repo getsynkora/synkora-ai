@@ -111,13 +111,19 @@ EXCHANGE_CODE_TTL_SECONDS = 60
 
 
 async def _store_exchange_tokens(
-    code: str, access_token: str, refresh_token: str, code_challenge: str | None = None
+    code: str,
+    access_token: str,
+    refresh_token: str,
+    code_challenge: str | None = None,
+    browser_nonce_hash: str | None = None,
 ) -> None:
-    """Store tokens in Redis under a one-time exchange code (with the PKCE challenge, if one was given)."""
+    """Store tokens in Redis under a one-time exchange code (with the PKCE challenge and browser binding, if any)."""
     redis = _get_redis_client()
     data = {"access_token": access_token, "refresh_token": refresh_token}
     if code_challenge:
         data["code_challenge"] = code_challenge
+    if browser_nonce_hash:
+        data["browser_nonce_hash"] = browser_nonce_hash
     await redis.setex(f"oauth_exchange:{code}", EXCHANGE_CODE_TTL_SECONDS, json.dumps(data))
 
 
@@ -142,6 +148,9 @@ _PKCE_VALUE_RE = re.compile(r"^[A-Za-z0-9\-._~]{43,128}$")
 # through this HttpOnly cookie; the callback only accepts a state whose nonce it can present.
 _LOGIN_NONCE_COOKIE = "social_login_nonce"
 _LOGIN_NONCE_PATH = "/api/v1/auth"
+# SECURITY (login CSRF): the one-time exchange code of a web sign-in is bound the same way, so a
+# link carrying someone else's code cannot sign a different browser in to that person's account.
+_EXCHANGE_NONCE_COOKIE = "social_login_exchange"
 
 
 def _with_query(url: str, **params: str) -> str:
@@ -381,11 +390,15 @@ async def _complete_social_login(
     # The code is stored in Redis (60s TTL) and redeemed via /auth/token-exchange;
     # when the flow was started with a PKCE challenge, redeeming needs the verifier.
     exchange_code = secrets.token_urlsafe(32)
+    # Web flows (cookie-bound state) also bind the exchange code to this browser. The native
+    # app has no cookie jar shared with the system browser, so its code is protected by PKCE only.
+    exchange_nonce = secrets.token_urlsafe(32) if state_data.get("nonce_hash") else None
     await _store_exchange_tokens(
         exchange_code,
         session_data["access_token"],
         session_data["refresh_token"],
         code_challenge=state_data.get("code_challenge"),
+        browser_nonce_hash=hashlib.sha256(exchange_nonce.encode()).hexdigest() if exchange_nonce else None,
     )
 
     params = {"login": "success", "provider": provider, "exchange_code": exchange_code}
@@ -393,7 +406,19 @@ async def _complete_social_login(
         params["mfa_setup_required"] = "1"
     # SECURITY: never log the one-time exchange code
     logger.info("%s social login: redirecting account %s to frontend", provider, account.id)
-    return RedirectResponse(url=_with_query(redirect_url, **params), status_code=302)
+    response = RedirectResponse(url=_with_query(redirect_url, **params), status_code=302)
+    if exchange_nonce:
+        response.set_cookie(
+            key=_EXCHANGE_NONCE_COOKIE,
+            value=exchange_nonce,
+            httponly=True,
+            secure=COOKIE_SECURE,
+            samesite="lax",
+            max_age=EXCHANGE_CODE_TTL_SECONDS,
+            path=_LOGIN_NONCE_PATH,
+            domain=COOKIE_DOMAIN,
+        )
+    return response
 
 
 def _check_2fa_required(account: Account) -> bool:
@@ -441,10 +466,19 @@ class TokenExchangeRequest(BaseModel):
     code_verifier: str | None = None
 
 
-async def _exchange_code_for_tokens(code: str, code_verifier: str | None) -> JSONResponse:
+async def _exchange_code_for_tokens(code: str, code_verifier: str | None, request: Request) -> JSONResponse:
     tokens = await _consume_exchange_tokens(code)
     if not tokens:
         raise HTTPException(status_code=400, detail="Invalid or expired exchange code")
+
+    # SECURITY (login CSRF): a web sign-in's code is only redeemable by the browser that completed
+    # the provider sign-in. The code is already consumed, so a foreign browser burns it.
+    browser_nonce_hash = tokens.get("browser_nonce_hash")
+    if browser_nonce_hash:
+        nonce = request.cookies.get(_EXCHANGE_NONCE_COOKIE) or ""
+        if not nonce or not secrets.compare_digest(hashlib.sha256(nonce.encode()).hexdigest(), browser_nonce_hash):
+            logger.warning("Social login exchange refused: the code was not issued to this browser")
+            raise HTTPException(status_code=400, detail="This sign-in was not completed in this browser")
 
     # SECURITY (PKCE): a sign-in started with a code_challenge can only be redeemed by the
     # client holding the verifier. The code is already consumed, so a wrong guess burns it.
@@ -467,11 +501,14 @@ async def _exchange_code_for_tokens(code: str, code_verifier: str | None) -> JSO
         path="/console/api/auth/refresh",
         domain=COOKIE_DOMAIN,
     )
+    if browser_nonce_hash:
+        response.delete_cookie(_EXCHANGE_NONCE_COOKIE, path=_LOGIN_NONCE_PATH, domain=COOKIE_DOMAIN)
     return response
 
 
 @router.get("/token-exchange")
 async def token_exchange(
+    request: Request,
     code: str = Query(..., description="One-time exchange code from OAuth callback"),
     code_verifier: str | None = Query(None, description="PKCE verifier, when /login was given a code_challenge"),
 ):
@@ -483,13 +520,13 @@ async def token_exchange(
     endpoint) so JS cannot read or exfiltrate it.  The access token is returned in
     the response body only. Prefer the POST form, which keeps the code out of URLs.
     """
-    return await _exchange_code_for_tokens(code, code_verifier)
+    return await _exchange_code_for_tokens(code, code_verifier, request)
 
 
 @router.post("/token-exchange")
-async def token_exchange_post(data: TokenExchangeRequest = Body(...)):
+async def token_exchange_post(request: Request, data: TokenExchangeRequest = Body(...)):
     """Same as GET /token-exchange, with the code (and PKCE ``code_verifier``) in the request body."""
-    return await _exchange_code_for_tokens(data.code, data.code_verifier)
+    return await _exchange_code_for_tokens(data.code, data.code_verifier, request)
 
 
 # Google OAuth Endpoints

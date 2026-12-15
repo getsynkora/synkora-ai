@@ -222,7 +222,8 @@ class TestDatabaseToolWrappers:
 
     async def test_get_schema(self, full_registry, internal):
         db = MagicMock()
-        config = {"_runtime_context": {"tenant_id": TENANT_ID, "db_session": db}}
+        runtime = {"tenant_id": TENANT_ID, "db_session": db, "allowed_database_connections": [CONN_ID]}
+        config = {"_runtime_context": runtime}
         internal["internal_get_database_schema"].return_value = {"success": True, "tables": []}
         result = await self._fn(full_registry, "internal_get_database_schema")(CONN_ID, config=config)
         assert result == {"success": True, "tables": []}
@@ -259,7 +260,13 @@ class TestDatabaseToolWrappers:
 
     async def test_query_and_chart(self, full_registry, internal):
         db = MagicMock()
-        runtime = {"tenant_id": TENANT_ID, "agent_id": AGENT_ID, "db_session": db, "conversation_id": CONV_ID}
+        runtime = {
+            "tenant_id": TENANT_ID,
+            "agent_id": AGENT_ID,
+            "db_session": db,
+            "conversation_id": CONV_ID,
+            "allowed_database_connections": [CONN_ID],
+        }
         config = {"_runtime_context": runtime}
         internal["internal_query_and_chart"].return_value = {"success": True}
         result = await self._fn(full_registry, "internal_query_and_chart")(

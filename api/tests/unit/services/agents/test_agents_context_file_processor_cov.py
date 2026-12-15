@@ -33,7 +33,7 @@ def db():
 def processor(db):
     with patch.object(mod, "S3StorageService") as storage_cls:
         storage = storage_cls.return_value
-        storage.upload_file_content = AsyncMock()
+        storage.upload_file = MagicMock()
         storage.generate_presigned_url = AsyncMock(return_value="https://s3.test/signed")
         storage.bucket_name = "bucket"
         yield AgentContextFileProcessor(db)
@@ -97,7 +97,7 @@ class TestProcessFile:
         with pytest.raises(ValueError, match="Unsupported file type"):
             await processor.process_file(agent, io.BytesIO(b"MZ"), "tool.exe", "application/x-msdownload")
 
-        processor.s3_storage.upload_file_content.assert_not_awaited()
+        processor.s3_storage.upload_file.assert_not_called()
 
     async def test_agent_limit_violation_raises_before_upload(self, processor, agent, db):
         db.execute.return_value.one.return_value = (100, 0)
@@ -105,10 +105,10 @@ class TestProcessFile:
         with pytest.raises(ValueError, match="Maximum of 100 files per agent"):
             await processor.process_file(agent, io.BytesIO(b"hello"), "a.txt", "text/plain")
 
-        processor.s3_storage.upload_file_content.assert_not_awaited()
+        processor.s3_storage.upload_file.assert_not_called()
 
     async def test_upload_failure_rolls_back_and_reraises(self, processor, agent, db):
-        processor.s3_storage.upload_file_content.side_effect = RuntimeError("s3 unavailable")
+        processor.s3_storage.upload_file.side_effect = RuntimeError("s3 unavailable")
 
         with pytest.raises(RuntimeError, match="s3 unavailable"):
             await processor.process_file(agent, io.BytesIO(b"hello"), "a.txt", "text/plain")

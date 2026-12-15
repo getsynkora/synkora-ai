@@ -549,7 +549,15 @@ async def update_data_source(
             ds.name = request.name
         if request.config is not None:
             try:
-                config = merge_config_update(ds.config, request.config)
+                # The OAuth token on the row and the linked app's / bot's token are sent wherever the
+                # config points, so a host change must not keep them.
+                config = merge_config_update(
+                    ds.config,
+                    request.config,
+                    has_external_credential=bool(
+                        ds.access_token_encrypted or ds.refresh_token_encrypted or ds.oauth_app_id or ds.slack_bot_id
+                    ),
+                )
             except ConfigSecretError as e:
                 raise HTTPException(status_code=400, detail=str(e))
             if ds.type == DataSourceType.DOCKER_LOGS:

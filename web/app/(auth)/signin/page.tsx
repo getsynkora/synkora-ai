@@ -26,6 +26,19 @@ const LOGIN_ERROR_KEYS: Record<string, string> = {
   '2fa_required_for_role': 'errorTwoFactorRequiredForRole',
 }
 
+// Fixed text for refusals without a translation key. The `message` query parameter is never
+// shown: anyone can put their own text in a link to this page.
+const LOGIN_ERROR_TEXT: Record<string, string> = {
+  email_not_verified:
+    'Your sign-in provider has not verified this email address. Verify it with the provider, then try again.',
+}
+const ACCOUNT_EXISTS_TEXT =
+  'An account with this email already exists. Sign in to it first, then link the provider from your account settings.'
+
+function own(table: Record<string, string>, key: string): string | undefined {
+  return Object.prototype.hasOwnProperty.call(table, key) ? table[key] : undefined
+}
+
 function markMfaSetup(required: boolean) {
   try {
     if (required) sessionStorage.setItem(MFA_SETUP_FLAG, '1')
@@ -94,8 +107,9 @@ function SignInContent() {
           toast.error(msg)
         })
     } else if (loginStatus === 'error') {
-      const key = LOGIN_ERROR_KEYS[searchParams.get('code') ?? '']
-      const message = key ? t(key) : searchParams.get('message') || t('socialFailed')
+      const code = searchParams.get('code') ?? ''
+      const key = own(LOGIN_ERROR_KEYS, code)
+      const message = key ? t(key) : own(LOGIN_ERROR_TEXT, code) ?? t('socialFailed')
       toast.error(message)
       setError(message)
     } else if (loginStatus === '2fa_required') {
@@ -103,7 +117,7 @@ function SignInContent() {
       toast.error(message)
       setError(message)
     } else if (loginStatus === 'account_exists') {
-      const message = searchParams.get('message') || t('socialFailed')
+      const message = ACCOUNT_EXISTS_TEXT
       toast.error(message)
       setError(message)
     }

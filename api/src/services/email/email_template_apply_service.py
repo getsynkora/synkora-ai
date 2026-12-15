@@ -23,18 +23,31 @@ _BUILTIN_NAMES = {"editorial", "minimal", "micromobility", "data-engineering"}
 async def resolve_agent_email_template(
     agent_id: uuid.UUID,
     db: AsyncSession,
+    tenant_id: uuid.UUID | None = None,
 ) -> dict[str, Any] | None:
-    """Return a lightweight dict describing the agent's assigned template, or None."""
+    """Return a lightweight dict describing the agent's assigned template, or None.
+
+    The template must belong to the agent's own tenant, and when ``tenant_id`` is given the agent must
+    belong to it too. Callers whose agent id comes from stored, client-editable config pass ``tenant_id``:
+    otherwise naming another tenant's agent would wrap the mail in that tenant's template.
+    """
     from src.models.agent import Agent
     from src.models.email_template import EmailTemplate
 
-    result = await db.execute(select(Agent.email_template_id).where(Agent.id == agent_id))
-    template_id = result.scalar_one_or_none()
-    if not template_id:
+    agent_query = select(Agent.email_template_id, Agent.tenant_id).where(Agent.id == agent_id)
+    if tenant_id is not None:
+        agent_query = agent_query.where(Agent.tenant_id == tenant_id)
+    row = (await db.execute(agent_query)).first()
+    if not row or not row[0]:
         return None
+    template_id, agent_tenant_id = row[0], row[1]
 
     result = await db.execute(
-        select(EmailTemplate).where(EmailTemplate.id == template_id, EmailTemplate.is_active.is_(True))
+        select(EmailTemplate).where(
+            EmailTemplate.id == template_id,
+            EmailTemplate.tenant_id == agent_tenant_id,
+            EmailTemplate.is_active.is_(True),
+        )
     )
     tmpl = result.scalar_one_or_none()
     if not tmpl:

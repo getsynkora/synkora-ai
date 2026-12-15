@@ -29,6 +29,10 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/load-tests", tags=["load-tests"])
 
+# A scenario is sent to the target with the tenant's stored key on the next run, and deleting a test removes its
+# runs: changing either is for admins, like creating and running a test
+_ADMIN_ONLY = [Depends(require_role(AccountRole.ADMIN))]
+
 
 async def _check_target_resolves_publicly(target_url: str) -> None:
     """Reject targets whose hostname resolves to a private/internal address (SSRF)."""
@@ -237,7 +241,7 @@ async def update_load_test(
         raise HTTPException(status_code=500, detail="Internal server error")
 
 
-@router.delete("/{load_test_id}", status_code=204)
+@router.delete("/{load_test_id}", status_code=204, dependencies=_ADMIN_ONLY)
 async def delete_load_test(
     load_test_id: UUID,
     tenant_id: UUID = Depends(get_current_tenant_id),
@@ -294,7 +298,9 @@ async def list_scenarios(
         raise HTTPException(status_code=500, detail="Internal server error")
 
 
-@router.post("/{load_test_id}/scenarios", response_model=TestScenarioResponse, status_code=201)
+@router.post(
+    "/{load_test_id}/scenarios", response_model=TestScenarioResponse, status_code=201, dependencies=_ADMIN_ONLY
+)
 async def create_scenario(
     load_test_id: UUID,
     request: CreateTestScenarioRequest,
@@ -340,7 +346,7 @@ async def create_scenario(
         raise HTTPException(status_code=500, detail="Internal server error")
 
 
-@router.put("/{load_test_id}/scenarios/{scenario_id}", response_model=TestScenarioResponse)
+@router.put("/{load_test_id}/scenarios/{scenario_id}", response_model=TestScenarioResponse, dependencies=_ADMIN_ONLY)
 async def update_scenario(
     load_test_id: UUID,
     scenario_id: UUID,
@@ -394,7 +400,7 @@ async def update_scenario(
         raise HTTPException(status_code=500, detail="Internal server error")
 
 
-@router.delete("/{load_test_id}/scenarios/{scenario_id}", status_code=204)
+@router.delete("/{load_test_id}/scenarios/{scenario_id}", status_code=204, dependencies=_ADMIN_ONLY)
 async def delete_scenario(
     load_test_id: UUID,
     scenario_id: UUID,

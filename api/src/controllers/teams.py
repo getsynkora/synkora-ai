@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src.core.database import get_async_db
 from src.middleware.auth_middleware import get_current_account, get_current_tenant_id
 from src.models import Tenant
+from src.services.billing import PlanRestrictionError
 from src.services.team.team_service import TeamService
 
 logger = logging.getLogger(__name__)
@@ -333,6 +334,9 @@ async def accept_invitation(
 
         return member
 
+    except PlanRestrictionError as e:
+        # The team filled up after the invitation was sent
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e)) from e
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
     except Exception as e:

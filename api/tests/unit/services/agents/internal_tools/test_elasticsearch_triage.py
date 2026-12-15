@@ -59,6 +59,7 @@ class TestElasticsearchTriage:
             mock_db.execute = AsyncMock(
                 return_value=MagicMock(scalar_one_or_none=MagicMock(return_value=mock_connection))
             )
+            mock_runtime.allowed_database_connections = [str(mock_connection.id)]
 
             mock_es_instance = AsyncMock()
             mock_es_instance.search = AsyncMock(return_value=mock_es_response)

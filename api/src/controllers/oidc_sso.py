@@ -3,7 +3,7 @@ Generic OIDC SSO controller.
 
 Authenticated admin endpoints:
   GET    /api/v1/sso/oidc/config   — read OIDC config for current tenant (ADMIN+)
-  POST   /api/v1/sso/oidc/config   — create/update OIDC config (ADMIN+)
+  POST   /api/v1/sso/oidc/config   — create/update OIDC config (OWNER only)
   DELETE /api/v1/sso/oidc/config   — delete OIDC config (OWNER only)
 
 Public SSO flow endpoints:
@@ -256,11 +256,13 @@ async def get_oidc_config(
 
 
 # ---------------------------------------------------------------------------
-# Authenticated: POST config (create or update)
+# Authenticated: POST config (create or update, OWNER only)
 # ---------------------------------------------------------------------------
 
 
-@router.post("/config", status_code=status.HTTP_200_OK, dependencies=[Depends(require_role(AccountRole.ADMIN))])
+# SECURITY: whoever chooses the identity provider can sign in as any member of the workspace,
+# the owner included, so only the owner may set it.
+@router.post("/config", status_code=status.HTTP_200_OK, dependencies=[Depends(require_role(AccountRole.OWNER))])
 async def upsert_oidc_config(
     data: OIDCConfigCreateRequest,
     tenant_id: uuid.UUID = Depends(get_current_tenant_id),
@@ -523,9 +525,9 @@ async def oidc_callback(
         session_data = await SessionService.create_session(db, account, tenant_uuid, sso_tenant_id=tenant_uuid)
         await db.commit()
 
-        # 6. Redirect to frontend — pass access token in fragment so it stays JS-only
-        oidc_access_token = session_data["access_token"]
-        final_url = f"{redirect_url}#oidc_token={oidc_access_token}"
+        # 6. Redirect to frontend. No token goes in the URL: the dashboard opens its session from the
+        # HttpOnly refresh cookie set below.
+        final_url = redirect_url
 
         logger.info("OIDC SSO: login successful for account %s (tenant %s)", account.id, tenant_uuid)
 

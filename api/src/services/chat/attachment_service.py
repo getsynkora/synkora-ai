@@ -145,6 +145,13 @@ class AttachmentService:
         date_path = timestamp.strftime("%Y/%m/%d")
         s3_key = f"tenants/{tenant_id}/chat-attachments/{conversation_id}/{date_path}/{file_id}_{safe_filename}"
 
+        # The object is handed back as a presigned link. HTML (or anything else a browser would run) must
+        # not open as a page on the storage origin, so it is stored as an opaque download; file_type in
+        # the attachment keeps the real type for text extraction.
+        from src.controllers.files import stored_content_type
+
+        storage_content_type, storage_disposition = stored_content_type(safe_filename, content_type)
+
         # Upload to S3
         logger.info(f"Uploading chat attachment: {filename} ({content_type})")
         # Storage and parsing are blocking work: keep them off the event loop
@@ -152,7 +159,8 @@ class AttachmentService:
             self.s3_storage.upload_file,
             file_content=file_content,
             key=s3_key,
-            content_type=content_type,
+            content_type=storage_content_type,
+            content_disposition=storage_disposition,
             metadata={
                 "tenant_id": str(tenant_id),
                 "conversation_id": str(conversation_id),

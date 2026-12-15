@@ -99,6 +99,56 @@ def _is_provider_error(exc: Exception) -> bool:
     return any(p.lower() in lower for p in _PROVIDER_ERROR_PATTERNS)
 
 
+def tenant_base_url_error(url: Any) -> str | None:
+    """Why the server may not send requests to a tenant-set base URL, or None when it may.
+
+    Used for URLs a tenant types in and the server then calls on its own (an LLM api_base, a Langfuse
+    host). Unchecked, such a URL makes the platform send requests, with the stored API key, to its own
+    database, vector store, another internal service or the cloud metadata address.
+    Metadata addresses and the platform's own services are always refused; other private addresses
+    (a self-hosted model on the local network) only where the operator has not allowed private
+    network targets. Blocking (one DNS lookup).
+    """
+    from urllib.parse import urlsplit
+
+    from src.services.security.url_validator import _is_ip_literal, check_network_target, resolve_hostname
+
+    if not isinstance(url, str) or not url.strip():
+        return "URL is required"
+    url = url.strip()
+    # Characters that URL parsers disagree on: the host checked here must be the host that is dialled
+    if "\\" in url or any(ch.isspace() or ord(ch) < 0x20 for ch in url):
+        return "URL contains characters that are not allowed"
+    try:
+        parts = urlsplit(url)
+        port = parts.port
+    except ValueError:
+        return "URL is not valid"
+    scheme = parts.scheme.lower()
+    if scheme not in ("http", "https"):
+        return "URL must start with http:// or https://"
+    if not parts.hostname:
+        return "URL has no host"
+    host = parts.hostname.strip("[]")
+    if not _is_ip_literal(host) and not resolve_hostname(host):
+        # A name that does not resolve reaches nothing; the request itself will fail with a clear error
+        return None
+    return check_network_target(host, port or (443 if scheme == "https" else 80))
+
+
+def _check_api_base(api_base: str | None) -> None:
+    """Refuse an agent LLM config whose api_base points inside the platform's network.
+
+    Checked where the client is built because every caller comes through here, including configs saved
+    before the URL was checked on save.
+    """
+    if not api_base:
+        return
+    error = tenant_base_url_error(api_base)
+    if error:
+        raise ValueError(f"LLM api_base is not allowed: {error}")
+
+
 class MultiProviderLLMClient:
     """
     Multi-provider LLM client that abstracts different LLM providers.
@@ -149,6 +199,8 @@ class MultiProviderLLMClient:
             self.provider = "mock"
 
         self._client = None
+        if self.provider != "mock":
+            _check_api_base(config.api_base)
         self.observability_config = observability_config or {}
         self.langfuse_service = langfuse_service or LangfuseService.for_agent(self.observability_config)
         self.streaming_timeout = streaming_timeout or DEFAULT_STREAMING_TIMEOUT

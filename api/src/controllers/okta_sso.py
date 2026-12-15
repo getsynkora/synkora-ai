@@ -349,7 +349,8 @@ async def get_okta_config(
         raise HTTPException(status_code=500, detail="Internal server error")
 
 
-@router.post("/config", dependencies=[Depends(require_role(AccountRole.ADMIN))])
+# SECURITY: the identity provider decides who signs in as whom, so only the owner may change it
+@router.post("/config", dependencies=[Depends(require_role(AccountRole.OWNER))])
 async def create_okta_config(
     data: OktaTenantCreate,
     tenant_id: uuid.UUID = Depends(get_current_tenant_id),
@@ -408,7 +409,8 @@ async def create_okta_config(
         raise HTTPException(status_code=500, detail="Internal server error")
 
 
-@router.put("/config", dependencies=[Depends(require_role(AccountRole.ADMIN))])
+# SECURITY: the identity provider decides who signs in as whom, so only the owner may change it
+@router.put("/config", dependencies=[Depends(require_role(AccountRole.OWNER))])
 async def update_okta_config(
     data: OktaTenantUpdate,
     tenant_id: uuid.UUID = Depends(get_current_tenant_id),
@@ -475,7 +477,8 @@ async def update_okta_config(
         raise HTTPException(status_code=500, detail="Internal server error")
 
 
-@router.delete("/config", dependencies=[Depends(require_role(AccountRole.ADMIN))])
+# SECURITY: the identity provider decides who signs in as whom, so only the owner may change it
+@router.delete("/config", dependencies=[Depends(require_role(AccountRole.OWNER))])
 async def delete_okta_config(
     tenant_id: uuid.UUID = Depends(get_current_tenant_id), db: AsyncSession = Depends(get_async_db)
 ):

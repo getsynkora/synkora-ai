@@ -17,7 +17,7 @@ import uuid
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.database import get_async_db
@@ -139,6 +139,9 @@ async def create_life_audit(
 
     Auto-provisions the 5 specialist agents (if they don't exist yet for
     this tenant), then creates a standard DebateSession and returns the ID.
+
+    Open to every member on purpose: the audit is a personal feature and the five agents are fixed
+    definitions the caller cannot change, created once per tenant and only within the plan's agent limit.
     """
     if len(request.answers) != 6:
         raise HTTPException(status_code=400, detail="Exactly 6 dimension answers required")
@@ -328,6 +331,10 @@ async def _ensure_life_audit_agents(
     if len(existing) == len(slugs):
         return existing
 
+    # These are real agents and count against the plan like any other. Without this check the route would be
+    # a way to go past the plan's agent limit, which every other way of creating an agent enforces.
+    await _enforce_agent_limit(db, tenant_id, new_agents=len(slugs) - len(existing))
+
     # Get PE's per-tenant LLM config for inheritance
     pe_cfg = await _get_pe_llm_config(db, tenant_id)
     if not pe_cfg:
@@ -394,6 +401,24 @@ async def _ensure_life_audit_agents(
 
     await db.commit()
     return existing
+
+
+async def _enforce_agent_limit(db: AsyncSession, tenant_id: uuid.UUID, new_agents: int) -> None:
+    """Refuse provisioning that would take the tenant past its plan's agent limit."""
+    from src.services.billing import PlanRestrictionService
+
+    plan = await PlanRestrictionService(db).get_tenant_plan(tenant_id)
+    if not plan or plan.max_agents is None:
+        return
+    current = (await db.execute(select(func.count(Agent.id)).where(Agent.tenant_id == tenant_id))).scalar() or 0
+    if current + new_agents > plan.max_agents:
+        raise HTTPException(
+            status_code=403,
+            detail=(
+                f"Agent limit reached. Rate My Life needs {new_agents} more agents and your plan allows "
+                f"{plan.max_agents}. Please upgrade your plan or remove unused agents."
+            ),
+        )
 
 
 async def _get_pe_llm_config(db: AsyncSession, tenant_id: uuid.UUID) -> AgentLLMConfig | None:

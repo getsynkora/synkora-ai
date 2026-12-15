@@ -29,6 +29,22 @@ def _normalize_role_for_response(role) -> str:
     return role_upper.lower()
 
 
+async def _forget_cached_membership(account_id, tenant_id) -> None:
+    """Drop the cached "is a member" answer the auth dependency keeps for 60 seconds.
+
+    Without this a removed member's token keeps working in the workspace until the entry expires.
+    With it, the next request re-reads the membership table and is refused; a token refresh already
+    re-checks membership.
+    """
+    try:
+        from src.config.redis import get_redis_async
+
+        await get_redis_async().delete(f"membership:{account_id}:{tenant_id}")
+    except Exception as exc:
+        # Redis down: the auth dependency cannot read the cache either and falls back to the table
+        logger.warning(f"Could not clear cached membership of {account_id} in {tenant_id}: {exc}")
+
+
 # System role (roles table) that carries the permissions of each membership role
 _SYSTEM_ROLE_NAMES = {"OWNER": "owner", "ADMIN": "admin", "EDITOR": "editor", "NORMAL": "member"}
 
@@ -247,6 +263,7 @@ class TeamService:
 
         await self.db.delete(member)
         await self.db.commit()
+        await _forget_cached_membership(account_id, tenant_id)
 
     async def get_pending_invitations(self, tenant_id: UUID) -> list[TeamInvitation]:
         """Get pending invitations for a tenant.
@@ -548,6 +565,16 @@ class TeamService:
         result = await self.db.execute(stmt)
         if result.scalar_one_or_none():
             raise ValueError("You are already a member of this team")
+
+        # The seat limit is checked when an invitation is sent, but any number can be sent while the
+        # team is still under it. Check again here, where the seat is taken. The tenant row is locked
+        # first so invitations accepted at the same moment are counted one after another.
+        from ..billing import PlanRestrictionService
+
+        await self.db.execute(
+            select(Tenant.id).where(Tenant.id == invitation.tenant_id).with_for_update(key_share=True)
+        )
+        await PlanRestrictionService(self.db).enforce_team_member_limit(invitation.tenant_id)
 
         # Create team membership
         joined_at = datetime.now(UTC)

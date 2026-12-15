@@ -9,7 +9,7 @@ import logging
 from datetime import datetime
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm.attributes import flag_modified
@@ -263,11 +263,12 @@ async def dispatch_meeting_bot(
     return result["data"]
 
 
-@router.get("/{agent_id}/meetings")
+# Meeting links often carry the passcode: admins only, like the other meeting routes
+@router.get("/{agent_id}/meetings", dependencies=[Depends(require_role(AccountRole.ADMIN))])
 async def list_meetings(
     agent_id: str,
     bot_status: str | None = None,
-    limit: int = 20,
+    limit: int = Query(20, ge=1, le=100),
     db=Depends(get_async_db),
     account=Depends(get_current_account),
     tenant_id: int = Depends(get_current_tenant_id),
@@ -297,7 +298,10 @@ async def list_meetings(
     from src.utils.config_helper import get_app_base_url
 
     service = RecallService(api_key=api_key, region=region, webhook_base_url=get_app_base_url())
-    result = await service.list_bots(status=bot_status, limit=limit)
+    # The Recall.ai key can be shared by several agents: show only the bots this agent dispatched
+    from src.services.agents.internal_tools.recall_tools import list_agent_bots
+
+    result = await list_agent_bots(service, agent.id, status=bot_status, limit=limit)
     if not result.get("success"):
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=result.get("error", "Recall.ai error"))
 

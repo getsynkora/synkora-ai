@@ -5,6 +5,7 @@ import { MessageCircle, CheckCircle, RefreshCw, User, Clock, ArrowRightLeft, Sen
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import AgentPageShell, { AgentPagePanel } from '@/components/agents/AgentPageShell'
+import { MarkdownImage } from '@/components/ui/MarkdownImage'
 
 interface Handoff {
   id: string
@@ -205,7 +206,8 @@ function HandoffCard({
                     <span className="text-[10px] text-ash mb-0.5 px-1">{roleLabel(msg.role)}</span>
                     <div className={`rounded-[0.4rem] px-3 py-2 text-xs leading-relaxed ${roleBubble(msg.role)}`}>
                       <div className={`prose prose-sm max-w-none [&>*:first-child]:mt-0 [&>*:last-child]:mb-0 prose-p:my-1 prose-pre:my-1 prose-ul:my-1 prose-ol:my-1 prose-headings:my-1 ${isDarkBubble(msg.role) ? 'prose-invert' : 'prose-gray'}`}>
-                        <ReactMarkdown remarkPlugins={[remarkGfm]}>{msg.content}</ReactMarkdown>
+                        {/* Images on outside hosts are click-to-load: the customer wrote this text */}
+                        <ReactMarkdown remarkPlugins={[remarkGfm]} components={{ img: MarkdownImage }}>{msg.content}</ReactMarkdown>
                       </div>
                     </div>
                   </div>

@@ -812,3 +812,9 @@ def setup_logging() -> None:
     logging.getLogger("slack_sdk.socket_mode.builtin").setLevel(logging.WARNING)
     logging.getLogger("slack_sdk.web.async_client").setLevel(logging.WARNING)
     logging.getLogger("slack_sdk.web.base_client").setLevel(logging.WARNING)
+
+    # httpx logs every request URL at INFO. Some vendor APIs carry the tenant's secret in the URL
+    # (Telegram bot token in the path, API keys in the query string), so those lines would put
+    # tenant secrets into the logs and into Sentry breadcrumbs.
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    logging.getLogger("httpcore").setLevel(logging.WARNING)

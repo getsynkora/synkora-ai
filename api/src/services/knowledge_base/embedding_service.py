@@ -94,8 +94,15 @@ class EmbeddingService:
                 import litellm
 
                 self.client = litellm
-                if self.config.get("api_base"):
-                    litellm.api_base = self.config["api_base"]
+                # api_base is passed with each call. It is never written to litellm's module settings:
+                # those are shared by every tenant's LLM calls in this process.
+                api_base = self.config.get("api_base")
+                if api_base:
+                    from src.services.agents.llm_client import tenant_base_url_error
+
+                    error = tenant_base_url_error(api_base)
+                    if error:
+                        raise ValueError(f"Embedding api_base is not allowed: {error}")
                 logger.info(f"Initialized LiteLLM for embeddings with model: {self.model_name}")
 
             else:

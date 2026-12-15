@@ -72,6 +72,116 @@ async def _get_recall_service(
         return None
 
 
+# Recall.ai returns at most this many bots per page
+_RECALL_LIST_PAGE = 100
+
+_NOT_THIS_AGENTS_BOT = {"success": False, "error": "Meeting bot not found for this agent."}
+
+
+def _runtime_agent_id(runtime_context: Any) -> str | None:
+    if isinstance(runtime_context, dict):
+        agent_id = runtime_context.get("agent_id")
+    else:
+        agent_id = getattr(runtime_context, "agent_id", None)
+    return str(agent_id) if agent_id else None
+
+
+def _bot_agent_id(bot: Any) -> str | None:
+    """The agent a bot was dispatched for; every bot Synkora sends is tagged with it."""
+    if not isinstance(bot, dict):
+        return None
+    metadata = bot.get("metadata")
+    owner = metadata.get("synkora_agent_id") if isinstance(metadata, dict) else None
+    return str(owner) if owner else None
+
+
+async def bot_belongs_to_agent(service: Any, bot_id: str, agent_id: Any) -> bool:
+    """
+    Whether this agent dispatched the Recall.ai bot.
+
+    One Recall.ai key is usually shared by several agents of a workspace, so a bot id alone proves nothing:
+    anyone who can talk to one agent could otherwise ask it for the transcript or recording of a meeting another
+    agent attended, or make that bot leave. Anything that cannot be confirmed counts as not this agent's.
+    """
+    import uuid
+
+    import aiohttp
+
+    if not agent_id:
+        return False
+    try:
+        bot_uuid = uuid.UUID(str(bot_id))
+    except ValueError:
+        # Also keeps path tricks ("../recording") out of the URL below
+        return False
+    try:
+        async with (
+            aiohttp.ClientSession() as session,
+            session.get(f"{service.base_url}/bot/{bot_uuid}/", headers=service.headers, allow_redirects=False) as resp,
+        ):
+            if resp.status != 200:
+                return False
+            bot = await resp.json()
+    except Exception:
+        logger.warning("Could not verify Recall.ai bot %s for agent %s", bot_uuid, agent_id)
+        return False
+    return _bot_agent_id(bot) == str(agent_id)
+
+
+async def list_agent_bots(service: Any, agent_id: Any, status: str | None = None, limit: int = 20) -> dict[str, Any]:
+    """
+    List the Recall.ai bots this agent dispatched.
+
+    The key's full bot list also holds other agents' meetings, with their meeting links (which often carry the
+    passcode), so only bots tagged with this agent are returned.
+    """
+    import aiohttp
+
+    if not agent_id:
+        return {"success": False, "error": "Agent context is required to list meeting bots."}
+    try:
+        limit = max(1, min(int(limit), _RECALL_LIST_PAGE))
+    except (TypeError, ValueError):
+        limit = 20
+    params: dict[str, Any] = {"limit": _RECALL_LIST_PAGE}
+    if status:
+        params["status"] = status
+    try:
+        async with (
+            aiohttp.ClientSession() as session,
+            session.get(
+                f"{service.base_url}/bot/", headers=service.headers, params=params, allow_redirects=False
+            ) as resp,
+        ):
+            if resp.status != 200:
+                logger.error("Recall.ai list bots failed: %s", resp.status)
+                return {"success": False, "error": f"API error: {resp.status}"}
+            body = await resp.json()
+    except Exception as e:
+        logger.error(f"Failed to list bots: {e}", exc_info=True)
+        return {"success": False, "error": "Could not reach Recall.ai"}
+
+    results = body.get("results", []) if isinstance(body, dict) else []
+    bots = []
+    for bot in results:
+        if _bot_agent_id(bot) != str(agent_id):
+            continue
+        status_info = bot.get("status") if isinstance(bot.get("status"), dict) else {}
+        meeting_url = bot.get("meeting_url") if isinstance(bot.get("meeting_url"), dict) else {}
+        bots.append(
+            {
+                "bot_id": bot.get("id"),
+                "bot_name": bot.get("bot_name"),
+                "status_code": status_info.get("code"),
+                "meeting_url": meeting_url.get("url"),
+                "created_at": bot.get("created_at"),
+            }
+        )
+        if len(bots) >= limit:
+            break
+    return {"success": True, "data": {"bots": bots, "total": len(bots)}}
+
+
 async def internal_recall_send_bot(
     meeting_url: str,
     bot_name: str = "Synkora Meeting Assistant",
@@ -158,6 +268,9 @@ async def internal_recall_get_bot_status(
                 "error": "Recall.ai is not configured. Add a Recall.ai integration in OAuth Apps settings.",
             }
 
+        if not await bot_belongs_to_agent(service, bot_id, _runtime_agent_id(runtime_context)):
+            return dict(_NOT_THIS_AGENTS_BOT)
+
         result = await service.get_bot(bot_id)
         return result
 
@@ -173,7 +286,7 @@ async def internal_recall_list_bots(
     runtime_context: Any = None,
 ) -> dict[str, Any]:
     """
-    List meeting bots with optional status filter.
+    List the meeting bots this agent sent, with optional status filter.
 
     Args:
         status: Filter by status (e.g., "in_call_recording", "done")
@@ -192,8 +305,7 @@ async def internal_recall_list_bots(
                 "error": "Recall.ai is not configured. Add a Recall.ai integration in OAuth Apps settings.",
             }
 
-        result = await service.list_bots(status=status, limit=limit)
-        return result
+        return await list_agent_bots(service, _runtime_agent_id(runtime_context), status=status, limit=limit)
 
     except Exception as e:
         logger.error(f"Failed to list bots: {e}", exc_info=True)
@@ -225,6 +337,9 @@ async def internal_recall_get_transcript(
                 "success": False,
                 "error": "Recall.ai is not configured. Add a Recall.ai integration in OAuth Apps settings.",
             }
+
+        if not await bot_belongs_to_agent(service, bot_id, _runtime_agent_id(runtime_context)):
+            return dict(_NOT_THIS_AGENTS_BOT)
 
         result = await service.get_transcript(bot_id)
         return result
@@ -260,6 +375,9 @@ async def internal_recall_get_recording(
                 "error": "Recall.ai is not configured. Add a Recall.ai integration in OAuth Apps settings.",
             }
 
+        if not await bot_belongs_to_agent(service, bot_id, _runtime_agent_id(runtime_context)):
+            return dict(_NOT_THIS_AGENTS_BOT)
+
         result = await service.get_recording(bot_id)
         return result
 
@@ -293,6 +411,9 @@ async def internal_recall_remove_bot(
                 "success": False,
                 "error": "Recall.ai is not configured. Add a Recall.ai integration in OAuth Apps settings.",
             }
+
+        if not await bot_belongs_to_agent(service, bot_id, _runtime_agent_id(runtime_context)):
+            return dict(_NOT_THIS_AGENTS_BOT)
 
         result = await service.remove_bot(bot_id)
         return result

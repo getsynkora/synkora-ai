@@ -436,7 +436,10 @@ async def test_password_change_revokes_all_sessions():
     account = SimpleNamespace(id=uuid.uuid4(), password_hash=old_hash, password_history=[], auth_version=7)
     db = _db(_result(one=account))
 
-    with patch("src.services.security.token_blacklist.TokenBlacklistService") as blacklist:
+    with (
+        patch("src.config.redis.get_redis_async", return_value=FakeRedis()),
+        patch("src.services.security.token_blacklist.TokenBlacklistService") as blacklist,
+    ):
         blacklist.return_value.blacklist_all_account_tokens.return_value = True
         assert await ProfileService(db).change_password(account.id, "old-password", "N3w!Passw0rd#xyz") == (True, None)
 
@@ -454,7 +457,10 @@ async def test_password_change_fails_when_sessions_cannot_be_revoked():
     account = SimpleNamespace(id=uuid.uuid4(), password_hash=old_hash, password_history=[], auth_version=0)
     db = _db(_result(one=account))
 
-    with patch("src.services.security.token_blacklist.TokenBlacklistService") as blacklist:
+    with (
+        patch("src.config.redis.get_redis_async", return_value=FakeRedis()),
+        patch("src.services.security.token_blacklist.TokenBlacklistService") as blacklist,
+    ):
         blacklist.return_value.blacklist_all_account_tokens.return_value = False
         ok, _reason = await ProfileService(db).change_password(account.id, "old-password", "N3w!Passw0rd#xyz")
 
@@ -861,8 +867,8 @@ async def test_scim_account_can_be_reclaimed_by_reset_once_no_workspace_provisio
     account = SimpleNamespace(id=uuid.uuid4(), auth_provider="scim", reset_token=None, reset_token_expires_at=None)
     db = _db(_result(one=account), _result(one=uuid.uuid4() if memberships_left else None), _result(one=None))
     if memberships_left:
-        with pytest.raises(ValueError, match="managed via SSO/SCIM"):
-            await AuthService.request_password_reset(db, "emp@corp.com")
+        # refused like an unknown address, so the answer does not reveal the account
+        assert await AuthService.request_password_reset(db, "emp@corp.com") is None
         assert account.reset_token is None
     else:
         returned, token = await AuthService.request_password_reset(db, "emp@corp.com")

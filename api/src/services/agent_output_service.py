@@ -224,7 +224,6 @@ class EmailOutputProvider:
         subject = config.get("subject_template", "Agent Response")
         agent_name = config.get("agent_name", "Agent")
         agent_id = config.get("agent_id")
-        tenant_id_str = config.get("tenant_id")
 
         if not recipients:
             raise ValueError("No recipients specified")
@@ -237,18 +236,19 @@ class EmailOutputProvider:
 
         # Try to use the agent's assigned EmailTemplate first
         html_content = None
-        if agent_id and db:
+        # config is client-editable, so the tenant is the one the caller passed (the output's own row), and
+        # the agent named in config must belong to it: otherwise another tenant's template wraps the mail.
+        if agent_id and db and tenant_id:
             try:
                 from src.services.email.email_template_apply_service import (
                     apply_template_to_html,
                     resolve_agent_email_template,
                 )
 
-                tid = UUID(tenant_id_str) if tenant_id_str else None
-                tmpl = await resolve_agent_email_template(UUID(agent_id), db)
+                tmpl = await resolve_agent_email_template(UUID(agent_id), db, tenant_id=tenant_id)
                 if tmpl:
                     html_content, _ = await apply_template_to_html(
-                        body_html, tmpl, db=db, tenant_id=tid, subject=subject
+                        body_html, tmpl, db=db, tenant_id=tenant_id, subject=subject
                     )
             except Exception as exc:
                 logger.warning(f"Failed to apply agent email template: {exc}")
@@ -642,9 +642,15 @@ class AgentOutputService:
                     oauth_app, output_config.config, delivery.formatted_output, slack_bot=slack_bot
                 )
             elif output_config.provider == OutputProvider.EMAIL:
+                # The stored config is client-editable: the agent and tenant always come from the output's row.
+                email_config = {
+                    **output_config.config,
+                    "agent_id": str(output_config.agent_id),
+                    "tenant_id": str(output_config.tenant_id),
+                }
                 result = await provider.send(
                     oauth_app,
-                    output_config.config,
+                    email_config,
                     delivery.formatted_output,
                     db=self.db,
                     tenant_id=output_config.tenant_id,

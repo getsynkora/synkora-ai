@@ -15,7 +15,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.config.redis import get_redis_async
 from src.core.database import get_async_db
-from src.middleware.auth_middleware import get_current_account, get_current_tenant_id
+from src.middleware.auth_middleware import get_current_account, get_current_tenant_id, require_role
+from src.models import AccountRole
 from src.models.agent import Agent
 from src.services.billing.agent_user_subscription_service import (
     AgentUserSubscriptionService,
@@ -54,7 +55,8 @@ class GuestCheckoutRequest(BaseModel):
 # ---------------------------------------------------------------------------
 
 
-@router.post("/{agent_slug}/purchase-access")
+# Spends the workspace's credits and pays another workspace: a billing action, admins only
+@router.post("/{agent_slug}/purchase-access", dependencies=[Depends(require_role(AccountRole.ADMIN))])
 async def subscribe_with_credits(
     agent_slug: str,
     body: SubscribeRequest,

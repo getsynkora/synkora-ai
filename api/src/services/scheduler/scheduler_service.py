@@ -73,6 +73,21 @@ class SchedulerService:
                 raise ValueError("Database connection is unavailable in this tenant")
         await self._validate_channel_references(tenant_id, config, previous_config)
 
+    async def validate_autonomous_config(
+        self, tenant_id: uuid.UUID, config: dict, previous_config: dict | None = None
+    ) -> None:
+        """
+        Check an autonomous-agent task config before it is stored.
+
+        Every route that writes this config must call it, not only the scheduled-task API: the agent's own
+        autonomous routes store the same JSON, and an unchecked bot or session id there points approval
+        messages (and the reply routing for them) at another tenant's WhatsApp number.
+
+        Raises:
+            ValueError: an id in the config is not the tenant's own
+        """
+        await self._validate_references(tenant_id, "autonomous_agent", config, previous_config)
+
     async def _validate_channel_references(
         self, tenant_id: uuid.UUID, config: dict, previous_config: dict | None = None
     ) -> None:
@@ -96,28 +111,41 @@ class SchedulerService:
         previous_channel = previous.get("approval_channel_config")
         previous_channel = previous_channel if isinstance(previous_channel, dict) else {}
         same_agent = bool(previous) and str(previous.get("agent_id")) == str(config.get("agent_id"))
-        stored_conversations = (
-            {str(previous.get("autonomous_conversation_id")), str(previous_channel.get("conversation_id"))}
-            if same_agent
-            else set()
-        )
 
-        conversation_ids = [
-            value
-            for value in (config.get("autonomous_conversation_id"), channel_config.get("conversation_id"))
-            if value and str(value) not in stored_conversations
-        ]
-        if conversation_ids:
+        def _changed(value, stored) -> bool:
+            # Each id is compared with the one stored in its own field: an id accepted as the approval chat
+            # must not become acceptable as the memory conversation, which has the stricter rule below.
+            return bool(value) and not (same_agent and stored and str(value) == str(stored))
+
+        memory_id = config.get("autonomous_conversation_id")
+        approval_chat_id = channel_config.get("conversation_id")
+        check_memory = _changed(memory_id, previous.get("autonomous_conversation_id"))
+        check_approval_chat = _changed(approval_chat_id, previous_channel.get("conversation_id"))
+        if check_memory or check_approval_chat:
             try:
                 agent_id = uuid.UUID(str(config.get("agent_id", "")))
-                conversation_uuids = {uuid.UUID(str(value)) for value in conversation_ids}
+                memory_uuid = uuid.UUID(str(memory_id)) if check_memory else None
+                approval_chat_uuid = uuid.UUID(str(approval_chat_id)) if check_approval_chat else None
             except ValueError as e:
                 raise ValueError("Conversation is unavailable for this agent") from e
-            # agent_id was checked against the tenant above, so this also scopes to the tenant.
-            for conversation_uuid in conversation_uuids:
+            # agent_id was checked against the tenant above, so these also scope to the tenant.
+            if memory_uuid is not None:
+                # The run's memory is replayed into the agent's context and written to on every run. It is a
+                # conversation with no user (the scheduler creates it that way); a member's own conversation
+                # with the same agent must not be put here, or its content would surface in the run's output.
                 conversation = await self.db.scalar(
                     select(Conversation.id).where(
-                        Conversation.id == conversation_uuid, Conversation.agent_id == agent_id
+                        Conversation.id == memory_uuid,
+                        Conversation.agent_id == agent_id,
+                        Conversation.account_id.is_(None),
+                    )
+                )
+                if conversation is None:
+                    raise ValueError("Conversation is unavailable for this agent")
+            if approval_chat_uuid is not None:
+                conversation = await self.db.scalar(
+                    select(Conversation.id).where(
+                        Conversation.id == approval_chat_uuid, Conversation.agent_id == agent_id
                     )
                 )
                 if conversation is None:

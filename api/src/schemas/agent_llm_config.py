@@ -6,7 +6,23 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+
+def _validate_api_base(value: str | None) -> str | None:
+    """Refuse a base URL inside the platform's network when it is saved.
+
+    The server sends the chat request to this URL, so an internal address would let a tenant reach
+    internal services. The same check runs again when the LLM client is built.
+    """
+    if not value:
+        return value
+    from src.services.agents.llm_client import tenant_base_url_error
+
+    error = tenant_base_url_error(value)
+    if error:
+        raise ValueError(f"api_base is not allowed: {error}")
+    return value
 
 
 class AgentLLMConfigBase(BaseModel):
@@ -40,6 +56,8 @@ class AgentLLMConfigCreate(AgentLLMConfigBase):
 
     api_key: str = Field(..., description="API key for the LLM provider")
 
+    _check_api_base = field_validator("api_base")(_validate_api_base)
+
 
 class AgentLLMConfigUpdate(BaseModel):
     """Schema for updating an agent LLM configuration."""
@@ -58,6 +76,8 @@ class AgentLLMConfigUpdate(BaseModel):
     enabled: bool | None = Field(None, description="Whether this config is enabled")
     routing_rules: dict[str, Any] | None = Field(None, description="Routing rules for this config")
     routing_weight: float | None = Field(None, description="Weight for round_robin routing")
+
+    _check_api_base = field_validator("api_base")(_validate_api_base)
 
 
 class AgentLLMConfigResponse(AgentLLMConfigBase):

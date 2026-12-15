@@ -601,11 +601,55 @@ async def create_agent(
         )
 
 
+def _agent_model_name(db_agent: Agent) -> str:
+    """The model an agent runs on: its default enabled LLM config, else the legacy llm_config column."""
+    configs = [c for c in (getattr(db_agent, "llm_configs", None) or []) if getattr(c, "enabled", True)]
+    chosen = next((c for c in configs if getattr(c, "is_default", False)), configs[0] if configs else None)
+    model_name = getattr(chosen, "model_name", None)
+    if not model_name and isinstance(db_agent.llm_config, dict):
+        model_name = db_agent.llm_config.get("model_name")
+    return model_name if isinstance(model_name, str) else ""
+
+
+async def _execute_billing_refusal(db: AsyncSession, tenant_id: uuid.UUID, db_agent: Agent):
+    """The chat billing pre-check (subscription, quota pool, credits) for a direct agent run."""
+    from src.services.billing import ChatBillingService
+
+    result = await ChatBillingService(db).validate_chat_request(
+        tenant_id=tenant_id,
+        model_name=_agent_model_name(db_agent),
+        conversation_id=None,
+        quota_pool=db_agent.quota_pool,
+    )
+    return None if result.is_valid else result.error
+
+
+def _queue_execute_charge(tenant_id: uuid.UUID, db_agent: Agent, run_ref: str) -> None:
+    """Charge a direct agent run like a chat run with no conversation; run_ref makes it idempotent."""
+    from src.services.billing.credit_utils import get_chat_action_type
+    from src.tasks.billing_tasks import deduct_credits_async
+
+    model_name = _agent_model_name(db_agent)
+    deduct_credits_async.delay(
+        tenant_id=str(tenant_id),
+        user_id=None,
+        agent_id=str(db_agent.id),
+        action_type=get_chat_action_type(model_name).name,
+        metadata={
+            "run_id": run_ref,
+            "agent_name": db_agent.agent_name,
+            "model": model_name,
+            "trigger_source": "api_execute",
+        },
+    )
+
+
 @agents_index_router.post("/execute", response_model=AgentResponse)
 async def execute_agent(
     request: ExecuteAgentRequest,
     tenant_id: uuid.UUID = Depends(get_current_tenant_id),
     db: AsyncSession = Depends(get_async_db),
+    _: None = Depends(require_role(AccountRole.ADMIN)),
 ):
     """
     Execute a registered agent.
@@ -632,7 +676,28 @@ async def execute_agent(
         if not db_agent:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Agent '{request.agent_slug}' not found")
 
+        # A direct run costs the same model calls as a chat, so it gets the chat's billing rules:
+        # without them any member could run agents unmetered, even on a cancelled subscription.
+        # If the check itself fails the run is refused (the generic 500 below), not let through.
+        billing_error = await _execute_billing_refusal(db, tenant_id, db_agent)
+        if billing_error:
+            raise HTTPException(
+                status_code=status.HTTP_402_PAYMENT_REQUIRED,
+                detail={
+                    "error": billing_error.error_code.value,
+                    "message": billing_error.message,
+                    "error_code": billing_error.error_code.value,
+                    **(billing_error.details or {}),
+                },
+            )
+
         result = await agent_manager.execute_agent(request.agent_slug, request.input_data, str(tenant_id))
+
+        if result.get("status") == "success":
+            try:
+                _queue_execute_charge(tenant_id, db_agent, f"execute_{uuid.uuid4().hex}")
+            except Exception as charge_error:
+                logger.error(f"Failed to queue credit deduction for agent execute: {charge_error}")
 
         return AgentResponse(
             success=result.get("status") == "success",
@@ -1319,6 +1384,16 @@ async def update_agent(
             new_observability = request.observability_config
             if isinstance(new_observability, dict):
                 new_observability = merge_masked_observability_config(new_observability, db_agent.observability_config)
+                if new_observability.get("langfuse_host"):
+                    # Trace batches are posted to this host by the server: refuse internal addresses
+                    from src.services.observability.langfuse_service import langfuse_host_error
+
+                    host_error = langfuse_host_error(new_observability["langfuse_host"])
+                    if host_error:
+                        raise HTTPException(
+                            status_code=status.HTTP_400_BAD_REQUEST,
+                            detail=f"Langfuse host is not allowed: {host_error}",
+                        )
             db_agent.observability_config = new_observability
         if request.suggestion_prompts is not None:
             # SECURITY: Sanitize suggestion_prompts to prevent stored XSS

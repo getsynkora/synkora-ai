@@ -589,9 +589,16 @@ class TestAcceptInvitation:
         mock_result4 = MagicMock()
         mock_result4.scalar_one_or_none.return_value = None
 
-        mock_db.execute.side_effect = [mock_result1, mock_result2, mock_result3, mock_result4]
+        # The tenant row lock taken before the seat count
+        mock_lock = MagicMock()
 
-        result = await team_service.accept_invitation("token123", str(account_id))
+        mock_db.execute.side_effect = [mock_result1, mock_result2, mock_result3, mock_lock, mock_result4]
+
+        with patch("src.services.billing.PlanRestrictionService") as restriction_cls:
+            restriction_cls.return_value.enforce_team_member_limit = AsyncMock()
+            result = await team_service.accept_invitation("token123", str(account_id))
+
+        restriction_cls.return_value.enforce_team_member_limit.assert_awaited_once_with(tenant_id)
 
         assert result is not None
         assert result["account_email"] == "user@example.com"

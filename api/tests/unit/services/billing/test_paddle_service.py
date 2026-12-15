@@ -412,6 +412,7 @@ class TestWebhookHandlers:
         data = {
             "id": "sub_123",
             "customer_id": "ctm_123",
+            "items": [{"price": {"id": "pri_1"}}],
             "custom_data": {"tenant_id": str(tenant_id)},
         }
 

@@ -7,6 +7,7 @@ import smtplib
 from datetime import datetime
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
+from html import escape as html_escape
 from typing import Any
 from uuid import UUID
 
@@ -1427,6 +1428,12 @@ class EmailService:
         """Send team invitation email."""
         invitation_url = f"{base_url}/accept-invite?token={invitation_token}"
 
+        # The inviter's name and the team name are free text chosen by whoever registered the workspace.
+        # Escaped so they cannot add links or markup to a mail that goes out from the platform's sender.
+        safe_inviter_name = html_escape(str(inviter_name))
+        safe_team_name = html_escape(str(team_name))
+        safe_role = html_escape(str(role).capitalize())
+
         html_content = f"""
         <!DOCTYPE html>
         <html lang="en">
@@ -1566,20 +1573,20 @@ class EmailService:
                     <div class="content">
                         <h2 class="greeting">You're Invited!</h2>
                         <p class="message">
-                            <strong>{inviter_name}</strong> has invited you to join <strong>{team_name}</strong> on Synkora.
+                            <strong>{safe_inviter_name}</strong> has invited you to join <strong>{safe_team_name}</strong> on Synkora.
                         </p>
                         <div class="invite-box">
                             <div class="invite-detail">
                                 <span class="invite-label">Team:</span>
-                                <span class="invite-value">{team_name}</span>
+                                <span class="invite-value">{safe_team_name}</span>
                             </div>
                             <div class="invite-detail">
                                 <span class="invite-label">Role:</span>
-                                <span class="invite-value">{role.capitalize()}</span>
+                                <span class="invite-value">{safe_role}</span>
                             </div>
                             <div class="invite-detail">
                                 <span class="invite-label">Invited by:</span>
-                                <span class="invite-value">{inviter_name}</span>
+                                <span class="invite-value">{safe_inviter_name}</span>
                             </div>
                         </div>
                         <div class="button-container">

@@ -572,22 +572,36 @@ class TestPublicEndpoints:
         db.execute.side_effect = [_res()]
         assert client.get(f"{PUB}/live").status_code == 404
 
+    @staticmethod
+    def _poll_sessions(*sessions):
+        """A session factory whose short-lived sessions return these debate rows, one per poll."""
+        rows = list(sessions)
+        opened = []
+
+        def factory():
+            poll_db = AsyncMock()
+            poll_db.execute = AsyncMock(return_value=_res(scalar=rows.pop(0)))
+            ctx = MagicMock()
+            ctx.__aenter__ = AsyncMock(return_value=poll_db)
+            ctx.__aexit__ = AsyncMock(return_value=False)
+            opened.append(ctx)
+            return ctx
+
+        return patch.object(wr, "get_async_session_factory", return_value=factory), opened
+
     def test_live_streams_until_completed(self, client, db):
-        session = _session(is_public=True, status="active", messages=[{"id": "m1", "content": "a"}])
-        db.execute.side_effect = [_res(scalar=session)]
-        refreshes = 0
+        first = _session(is_public=True, status="active", messages=[{"id": "m1", "content": "a"}])
+        second = _session(is_public=True, status="active", messages=[{"id": "m1", "content": "a"}])
+        done = _session(
+            is_public=True,
+            status="completed",
+            verdict="Spaces win",
+            messages=[{"id": "m1", "content": "a"}, {"id": "m2", "content": "b"}],
+        )
+        db.execute.side_effect = [_res(scalar=first)]
+        factory, opened = self._poll_sessions(first, second, done)
 
-        async def _refresh(obj):
-            nonlocal refreshes
-            refreshes += 1
-            if refreshes == 2:
-                obj.messages = [*obj.messages, {"id": "m2", "content": "b"}]
-                obj.status = "completed"
-                obj.verdict = "Spaces win"
-
-        db.refresh.side_effect = _refresh
-
-        with patch.object(wr.asyncio, "sleep", new=AsyncMock()) as mock_sleep:
+        with factory, patch.object(wr.asyncio, "sleep", new=AsyncMock()) as mock_sleep:
             resp = client.get(f"{PUB}/live")
 
         assert resp.status_code == 200
@@ -599,11 +613,18 @@ class TestPublicEndpoints:
             {"type": "debate_end", "status": "completed"},
         ]
         assert call(1) in mock_sleep.await_args_list
+        # The request's session is released before streaming and each poll closes its own
+        db.close.assert_awaited()
+        db.refresh.assert_not_awaited()
+        assert len(opened) == 3
+        assert all(ctx.__aexit__.await_count == 1 for ctx in opened)
 
     def test_live_error_without_verdict(self, client, db):
         session = _session(is_public=True, status="error", messages=None)
         db.execute.side_effect = [_res(scalar=session)]
-        resp = client.get(f"{PUB}/live")
+        factory, _ = self._poll_sessions(session)
+        with factory:
+            resp = client.get(f"{PUB}/live")
         assert resp.text == 'data: {"type": "debate_end", "status": "error"}\n\n'
 
 

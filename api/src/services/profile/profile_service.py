@@ -365,6 +365,12 @@ class ProfileService:
         if not account.password_hash:
             return False, "Password authentication not enabled for this account"
 
+        # SECURITY: guesses of the current password are counted per account (shared with the
+        # other re-authentication prompts), so a stolen session cannot be used to brute-force it.
+        from ...services.auth_service import AuthService
+
+        await AuthService.register_credential_attempt(account_id, "reauth")
+
         try:
             # Check current password
             if not bcrypt.checkpw(
@@ -376,6 +382,8 @@ class ProfileService:
         except Exception as e:
             logger.error(f"Error verifying current password for account {account_id}: {e}")
             return False, "Password verification failed"
+
+        await AuthService.clear_credential_attempts(account_id, "reauth")
 
         # Validate new password strength
         if len(new_password) < 8:

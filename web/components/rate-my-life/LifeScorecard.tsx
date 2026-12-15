@@ -3,6 +3,7 @@
 import { useMemo, useState, useCallback } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
+import { MarkdownImage } from '@/components/ui/MarkdownImage'
 
 interface LifeAuditScores {
   career: number
@@ -501,6 +502,7 @@ function VerdictContent({ text }: { text: string }) {
       <ReactMarkdown
         remarkPlugins={[remarkGfm]}
         components={{
+          img: MarkdownImage,
           h1: ({ children }) => (
             <h2 className="text-xl font-extrabold text-ink mt-7 mb-3 first:mt-0 pb-2 border-b border-line">{children}</h2>
           ),

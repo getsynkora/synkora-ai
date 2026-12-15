@@ -10,6 +10,13 @@ import { secureStorage } from '@/lib/auth/secure-storage'
 import { useSyncAccountLanguage } from '@/components/i18n/useSyncAccountLanguage'
 import { PlatformEngineerPanel } from '@/components/agents/platform-engineer/PlatformEngineerPanel'
 
+/** Remove a `#saml_token=...` fragment from the address bar without reading the token. */
+export function dropSamlTokenFragment(): boolean {
+  if (!/[#&]saml_token=/.test(window.location.hash)) return false
+  window.history.replaceState(null, '', window.location.pathname + window.location.search)
+  return true
+}
+
 export function DashboardShell({
   children,
 }: {
@@ -29,14 +36,11 @@ export function DashboardShell({
     if (typeof window !== 'undefined') {
       secureStorage.migrateFromLocalStorage()
 
-      // Consume SAML token from URL fragment (set by ACS callback redirect)
-      const hash = window.location.hash
-      const samlMatch = hash.match(/[#&]saml_token=([^&]+)/)
-      if (samlMatch) {
-        secureStorage.storeTokens({ access_token: decodeURIComponent(samlMatch[1]) })
-        // Remove the token from the URL so it doesn't linger in history
-        window.history.replaceState(null, '', window.location.pathname + window.location.search)
-      }
+      // SECURITY: a token in the URL fragment is never used as the session. Anyone can craft a
+      // link with their own token in it, which would put this browser into their workspace.
+      // A real SAML sign-in also sets the HttpOnly refresh cookie, which a link cannot do, and
+      // fetchUser() opens the session from that cookie.
+      dropSamlTokenFragment()
 
       fetchUser()
     }

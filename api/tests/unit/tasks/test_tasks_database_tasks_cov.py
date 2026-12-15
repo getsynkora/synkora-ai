@@ -8,6 +8,7 @@ from src.models.database_connection import DatabaseConnectionType
 from src.tasks import database_tasks as dbt
 
 CONN_ID = str(uuid.uuid4())
+TENANT_ID = str(uuid.uuid4())
 
 
 def _db(connection):
@@ -26,7 +27,7 @@ def _connector(results=None, error=None):
 
 def _run(db, query="SELECT 1"):
     with patch.object(dbt, "get_db", return_value=iter([db])):
-        return dbt.execute_database_query.run(CONN_ID, query, task_id="t-1")
+        return dbt.execute_database_query.run(CONN_ID, query, task_id="t-1", tenant_id=TENANT_ID)
 
 
 def test_connection_not_found():
@@ -47,7 +48,7 @@ def test_postgresql_query_returns_rows():
     connector = _connector(results=[{"a": 1}, {"a": 2}])
     with patch.object(dbt, "PostgreSQLConnector", return_value=connector) as cls:
         out = _run(db, "SELECT a FROM t")
-    cls.assert_called_once_with(conn)
+    cls.assert_called_once_with(conn, read_only=True)
     connector.connect.assert_awaited_once()
     connector.execute_query.assert_awaited_once_with("SELECT a FROM t")
     connector.disconnect.assert_awaited_once()

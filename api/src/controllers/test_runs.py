@@ -33,6 +33,9 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/test-runs", tags=["test-runs"])
 
+# Stopping a run or exporting its results is for admins, like starting it
+_ADMIN_ONLY = [Depends(require_role(AccountRole.ADMIN))]
+
 
 # ============================================================================
 # Test Run Endpoints
@@ -49,6 +52,11 @@ async def start_test_run(
 ):
     """Start a new test run for a load test."""
     try:
+        # The checks below count the tenant's active runs and then insert one. Requests sent together would all
+        # count before any of them inserts and all pass, so take a per-tenant lock for the rest of the
+        # transaction: the next request waits here and then sees the run this one created.
+        await db.scalar(select(func.pg_advisory_xact_lock(func.hashtext(f"load-test-runs:{tenant_id}"))))
+
         # Get load test
         load_test = await _get_load_test(db, load_test_id, tenant_id)
 
@@ -186,7 +194,7 @@ async def get_test_run(
         raise HTTPException(status_code=500, detail="An unexpected error occurred")
 
 
-@router.post("/{test_run_id}/cancel", response_model=TestRunResponse)
+@router.post("/{test_run_id}/cancel", response_model=TestRunResponse, dependencies=_ADMIN_ONLY)
 async def cancel_test_run(
     test_run_id: UUID,
     tenant_id: UUID = Depends(get_current_tenant_id),
@@ -345,7 +353,7 @@ async def stream_test_results(
         raise HTTPException(status_code=500, detail="An unexpected error occurred")
 
 
-@router.post("/{test_run_id}/export", response_model=ExportResponse)
+@router.post("/{test_run_id}/export", response_model=ExportResponse, dependencies=_ADMIN_ONLY)
 async def export_test_results(
     test_run_id: UUID,
     request: ExportRequest,

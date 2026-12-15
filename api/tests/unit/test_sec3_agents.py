@@ -929,6 +929,8 @@ class TestStoredLlmKeyEndpoint:
         with (
             patch.object(mod, "get_agent_by_name_or_id", new=AsyncMock(return_value=agent)),
             patch.object(mod.LLMConfigService, "get_config", new=AsyncMock(return_value=config)),
+            # api_base is checked against the network on save: answer the lookup here, not over DNS
+            patch("src.services.security.url_validator.resolve_hostname", return_value=["93.184.216.34"]),
             pytest.raises(HTTPException) as exc,
         ):
             await mod.update_llm_config(
@@ -1018,14 +1020,20 @@ class TestLensSessionAccess:
 class TestRoleGates:
     @pytest.mark.parametrize(
         "endpoint",
-        ["update_voice_meetings_config", "dispatch_meeting_bot", "remove_meeting_bot", "get_meeting_transcript"],
+        [
+            "update_voice_meetings_config",
+            "dispatch_meeting_bot",
+            "list_meetings",
+            "remove_meeting_bot",
+            "get_meeting_transcript",
+        ],
     )
     def test_voice_meeting_actions_require_admin(self, endpoint):
         from src.controllers.agents.voice_meetings import router
 
         assert _required_roles(_route(router, endpoint)) == [AccountRole.ADMIN]
 
-    @pytest.mark.parametrize("endpoint", ["get_voice_meetings_config", "list_meetings", "get_web_call_token"])
+    @pytest.mark.parametrize("endpoint", ["get_voice_meetings_config", "get_web_call_token"])
     def test_voice_meeting_reads_stay_open_to_members(self, endpoint):
         from src.controllers.agents.voice_meetings import router
 

@@ -42,36 +42,50 @@ def executor(db):
     return instance
 
 
+TARGET_CHECK = "src.services.security.url_validator.check_database_target"
+
+
 class TestRunQuerySync:
     def test_postgresql_query_returns_rows(self):
-        connection = SimpleNamespace(database_type=DatabaseConnectionType.POSTGRESQL)
+        connection = SimpleNamespace(database_type=DatabaseConnectionType.POSTGRESQL, host="db.example.com", port=5432)
         connector = _connector(rows=[{"n": 1}, {"n": 2}])
 
-        with patch.object(module, "PostgreSQLConnector", return_value=connector) as connector_cls:
+        with (
+            patch.object(module, "PostgreSQLConnector", return_value=connector) as connector_cls,
+            patch(TARGET_CHECK, return_value=None),
+        ):
             result = _run_query_sync(connection, "SELECT 1", "task-1")
 
-        connector_cls.assert_called_once_with(connection)
+        connector_cls.assert_called_once_with(connection, read_only=True)
         connector.connect.assert_awaited_once()
         connector.execute_query.assert_awaited_once_with("SELECT 1")
         connector.disconnect.assert_awaited_once()
         assert result == {"success": True, "data": [{"n": 1}, {"n": 2}], "row_count": 2}
 
     def test_elasticsearch_non_list_result_has_zero_row_count(self):
-        connection = SimpleNamespace(database_type=DatabaseConnectionType.ELASTICSEARCH)
+        connection = SimpleNamespace(
+            database_type=DatabaseConnectionType.ELASTICSEARCH, host="es.example.com", port=9200
+        )
         connector = _connector(rows={"hits": []})
 
-        with patch.object(module, "ElasticsearchConnector", return_value=connector) as connector_cls:
+        with (
+            patch.object(module, "ElasticsearchConnector", return_value=connector) as connector_cls,
+            patch(TARGET_CHECK, return_value=None),
+        ):
             result = _run_query_sync(connection, "{}", "task-1")
 
         connector_cls.assert_called_once_with(connection)
         assert result == {"success": True, "data": {"hits": []}, "row_count": 0}
 
     def test_query_error_is_reported_and_connection_closed(self):
-        connection = SimpleNamespace(database_type=DatabaseConnectionType.POSTGRESQL)
+        connection = SimpleNamespace(database_type=DatabaseConnectionType.POSTGRESQL, host="db.example.com", port=5432)
         connector = _connector(error=RuntimeError("syntax error"))
 
-        with patch.object(module, "PostgreSQLConnector", return_value=connector):
-            result = _run_query_sync(connection, "SELEC", "task-1")
+        with (
+            patch.object(module, "PostgreSQLConnector", return_value=connector),
+            patch(TARGET_CHECK, return_value=None),
+        ):
+            result = _run_query_sync(connection, "SELECT missing_column", "task-1")
 
         assert result == {"success": False, "error": "syntax error", "data": None, "row_count": 0}
         connector.disconnect.assert_awaited_once()

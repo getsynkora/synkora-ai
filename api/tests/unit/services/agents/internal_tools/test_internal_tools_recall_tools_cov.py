@@ -70,11 +70,13 @@ class TestSimpleWrappersErrors:
     )
     async def test_service_exception(self, monkeypatch, func_name, method):
         _service(monkeypatch, **{method: AsyncMock(side_effect=RuntimeError("upstream"))})
+        monkeypatch.setattr(mod, "bot_belongs_to_agent", AsyncMock(return_value=True))
         result = await getattr(mod, func_name)("bot-1", runtime_context=object())
         assert result == {"success": False, "error": "upstream"}
 
     async def test_list_bots_exception(self, monkeypatch):
-        _service(monkeypatch, list_bots=AsyncMock(side_effect=RuntimeError("upstream")))
+        _service(monkeypatch)
+        monkeypatch.setattr(mod, "list_agent_bots", AsyncMock(side_effect=RuntimeError("upstream")))
         result = await mod.internal_recall_list_bots(status="done", runtime_context=object())
         assert result == {"success": False, "error": "upstream"}
 

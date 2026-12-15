@@ -1458,7 +1458,7 @@ async def platform_attach_database_connections(
         db = runtime_context.db_session
         tenant_id = runtime_context.tenant_id
 
-        agent = await _resolve_target_agent(db, agent_name, tenant_id)
+        agent = await _resolve_target_agent(db, agent_name, tenant_id, own_only=True)
         if not agent:
             return {"success": False, "message": f"Agent '{agent_name}' not found"}
 
@@ -1720,7 +1720,7 @@ async def platform_attach_knowledge_base(
         db = runtime_context.db_session
         tenant_id = runtime_context.tenant_id
 
-        agent = await _resolve_target_agent(db, agent_name, tenant_id)
+        agent = await _resolve_target_agent(db, agent_name, tenant_id, own_only=True)
         if not agent:
             return {"success": False, "message": f"Agent '{agent_name}' not found"}
 
@@ -1933,7 +1933,7 @@ async def platform_attach_mcp_server(
         db = runtime_context.db_session
         tenant_id = runtime_context.tenant_id
 
-        agent = await _resolve_target_agent(db, agent_name, tenant_id)
+        agent = await _resolve_target_agent(db, agent_name, tenant_id, own_only=True)
         if not agent:
             return {"success": False, "message": f"Agent '{agent_name}' not found"}
 
@@ -2078,7 +2078,7 @@ async def platform_set_agent_autonomous(
 
         db = runtime_context.db_session
         tenant_id = runtime_context.tenant_id
-        agent = await _resolve_target_agent(db, agent_name, tenant_id)
+        agent = await _resolve_target_agent(db, agent_name, tenant_id, own_only=True)
         if not agent:
             return {"success": False, "message": f"Agent '{agent_name}' not found"}
 
@@ -2169,7 +2169,7 @@ async def platform_disable_agent_autonomous(
 
         db = runtime_context.db_session
         tenant_id = runtime_context.tenant_id
-        agent = await _resolve_target_agent(db, agent_name, tenant_id)
+        agent = await _resolve_target_agent(db, agent_name, tenant_id, own_only=True)
         if not agent:
             return {"success": False, "message": f"Agent '{agent_name}' not found"}
 
@@ -2289,11 +2289,11 @@ async def platform_add_sub_agent(
         db = runtime_context.db_session
         tenant_id = runtime_context.tenant_id
 
-        parent = await _resolve_target_agent(db, parent_agent_name, tenant_id)
+        parent = await _resolve_target_agent(db, parent_agent_name, tenant_id, own_only=True)
         if not parent:
             return {"success": False, "message": f"Parent agent '{parent_agent_name}' not found"}
 
-        child = await _resolve_target_agent(db, sub_agent_name, tenant_id)
+        child = await _resolve_target_agent(db, sub_agent_name, tenant_id, own_only=True)
         if not child:
             return {"success": False, "message": f"Sub-agent '{sub_agent_name}' not found"}
 
@@ -2365,11 +2365,11 @@ async def platform_remove_sub_agent(
         db = runtime_context.db_session
         tenant_id = runtime_context.tenant_id
 
-        parent = await _resolve_target_agent(db, parent_agent_name, tenant_id)
+        parent = await _resolve_target_agent(db, parent_agent_name, tenant_id, own_only=True)
         if not parent:
             return {"success": False, "message": f"Parent agent '{parent_agent_name}' not found"}
 
-        child = await _resolve_target_agent(db, sub_agent_name, tenant_id)
+        child = await _resolve_target_agent(db, sub_agent_name, tenant_id, own_only=True)
         if not child:
             return {"success": False, "message": f"Sub-agent '{sub_agent_name}' not found"}
 
@@ -2517,8 +2517,13 @@ async def _resolve_slack_bot_id(db: Any, tenant_id: Any, agent_id: Any = None) -
     return result.scalar_one_or_none()
 
 
-async def _resolve_target_agent(db: Any, agent_name: str, tenant_id: Any) -> Any:
-    """Look up an agent by name for the calling tenant, with a fallback to the platform tenant for PE."""
+async def _resolve_target_agent(db: Any, agent_name: str, tenant_id: Any, *, own_only: bool = False) -> Any:
+    """Look up an agent by name for the calling tenant, with a fallback to the platform tenant for PE.
+
+    The platform's Platform Engineer is one row shared by every tenant. Tools that change what an agent
+    loads (knowledge bases, MCP servers, database connections, sub-agents, autonomous runs) pass
+    ``own_only=True``: a tenant may only change agents of its own.
+    """
     from uuid import UUID
 
     from src.models.agent import Agent
@@ -2533,7 +2538,7 @@ async def _resolve_target_agent(db: Any, agent_name: str, tenant_id: Any) -> Any
     if agent:
         return agent
 
-    if agent_name == "platform_engineer_agent":
+    if agent_name == "platform_engineer_agent" and not own_only:
         platform_tenant_id = UUID("00000000-0000-0000-0000-000000000000")
         result = await db.execute(
             select(Agent).where(

@@ -478,13 +478,10 @@ This is an automated scheduled task. Complete it thoroughly and provide your fin
             if not connection:
                 raise ValueError(f"Database connection {task.database_connection_id} not found")
 
-            # Create appropriate connector based on type
-            if connection.database_type == DatabaseConnectionType.POSTGRESQL:
-                connector = PostgreSQLConnector(connection)
-            elif connection.database_type == DatabaseConnectionType.ELASTICSEARCH:
-                connector = ElasticsearchConnector(connection)
-            else:
-                raise ValueError(f"Unsupported database type: {connection.database_type}")
+            # Create the connector: target re-checked at dial time, read-only statements only
+            from src.services.scheduler.task_executor import scheduled_query_connector
+
+            connector = scheduled_query_connector(connection, task.query)
 
             # Execute the query using asyncio
             async def execute_async():
@@ -657,11 +654,14 @@ async def _run_autonomous_agent(
         if conv_id:
             from sqlalchemy import select as aselect
 
-            # SECURITY: verify conversation belongs to this agent (tenant-scoped via agent)
+            # SECURITY: verify conversation belongs to this agent (tenant-scoped via agent) and to no
+            # person: a member's private chat with the agent must never be replayed as the agent's
+            # memory, even if a config saved before conversation ids were checked points at one.
             result = await async_db.execute(
                 aselect(Conversation).filter(
                     Conversation.id == conv_id,
                     Conversation.agent_id == agent.id,
+                    Conversation.account_id.is_(None),
                 )
             )
             if result.scalar_one_or_none() is None:

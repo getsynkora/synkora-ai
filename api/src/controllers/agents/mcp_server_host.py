@@ -167,6 +167,9 @@ async def mcp_get(
     live server-push can keep this open; we do not currently use it for push.
     """
     await _authorized_agent(agent_id, request, db)
+    # The stream below can stay open for hours and a public-MCP agent needs no key to open it. The lookup is
+    # done, so give the connection back to the pool now: open streams must not use up the database pool.
+    await db.close()
 
     import json
 
