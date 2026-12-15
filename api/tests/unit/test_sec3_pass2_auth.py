@@ -209,7 +209,13 @@ async def _finish_social_login(social_auth, redis, state_data):
 
 
 _WEB_STATE = {"redirect_url": "https://app.example.com/signin", "nonce_hash": "h" * 64}
-_MOBILE_STATE = {"redirect_url": "synkora://auth-callback"}
+_MOBILE_VERIFIER = "v" * 64
+_MOBILE_STATE = {
+    "redirect_url": "synkora://auth-callback",
+    "code_challenge": base64.urlsafe_b64encode(hashlib.sha256(_MOBILE_VERIFIER.encode()).digest())
+    .rstrip(b"=")
+    .decode(),
+}
 
 
 @pytest.mark.parametrize("cookies", [{}, {"social_login_exchange": "another-browsers-nonce"}])
@@ -245,7 +251,7 @@ async def test_mobile_exchange_still_needs_no_cookie():
     assert nonce is None
 
     with patch.object(social_auth, "_get_redis_client", return_value=redis):
-        response = await social_auth._exchange_code_for_tokens(code, None, _request())
+        response = await social_auth._exchange_code_for_tokens(code, _MOBILE_VERIFIER, _request())
     assert json.loads(response.body)["refresh_token"] == "REFRESH"
 
 

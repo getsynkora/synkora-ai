@@ -135,7 +135,8 @@ async def test_credential_request_reports_tightest_bucket(limiter):
     await RateLimitMiddleware(app)(_scope(path="/api/v1/agents/123", headers=headers), _receive, send)
     assert limiter.check.await_count == 2
     keys = [call.kwargs["key"] for call in limiter.check.await_args_list]
-    assert ":shared:/api/v1/agents/123" in keys[0]
+    # the client-IP bucket is per route, not per id in the path
+    assert ":shared:/api/v1/agents/{id}" in keys[0]
     assert keys[1].startswith("apikey:")
     assert "sk_live_abcdefghijklmnop" not in keys[1]
     assert send.headers["x-ratelimit-remaining"] == "3"

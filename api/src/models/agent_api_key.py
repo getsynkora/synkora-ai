@@ -37,7 +37,8 @@ class AgentApiKey(BaseModel, TenantMixin):
         expires_at: Optional expiration timestamp for the key
         last_used_at: Timestamp of last successful use
         is_active: Whether the API key is currently active
-        metadata: Additional metadata (e.g., created_by, purpose)
+        metadata: Additional metadata (e.g., purpose)
+        created_by: Account that created the key or last regenerated it (null for older keys)
         tenant_id: Tenant identifier for multi-tenancy
     """
 
@@ -137,6 +138,17 @@ class AgentApiKey(BaseModel, TenantMixin):
         JSONB,
         nullable=True,
         comment="Additional metadata (e.g., created_by, purpose, environment)",
+    )
+
+    # The account that was shown the secret: whoever created the key or last regenerated it. When that account
+    # loses its membership of the tenant its keys are switched off, otherwise a copied key outlives the removal.
+    # Null for keys made before this column existed and for keys made by a platform key rather than a person.
+    created_by = Column(
+        UUID(as_uuid=True),
+        ForeignKey("accounts.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+        comment="Account that created or last regenerated the key; its keys are revoked when it leaves the tenant",
     )
 
     # Relationships

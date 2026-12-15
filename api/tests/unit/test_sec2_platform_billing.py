@@ -98,7 +98,9 @@ class TestPreCheckRunsForChannelsThatSkippedIt:
         assert not any(p.get("type") == "chunk" for p in _payloads(events))
         quota.return_value.reserve.assert_not_called()
         # Checked for the agent's tenant, with the agent's model and pool
-        refusal.assert_awaited_once_with(db_agent.tenant_id, "gpt-4o", None)
+        refusal.assert_awaited_once()
+        assert refusal.await_args.args == (db_agent.tenant_id, "gpt-4o", None)
+        assert refusal.await_args.kwargs["prechecked"] is False
 
     async def test_the_callers_tenant_is_used_when_given(self, service):
         tenant_id = uuid4()
@@ -111,7 +113,8 @@ class TestPreCheckRunsForChannelsThatSkippedIt:
         assert refusal.await_args.args[0] == tenant_id
 
     async def test_a_caller_that_already_checked_is_not_checked_twice(self, service):
-        refusal = AsyncMock(return_value=OUT_OF_CREDITS)
+        # The gate is still entered for a pre-checked caller, but only to reserve the run's credits
+        refusal = AsyncMock(return_value=None)
         with (
             patch.object(module, "_chat_paused", AsyncMock(return_value=False)),
             patch.object(module, "_billing_refusal", refusal),
@@ -120,7 +123,8 @@ class TestPreCheckRunsForChannelsThatSkippedIt:
         ):
             quota.return_value.reserve = AsyncMock(return_value=ReserveResult.INACTIVE)
             events = await _run(service, billing_prechecked=True)
-        refusal.assert_not_awaited()
+        refusal.assert_awaited_once()
+        assert refusal.await_args.kwargs["prechecked"] is True
         quota.return_value.reserve.assert_awaited_once()  # the run went on past the pre-check
         assert _payloads(events)[-1]["error_code"] == "SUBSCRIPTION_INACTIVE"
 
@@ -141,17 +145,22 @@ class TestBillingRefusal:
         tenant_id = uuid4()
         outcome, validate = await self._refusal(BillingValidationResult(is_valid=True), tenant_id=tenant_id)
         assert outcome is None
-        validate.assert_awaited_once_with(
-            tenant_id=tenant_id, model_name="gpt-4o", conversation_id=None, quota_pool="p"
+        validate.assert_awaited_once()
+        kwargs = validate.await_args.kwargs
+        assert (kwargs["tenant_id"], kwargs["model_name"], kwargs["conversation_id"], kwargs["quota_pool"]) == (
+            tenant_id,
+            "gpt-4o",
+            None,
+            "p",
         )
 
     async def test_returns_the_error_when_the_tenant_may_not_chat(self):
         outcome, _ = await self._refusal(BillingValidationResult(is_valid=False, error=OUT_OF_CREDITS))
         assert outcome is OUT_OF_CREDITS
 
-    async def test_a_failing_check_never_blocks_the_chat(self):
+    async def test_a_failing_check_refuses_the_chat(self):
         outcome, _ = await self._refusal(error=RuntimeError("db down"))
-        assert outcome is None
+        assert outcome.error_code.value == "BILLING_UNAVAILABLE"
 
     async def test_can_be_switched_off_by_the_operator(self):
         with patch.object(module.settings, "chat_billing_precheck_all_channels", False):

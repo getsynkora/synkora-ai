@@ -170,6 +170,16 @@ class SchedulerService:
             if not WhatsAppWebService.session_belongs_to(str(session_id), tenant_id):
                 raise ValueError("WhatsApp session is unavailable in this tenant")
 
+    async def _enforce_plan_limit(self, tenant_id: uuid.UUID) -> None:
+        """Refuse a new task once the tenant's plan allows no more.
+
+        The plan middleware only sees the REST route; agent tools create tasks through this service,
+        so the limit is applied here for every caller.
+        """
+        from src.services.billing.plan_restriction_service import PlanRestrictionService
+
+        await PlanRestrictionService(self.db).enforce_creation(tenant_id, "scheduled_task")
+
     async def create_task(
         self,
         tenant_id: uuid.UUID,
@@ -214,6 +224,7 @@ class SchedulerService:
             task_config["query"] = query
 
         await self._validate_references(tenant_id, task_type, task_config)
+        await self._enforce_plan_limit(tenant_id)
 
         task = ScheduledTask(
             tenant_id=tenant_id,
@@ -268,6 +279,7 @@ class SchedulerService:
         task_config = config or {}
 
         await self._validate_references(tenant_id, task_type, task_config)
+        await self._enforce_plan_limit(tenant_id)
 
         task = ScheduledTask(
             tenant_id=tenant_id,

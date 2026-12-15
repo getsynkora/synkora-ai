@@ -249,10 +249,15 @@ class TestDoErase:
         db.query.return_value = _chain_query(rows=[SimpleNamespace(id=uuid.uuid4())], first=account, delete=3, count=7)
         db.execute.return_value.rowcount = 2
         record = SimpleNamespace(erased_summary=None)
-        with patch.object(gdpr_tasks, "_purge_redis_sessions") as purge:
+        db.query.return_value.update.return_value = 1
+        with (
+            patch.object(gdpr_tasks, "_purge_redis_sessions") as purge,
+            patch.object(gdpr_tasks, "_forget_cached_membership") as forget,
+        ):
             _do_erase(db, ACCOUNT, TENANT, record)
 
         purge.assert_called_once_with(ACCOUNT)
+        forget.assert_called_once_with(ACCOUNT, TENANT)
         assert account.email == f"erased_{ACCOUNT}@deleted.invalid"
         assert account.name == "[Deleted User]"
         assert account.status == "DELETED"
@@ -261,8 +266,11 @@ class TestDoErase:
         assert account.avatar_url is None and account.two_factor_secret is None
         assert record.erased_summary == (
             "messages:3, conversations:3, activity_logs_retained:7, activity_logs_legacy_pseudonymised:2, "
-            "oauth_tokens:3, tenant_memberships:3, account:anonymised"
+            "oauth_tokens:3, tenant_memberships:3, api_keys_revoked:1, account:anonymised"
         )
+        # The API keys this person created in the tenant are switched off
+        db.query.return_value.update.assert_called_once()
+        assert list(db.query.return_value.update.call_args.args[0].values()) == [False]
         # Legacy audit rows are pseudonymised, never deleted
         update_stmt = db.execute.call_args.args[0]
         params = update_stmt.compile().params

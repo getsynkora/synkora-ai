@@ -231,14 +231,15 @@ class TestChatStreamPreflight:
         }
         stream_service.stream_agent_response.assert_not_called()
 
-    def test_billing_service_crash_fails_open(self, ctx, stream_service):
+    def test_billing_service_crash_refuses_the_chat(self, ctx, stream_service):
         client, db, tenant_id, _ = ctx
         db.execute = AsyncMock(side_effect=[_result(_agent(tenant_id)), _result(None)])
         with patch(BILLING) as billing_cls:
             billing_cls.return_value.validate_chat_request = AsyncMock(side_effect=RuntimeError("stripe"))
             resp = client.post("/chat/stream", json=self.BODY)
-        assert resp.status_code == 200
-        assert stream_service.stream_agent_response.call_args.kwargs["billing_prechecked"] is False
+        assert resp.status_code == 503
+        assert resp.json()["detail"]["error_code"] == "BILLING_UNAVAILABLE"
+        stream_service.stream_agent_response.assert_not_called()
 
     def _paywall_request(self, ctx, *, agent, pricing, has_access, trial_used, profile):
         client, db, *_ = ctx

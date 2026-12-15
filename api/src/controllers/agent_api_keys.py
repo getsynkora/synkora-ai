@@ -98,6 +98,8 @@ async def create_api_key(
         allowed_ips=request.allowed_ips,
         allowed_origins=request.allowed_origins,
         expires_at=request.expires_at,
+        # From the session, never from the request body
+        created_by=current_account.id,
     )
 
     return CreateApiKeyResponse(
@@ -290,6 +292,7 @@ async def delete_api_key(
 @router.post("/{key_id}/regenerate", response_model=CreateApiKeyResponse)
 async def regenerate_api_key(
     key_id: UUID,
+    current_account: Account = Depends(get_current_account),
     tenant_id: UUID = Depends(get_current_tenant_id),
     db: AsyncSession = Depends(get_async_db),
     _: None = Depends(require_role(AccountRole.ADMIN)),
@@ -322,6 +325,8 @@ async def regenerate_api_key(
     plain_key, hashed_key = AgentApiKeyService.generate_api_key()
     api_key.api_key = hashed_key
     api_key.key_prefix = plain_key[:20]  # Must match the 20-char prefix used in validation
+    # The new secret is known to whoever regenerated it, no longer to the original creator
+    api_key.created_by = current_account.id
     api_key.updated_at = datetime.now(UTC)
     await db.commit()
     await db.refresh(api_key)

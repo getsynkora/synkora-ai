@@ -44,6 +44,7 @@ from src.services.agents.execution_budget import chat_execution_deadline
 from src.services.agents.response_language import language_instruction
 from src.services.agents.token_counter import TokenCounter
 from src.services.agents.tool_facts import extract_tool_fact, join_turn_facts, recent_tool_facts_section
+from src.services.billing.credit_hold_service import HOLD_REFRESH_SECONDS
 from src.services.billing.quota_service import QuotaService, ReserveResult
 from src.services.cache.conversation_cache_service import get_conversation_cache
 from src.services.security.output_sanitizer import output_sanitizer as default_output_sanitizer
@@ -229,6 +230,10 @@ class _QuotaRun:
     agent_name: str | None = None
     model_name: str = ""
     trigger_source: str | None = None
+    # Credits reserved for this run when it was admitted. Released when the run ends without a charge being queued;
+    # otherwise the deduction task releases it once the charge is applied or skipped.
+    credit_hold_id: str | None = None
+    credit_hold_tenant: Any = None
 
 
 CHAT_PAUSED_MESSAGE = "The AI assistant is turned off right now."
@@ -319,27 +324,96 @@ async def _conversation_usable_for_run(
     return True
 
 
-async def _billing_refusal(tenant_id, model_name: str, quota_pool: str | None):
+async def _billing_refusal(
+    tenant_id,
+    model_name: str,
+    quota_pool: str | None,
+    *,
+    agent_id: Any = None,
+    run: "_QuotaRun | None" = None,
+    prechecked: bool = False,
+    charged: bool = True,
+):
     """
-    The billing pre-check for channels whose caller did not run one (widget, Slack, Telegram, WhatsApp, Teams, A2A,
-    MCP host, voice, scheduler, webhooks, sub-agents). It is the same ``ChatBillingService.validate_chat_request`` the
-    dashboard chat and the public agent API call, so every channel applies identical rules. Returns the error to show,
-    or None when the chat may proceed. Like those callers, a failure of the check itself never blocks the chat.
+    The billing gate every chat run passes before any work. Returns the error to show, or None when the chat may run.
+
+    For channels whose caller did not run a pre-check (widget, Slack, Telegram, WhatsApp, Teams, A2A, MCP host, voice,
+    scheduler, webhooks, sub-agents) it is the same ``ChatBillingService.validate_chat_request`` the dashboard chat
+    and the public agent API call. For callers that did (``prechecked``) only the credit reservation is left to do.
+
+    A run that will be charged (``charged``) has its credits reserved here, atomically, and the hold is recorded on
+    ``run``: an unlocked balance check would let any number of parallel chats pass on the last credit. A run that is
+    never charged takes no hold and is checked against the plain balance, so a sub-agent run is not refused because
+    of the hold its own parent chat is keeping. A failure of the check itself refuses the chat; letting it through
+    would make every billing outage a free-usage window.
     """
-    if not tenant_id or not settings.chat_billing_precheck_all_channels:
+    if not tenant_id:
+        return None
+    if prechecked and not charged:
+        return None
+    if not prechecked and not settings.chat_billing_precheck_all_channels:
         return None
     try:
+        from src.services.billing import credit_hold_service
         from src.services.billing.chat_billing_service import ChatBillingService
 
+        hold_id = credit_hold_service.new_hold_id() if charged else None
         async with get_async_session_factory()() as session:
-            # No conversation id: the caller's user message is already saved, which would skew the message-limit count
-            result = await ChatBillingService(session).validate_chat_request(
-                tenant_id=tenant_id, model_name=model_name, conversation_id=None, quota_pool=quota_pool
-            )
-        return None if result.is_valid else result.error
-    except Exception as e:  # noqa: BLE001
-        logger.warning("Billing pre-check failed for tenant %s, allowing chat: %s", tenant_id, type(e).__name__)
+            billing = ChatBillingService(session)
+            if prechecked:
+                result = await billing.reserve_chat_credits(tenant_id, model_name, agent_id, quota_pool, hold_id)
+            else:
+                # No conversation id: the caller's user message is already saved, which would skew the
+                # message-limit count
+                result = await billing.validate_chat_request(
+                    tenant_id=tenant_id,
+                    model_name=model_name,
+                    conversation_id=None,
+                    quota_pool=quota_pool,
+                    agent_id=agent_id,
+                    hold_id=hold_id,
+                    count_holds=charged,
+                )
+        if not result.is_valid:
+            return result.error
+        if result.credit_hold_id:
+            if run is not None:
+                run.credit_hold_id = result.credit_hold_id
+                run.credit_hold_tenant = tenant_id
+            else:
+                await credit_hold_service.release(tenant_id, result.credit_hold_id)
         return None
+    except Exception as e:  # noqa: BLE001
+        from src.services.billing.chat_billing_service import billing_unavailable_error
+
+        logger.error("Billing pre-check failed for tenant %s, refusing chat: %s", tenant_id, type(e).__name__)
+        return billing_unavailable_error()
+
+
+async def _extend_credit_hold(run: "_QuotaRun", new_id: str | None = None) -> None:
+    """
+    Keep a live run's credit hold from expiring; with ``new_id``, rename it to the key its charge will release.
+    Best effort: a hold that cannot be extended runs out on its own.
+    """
+    if not run.credit_hold_id:
+        return
+    try:
+        from src.services.billing import credit_hold_service
+
+        if await credit_hold_service.refresh(run.credit_hold_tenant, run.credit_hold_id, new_id) and new_id:
+            run.credit_hold_id = new_id
+    except Exception as e:  # noqa: BLE001
+        logger.warning("Could not extend credit hold for tenant %s: %s", run.credit_hold_tenant, type(e).__name__)
+
+
+async def _release_credit_hold(run: "_QuotaRun") -> None:
+    """Give back the credits reserved for a run that will not be charged."""
+    hold_id, run.credit_hold_id = run.credit_hold_id, None
+    if not hold_id:
+        return
+    from src.services.billing import credit_hold_service
+
+    await credit_hold_service.release(run.credit_hold_tenant, hold_id)
 
 
 def _queue_run_credit_deduction(run: "_QuotaRun") -> None:
@@ -361,6 +435,7 @@ def _queue_run_credit_deduction(run: "_QuotaRun") -> None:
                 "agent_name": run.agent_name,
                 "model": run.model_name,
                 "trigger_source": run.trigger_source,
+                "credit_hold_id": run.credit_hold_id,
             },
         )
         logger.info("Queued credit deduction for run %s", run.run_ref)
@@ -470,9 +545,14 @@ class ChatStreamService:
             mcp_connections = shared_state.setdefault(REQUEST_MCP_CLIENTS_KEY, RequestMCPClients())
         try:
             async with aclosing(self._stream_agent_response(*args, _quota_run=run, **kwargs)) as events:
+                hold_refresh_at = time.monotonic() + HOLD_REFRESH_SECONDS
                 async for event in events:
                     if not run.settled and _delivers_reply(event):
                         run.settled = True
+                    if run.credit_hold_id and time.monotonic() >= hold_refresh_at:
+                        # A long reply must not outlive its credit hold
+                        hold_refresh_at = time.monotonic() + HOLD_REFRESH_SECONDS
+                        await _extend_credit_hold(run)
                     yield event
         finally:
             if (
@@ -485,6 +565,13 @@ class ChatStreamService:
             ):
                 run.deduction_queued = True
                 _queue_run_credit_deduction(run)
+            if run.credit_hold_id and not run.deduction_queued:
+                # No charge will follow (nothing was delivered, or this kind of run is not charged), so nothing
+                # else would release the hold. Shielded: a client disconnect cancels this generator.
+                try:
+                    await asyncio.shield(_release_credit_hold(run))
+                except Exception:  # noqa: BLE001
+                    logger.warning("Could not release credit hold; it will expire")
             if mcp_connections is not None:
                 await mcp_connections.close()
 
@@ -742,24 +829,34 @@ class ChatStreamService:
             # before the reservation below so the unit this run takes is not counted against itself.
             _model_name = getattr(getattr(getattr(agent, "llm_client", None), "config", None), "model_name", None)
             _model_name = _model_name if isinstance(_model_name, str) else ""
-            if not billing_prechecked:
-                _refusal = await _billing_refusal(tenant_id or db_agent.tenant_id, _model_name, db_agent.quota_pool)
-                if _refusal is not None:
-                    logger.warning(
-                        "chat refused: reason=billing code=%s tenant_id=%s agent=%s source=%s",
-                        _refusal.error_code.value,
-                        tenant_id or db_agent.tenant_id,
-                        agent_name,
-                        trigger_source,
+            # A caller that already ran the checks still gets its credits reserved here, so the hold lives and dies
+            # with this run.
+            _refusal = await _billing_refusal(
+                tenant_id or db_agent.tenant_id,
+                _model_name,
+                db_agent.quota_pool,
+                agent_id=db_agent.id,
+                run=run,
+                prechecked=billing_prechecked,
+                # Only a run that saves its reply to a conversation is charged, unless every delivered run is
+                charged=bool(conversation_uuid) or settings.bill_runs_without_conversation,
+            )
+            if _refusal is not None:
+                logger.warning(
+                    "chat refused: reason=billing code=%s tenant_id=%s agent=%s source=%s",
+                    _refusal.error_code.value,
+                    tenant_id or db_agent.tenant_id,
+                    agent_name,
+                    trigger_source,
+                )
+                if user_message_saved:
+                    await self.chat_service.mark_message_failed(
+                        message=user_message_saved, error=_refusal.error_code.value.lower(), db=db
                     )
-                    if user_message_saved:
-                        await self.chat_service.mark_message_failed(
-                            message=user_message_saved, error=_refusal.error_code.value.lower(), db=db
-                        )
-                    yield await generate_error_event(
-                        _refusal.message, error_code=_refusal.error_code.value, details=_refusal.details or {}
-                    )
-                    return
+                yield await generate_error_event(
+                    _refusal.message, error_code=_refusal.error_code.value, details=_refusal.details or {}
+                )
+                return
 
             # QUOTA: take one unit from the agent's plan pool before doing any work, so the
             # limit holds even when many messages arrive at once. Plans without pools skip this.
@@ -1320,6 +1417,8 @@ class ChatStreamService:
                 # The reply is saved, so the message counts from here on. This must happen before the stream
                 # ends: a client that disconnects once it has the text must not get the message for free.
                 run.settled = True
+                # The deduction task releases the hold under the charge's own key, and gets a fresh expiry to do it
+                await _extend_credit_hold(run, f"msg_{assistant_message.id}")
                 run.deduction_queued = True
                 self.chat_service.queue_credit_deduction(
                     tenant_id=tenant_id or db_agent.tenant_id,

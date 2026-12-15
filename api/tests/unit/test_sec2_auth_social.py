@@ -140,17 +140,24 @@ def _exchange_client(monkeypatch, stored):
 TOKENS = {"access_token": "at", "refresh_token": "rt"}
 
 
-def test_exchange_without_challenge_behaves_as_before(monkeypatch):
-    client = _exchange_client(monkeypatch, dict(TOKENS))
-    response = client.get("/api/v1/auth/token-exchange", params={"code": "c"})
+def test_exchange_over_get_sets_the_refresh_cookie_and_is_single_use(monkeypatch):
+    client = _exchange_client(monkeypatch, {**TOKENS, "code_challenge": CHALLENGE})
+    params = {"code": "c", "code_verifier": VERIFIER}
+    response = client.get("/api/v1/auth/token-exchange", params=params)
     assert response.status_code == 200 and response.json() == TOKENS
     assert "refresh_token=rt" in response.headers["set-cookie"]
-    assert client.get("/api/v1/auth/token-exchange", params={"code": "c"}).status_code == 400
+    assert client.get("/api/v1/auth/token-exchange", params=params).status_code == 400
+
+
+def test_exchange_code_bound_to_nothing_is_refused(monkeypatch):
+    client = _exchange_client(monkeypatch, dict(TOKENS))
+    response = client.get("/api/v1/auth/token-exchange", params={"code": "c"})
+    assert response.status_code == 400 and "access_token" not in response.text
 
 
 def test_exchange_accepts_the_code_in_a_post_body(monkeypatch):
-    client = _exchange_client(monkeypatch, dict(TOKENS))
-    response = client.post("/api/v1/auth/token-exchange", json={"code": "c"})
+    client = _exchange_client(monkeypatch, {**TOKENS, "code_challenge": CHALLENGE})
+    response = client.post("/api/v1/auth/token-exchange", json={"code": "c", "code_verifier": VERIFIER})
     assert response.status_code == 200 and response.json() == TOKENS
 
 
@@ -207,7 +214,7 @@ async def test_social_login_into_mfa_tenant_without_totp_gets_setup_session(monk
     request = SimpleNamespace(client=None, headers={})
 
     response = await social_auth._complete_social_login(
-        MagicMock(), request, account, None, {"redirect_url": BASE}, "google"
+        MagicMock(), request, account, None, {"redirect_url": BASE, "nonce_hash": "h" * 64}, "google"
     )
 
     query = parse_qs(urlparse(response.headers["location"]).query)

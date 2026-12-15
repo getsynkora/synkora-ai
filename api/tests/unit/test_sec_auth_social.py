@@ -160,7 +160,7 @@ async def test_social_login_allowed_when_no_policy(monkeypatch):
     request = SimpleNamespace(client=None, headers={})
     account = SimpleNamespace(id=1, two_factor_enabled=False, two_factor_secret=None)
     response = await social_auth._complete_social_login(
-        MagicMock(), request, account, None, {"redirect_url": BASE}, "apple"
+        MagicMock(), request, account, None, {"redirect_url": BASE, "nonce_hash": "h" * 64}, "apple"
     )
     query = parse_qs(urlparse(response.headers["location"]).query)
     assert query["login"] == ["success"] and query["exchange_code"]

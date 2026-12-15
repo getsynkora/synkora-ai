@@ -16,6 +16,8 @@ from __future__ import annotations
 
 import logging
 import uuid
+from types import SimpleNamespace
+from urllib.parse import urlparse
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Request, status
 from fastapi.responses import RedirectResponse, Response
@@ -26,7 +28,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src.core.database import get_async_db
 from src.middleware.auth_middleware import get_current_account, get_current_tenant_id, require_role
 from src.models.tenant import AccountRole
-from src.services.saml_service import SAMLService
+from src.services.saml_service import LOGIN_REQUEST_TTL, SAMLService
 from src.services.session_service import SessionService
 
 logger = logging.getLogger(__name__)
@@ -44,6 +46,36 @@ try:
 except Exception:
     _COOKIE_SECURE = False
     _COOKIE_DOMAIN = None
+
+
+# ---------------------------------------------------------------------------
+# Browser binding of a sign-in (login CSRF)
+# ---------------------------------------------------------------------------
+# SECURITY: the ACS is a public endpoint that opens a session for whoever the posted response
+# names. Without tying the response to the browser that asked for it, a member can obtain a
+# response for their own account and have a victim's browser submit it, signing the victim in
+# to the member's account. The login step therefore sets this cookie, and the ACS only accepts
+# the answer to the request that was stored with it.
+SAML_LOGIN_COOKIE = "saml_login_nonce"
+
+
+def _acs_path(tenant_id: uuid.UUID) -> str:
+    return f"/console/api/auth/saml/{tenant_id}/acs"
+
+
+def _login_cookie_settings(tenant_id: uuid.UUID) -> dict:
+    return {
+        "key": SAML_LOGIN_COOKIE,
+        "httponly": True,
+        # The IdP returns the user with a cross-site POST, and a Lax or Strict cookie is not
+        # sent with one. SameSite=None is only honoured together with Secure. The cookie
+        # proves nothing by itself: it selects the one request ID a response must answer.
+        "samesite": "none",
+        "secure": True,
+        # Sent to this tenant's ACS and nowhere else
+        "path": _acs_path(tenant_id),
+        "domain": _COOKIE_DOMAIN,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -162,8 +194,10 @@ async def saml_login(
     """
     tid = await _resolve_tenant_id(tenant_id, db)
     safe_relay_state = _sanitize_relay_state(relay_state)
-    sso_url = await SAMLService.initiate_sso(db, tid, relay_state=safe_relay_state)
-    return RedirectResponse(url=sso_url, status_code=status.HTTP_302_FOUND)
+    sso_url, login_nonce = await SAMLService.initiate_sso(db, tid, relay_state=safe_relay_state)
+    response = RedirectResponse(url=sso_url, status_code=status.HTTP_302_FOUND)
+    response.set_cookie(value=login_nonce, max_age=LOGIN_REQUEST_TTL, **_login_cookie_settings(tid))
+    return response
 
 
 # ---------------------------------------------------------------------------
@@ -183,17 +217,21 @@ async def saml_acs(
     Assertion Consumer Service endpoint.
 
     The IdP POSTs the signed SAML assertion here after the user authenticates.
-    On success, a session is created and the browser is redirected to the frontend
-    with the access token embedded in the redirect URL fragment.
+    On success, a session is created (HttpOnly refresh cookie) and the browser is
+    redirected to the frontend.
+
+    Only the answer to a sign-in started in this same browser is accepted, so a sign-in
+    that starts at the IdP (IdP-initiated) is refused: start from the SP login URL.
     """
     tid = await _resolve_tenant_id(tenant_id, db)
 
-    # 1. Validate the SAML assertion
+    # 1. Validate the SAML assertion against the request this browser started
     user_info = await SAMLService.process_response(
         db,
         tenant_id=tid,
         saml_response=SAMLResponse,
         relay_state=RelayState,
+        login_nonce=request.cookies.get(SAML_LOGIN_COOKIE),
     )
 
     # 2. Fetch the SAML config to determine JIT behaviour
@@ -262,6 +300,7 @@ async def saml_acs(
         path="/console/api/auth/refresh",
         domain=_COOKIE_DOMAIN,
     )
+    response.delete_cookie(**_login_cookie_settings(tid))
 
     return response
 
@@ -403,6 +442,25 @@ async def upsert_saml_config(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail="Provide either idp_metadata_url or idp_metadata_xml",
         )
+
+    # The login cookie and the Destination check both assume the IdP posts to this tenant's ACS
+    acs = urlparse(data.acs_url)
+    if acs.scheme not in ("http", "https") or not acs.netloc or acs.path != _acs_path(tenant_id):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"acs_url must be this workspace's ACS address, ending in {_acs_path(tenant_id)}",
+        )
+
+    # Refuse a config that could not sign anyone in (bad metadata, unreachable metadata URL)
+    await SAMLService.check_config(
+        SimpleNamespace(
+            tenant_id=tenant_id,
+            idp_metadata_url=data.idp_metadata_url,
+            idp_metadata_xml=data.idp_metadata_xml,
+            sp_entity_id=data.sp_entity_id,
+            acs_url=data.acs_url,
+        )
+    )
 
     saml_config = await SAMLService.get_saml_config(db, tenant_id)
 

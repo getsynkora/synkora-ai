@@ -7,6 +7,7 @@ import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Session
 
+from src.models.agent_api_key import AgentApiKey
 from src.models.scim_membership import SCIMMembership
 from src.models.tenant import Account, AccountRole, AccountStatus, TenantAccountJoin
 from src.services import scim_service as service
@@ -27,10 +28,10 @@ def database():
     engine = sa.create_engine("sqlite://")
     metadata = sa.MetaData()
     # Clone only the needed tables; keep real ORM mapping and SQL execution.
-    for model in (Account, TenantAccountJoin, SCIMMembership):
+    for model in (Account, TenantAccountJoin, SCIMMembership, AgentApiKey):
         table = model.__table__.to_metadata(metadata)
         for column in table.columns:
-            if isinstance(column.type, JSONB):
+            if isinstance(column.type, (JSONB, sa.ARRAY)):
                 column.type = sa.JSON()
         for constraint in list(table.foreign_key_constraints):
             table.constraints.remove(constraint)

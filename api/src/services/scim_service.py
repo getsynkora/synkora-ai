@@ -14,7 +14,7 @@ from src.models.scim_membership import SCIMMembership
 from src.models.scim_token import SCIMToken
 from src.models.tenant import Account, AccountRole, AccountStatus, TenantAccountJoin
 from src.services.sso.provisioning import UNPROVEN_DOMAIN_MESSAGE, enforce_seat_limit, tenant_vouches_for_email
-from src.services.team.team_service import system_role_id_for
+from src.services.team.team_service import _forget_cached_membership, revoke_member_api_keys, system_role_id_for
 
 logger = logging.getLogger(__name__)
 
@@ -303,6 +303,7 @@ def _validate_fields(account, values):
 
 async def _apply_local(db, tenant_id, row, active, name):
     account, profile, membership = row
+    deprovisioned = False
     if profile is None:
         profile = SCIMMembership(
             tenant_id=tenant_id, account_id=account.id, display_name=account.name, role=membership.role.value
@@ -320,7 +321,10 @@ async def _apply_local(db, tenant_id, row, active, name):
             "joined_at": membership.joined_at,
         }
         await db.delete(membership)
+        # The person could copy any API key they created: those stop working with the membership
+        await revoke_member_api_keys(db, tenant_id, account.id)
         membership = None
+        deprovisioned = True
     elif active is True and membership is None:
         await enforce_seat_limit(db, tenant_id)
         saved = profile.membership_attributes or {}
@@ -336,6 +340,8 @@ async def _apply_local(db, tenant_id, row, active, name):
         )
         db.add(membership)
     await db.commit()
+    if deprovisioned:
+        await _forget_cached_membership(account.id, tenant_id)
     return _resource(account, profile, membership, tenant_id)
 
 
@@ -380,14 +386,17 @@ async def delete_user(db, tenant_id, scim_user_id):
     row = await _locked_resource(db, tenant_id, scim_user_id)
     if row is None:
         return False
-    _, profile, membership = row
+    account, profile, membership = row
     _refuse_owner_deprovisioning(membership)
     if membership is not None:
         await db.delete(membership)
+        # The person could copy any API key they created: those stop working with the membership
+        await revoke_member_api_keys(db, tenant_id, account.id)
     if profile is not None:
         await db.delete(profile)
     # Live membership checks revoke only this tenant's access. Other sessions survive.
     await db.commit()
+    await _forget_cached_membership(account.id, tenant_id)
     return True
 
 

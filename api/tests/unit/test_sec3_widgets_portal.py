@@ -521,6 +521,7 @@ class TestSubscribeNeedsConfirmation:
 
         with (
             patch.object(mod, "_within_hourly_limit", new=_limit),
+            patch.object(mod, "_platform_mail_is_configured", new=AsyncMock(return_value=True)),
             patch("src.tasks.email_tasks.send_email_task") as task,
         ):
             self.send = task.delay
@@ -547,7 +548,9 @@ class TestSubscribeNeedsConfirmation:
         assert "&lt;b&gt;Digest&lt;/b&gt;" in mail["html_body"]
 
     async def test_unsubscribed_address_is_not_reactivated_without_confirming(self):
-        existing = SimpleNamespace(id=uuid.uuid4(), email="victim@example.com", is_active=False)
+        existing = SimpleNamespace(
+            id=uuid.uuid4(), email="victim@example.com", is_active=False, unsubscribe_token=uuid.uuid4()
+        )
         db = _sub_db(existing=existing)
         await self.mod.request_subscription(_agent(), "victim@example.com", _request(), db)
         assert existing.is_active is False
@@ -635,7 +638,13 @@ async def test_subscribe_fails_closed_without_the_rate_limiter():
 
 class TestConfirmationToken:
     def _sub(self, **kw):
-        base = {"id": uuid.uuid4(), "agent_id": uuid.uuid4(), "email": "owner@example.com", "is_active": False}
+        base = {
+            "id": uuid.uuid4(),
+            "agent_id": uuid.uuid4(),
+            "email": "owner@example.com",
+            "is_active": False,
+            "unsubscribe_token": uuid.uuid4(),
+        }
         base.update(kw)
         return SimpleNamespace(**base)
 

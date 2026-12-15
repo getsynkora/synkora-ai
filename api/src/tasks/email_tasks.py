@@ -27,6 +27,7 @@ def send_email_task(
     bcc: list[str] | None = None,
     attachments: list[dict[str, Any]] | None = None,
     apply_branding: bool = True,
+    platform_only: bool = False,
 ) -> dict[str, Any]:
     """
     Send a single email asynchronously.
@@ -44,6 +45,9 @@ def send_email_task(
         bcc: BCC recipients (optional)
         attachments: Email attachments (optional)
         apply_branding: Whether to wrap content in branded template (default: True)
+        platform_only: Send through the platform's e-mail configuration only, never the tenant's own
+            integration (default: False). For mail the tenant must not be able to read, such as
+            confirmation links.
 
     Returns:
         dict: Result of email sending operation
@@ -96,6 +100,7 @@ def send_email_task(
                     from_name=from_name,
                     tenant_id=uuid.UUID(tenant_id) if tenant_id else None,
                     attachments=decoded_attachments,
+                    platform_only=platform_only,
                 )
 
                 if result.get("success"):

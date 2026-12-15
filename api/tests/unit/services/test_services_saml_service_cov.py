@@ -25,7 +25,7 @@ def _config(**overrides):
     values = {
         "tenant_id": uuid4(),
         "sp_entity_id": "https://sp.example.com/metadata",
-        "acs_url": "https://sp.example.com/acs",
+        "acs_url": "https://sp.example.com/saml/acs",
         "idp_metadata_xml": None,
         "idp_metadata_url": "https://idp.example.com/metadata",
         "email_attribute": None,
@@ -63,7 +63,27 @@ def saml(monkeypatch):
     monkeypatch.setattr(mod, "OneLogin_Saml2_Auth", auth_cls, raising=False)
     monkeypatch.setattr(mod, "OneLogin_Saml2_Settings", settings_cls, raising=False)
     monkeypatch.setattr(mod, "_get_sp_base_url", lambda: "https://sp.example.com")
-    return SimpleNamespace(auth_cls=auth_cls, settings_cls=settings_cls)
+    # IdP metadata download/parsing and the pending sign-in store are covered with the real
+    # library in tests/unit/test_sec3_pass3_saml.py; here they are stand-ins.
+    parse = MagicMock(name="_parse_idp_metadata", return_value={"entityId": "idp"})
+    fetch = AsyncMock(name="_fetch_idp_metadata", return_value="<fetched/>")
+    remember = AsyncMock(name="_remember_login_request", return_value="NONCE")
+    consume = AsyncMock(name="_consume_login_request", return_value="REQ1")
+    bound = MagicMock(name="_require_answer_to_request")
+    monkeypatch.setattr(mod, "_parse_idp_metadata", parse)
+    monkeypatch.setattr(mod, "_fetch_idp_metadata", fetch)
+    monkeypatch.setattr(mod, "_remember_login_request", remember)
+    monkeypatch.setattr(mod, "_consume_login_request", consume)
+    monkeypatch.setattr(mod, "_require_answer_to_request", bound)
+    return SimpleNamespace(
+        auth_cls=auth_cls,
+        settings_cls=settings_cls,
+        parse=parse,
+        fetch=fetch,
+        remember=remember,
+        consume=consume,
+        bound=bound,
+    )
 
 
 class TestHelpers:
@@ -120,11 +140,18 @@ class TestConfigLookup:
 
 
 class TestGetSettings:
-    def test_remote_metadata_url(self, saml):
+    async def test_remote_metadata_url(self, saml):
         config = _config()
 
-        settings = SAMLService.get_settings(config)
+        # The document is downloaded by load_settings; get_settings itself never fetches
+        with pytest.raises(HTTPException) as exc:
+            SAMLService.get_settings(config)
+        assert exc.value.status_code == 500
 
+        settings = await SAMLService.load_settings(config)
+
+        saml.fetch.assert_awaited_once_with(config, refresh=False)
+        saml.parse.assert_called_once_with("<fetched/>")
         assert settings["strict"] is True
         assert settings["sp"]["entityId"] == config.sp_entity_id
         assert settings["sp"]["assertionConsumerService"]["url"] == config.acs_url
@@ -132,18 +159,28 @@ class TestGetSettings:
             f"https://sp.example.com/console/api/auth/saml/{config.tenant_id}/slo"
         )
         assert settings["security"]["wantAssertionsSigned"] is True
-        assert settings["remote"] == {"metadataUrl": config.idp_metadata_url}
-        assert settings["idp"]["entityId"] == ""
+        # python3-saml is never asked to download anything itself
+        assert "remote" not in settings
+        assert settings["idp"] == {"entityId": "idp"}
 
-    def test_inline_metadata_xml_preferred(self, saml):
-        saml.settings_cls.parse_remote_metadata.return_value = {"entityId": "idp"}
+    async def test_inline_metadata_xml_preferred(self, saml):
         config = _config(idp_metadata_xml="<xml/>")
 
-        settings = SAMLService.get_settings(config)
+        settings = await SAMLService.load_settings(config)
 
         assert settings["idp"] == {"entityId": "idp"}
         assert "remote" not in settings
-        saml.settings_cls.parse_remote_metadata.assert_called_once_with(b"<xml/>")
+        saml.parse.assert_called_once_with("<xml/>")
+        saml.fetch.assert_not_awaited()
+        assert SAMLService.get_settings(config)["idp"] == {"entityId": "idp"}
+
+    def test_unusable_metadata_is_server_error(self, saml):
+        saml.parse.side_effect = ValueError("the metadata has no signing certificate")
+
+        with pytest.raises(HTTPException) as exc:
+            SAMLService.get_settings(_config(idp_metadata_xml="<xml/>"))
+        assert exc.value.status_code == 500
+        assert "no signing certificate" in exc.value.detail
 
     def test_missing_idp_metadata_is_server_error(self, saml):
         with pytest.raises(HTTPException) as exc:
@@ -169,9 +206,14 @@ class TestInitiateSso:
         saml.auth_cls.return_value.login.return_value = "https://idp.example.com/sso?SAMLRequest=x"
         config = _config()
 
-        url = await SAMLService.initiate_sso(_db(config), config.tenant_id, relay_state="/dash")
+        saml.auth_cls.return_value.get_last_request_id.return_value = "REQ1"
+
+        url, nonce = await SAMLService.initiate_sso(_db(config), config.tenant_id, relay_state="/dash")
 
         assert url == "https://idp.example.com/sso?SAMLRequest=x"
+        # the request is remembered for the browser that receives the nonce
+        assert nonce == "NONCE"
+        saml.remember.assert_awaited_once_with(config.tenant_id, "REQ1")
         request_data = saml.auth_cls.call_args.args[0]
         assert request_data["http_host"] == "sp.example.com"
         assert request_data["https"] == "on"
@@ -209,14 +251,32 @@ class TestProcessResponse:
         config = _config()
 
         with patch.object(mod, "_reject_replayed_assertion", AsyncMock()) as replay:
-            result = await SAMLService.process_response(_db(config), config.tenant_id, "b64")
+            result = await SAMLService.process_response(_db(config), config.tenant_id, "b64", login_nonce="NONCE")
 
         assert result == {"email": "user@example.com", "name": "User", "attributes": {}}
         replay.assert_awaited_once_with(config.tenant_id, auth)
-        auth.process_response.assert_called_once_with()
+        # validated as the answer to the request this browser's cookie selects
+        saml.consume.assert_awaited_once_with(config.tenant_id, "NONCE")
+        auth.process_response.assert_called_once_with(request_id="REQ1")
+        saml.bound.assert_called_once_with(auth, "REQ1", config)
         request_data = saml.auth_cls.call_args.args[0]
         assert request_data["post_data"] == {"SAMLResponse": "b64"}
-        assert request_data["script_name"] == config.acs_url
+        # the URL the library compares the response's Destination with is the configured ACS
+        assert (request_data["https"], request_data["http_host"], request_data["script_name"]) == (
+            "on",
+            "sp.example.com",
+            "/saml/acs",
+        )
+
+    async def test_no_pending_sign_in_is_refused_before_parsing(self, saml):
+        saml.consume.side_effect = HTTPException(status_code=400, detail="not started in this browser")
+        config = _config()
+
+        with pytest.raises(HTTPException) as exc:
+            await SAMLService.process_response(_db(config), config.tenant_id, "b64")
+        assert exc.value.status_code == 400
+        saml.consume.assert_awaited_once_with(config.tenant_id, None)
+        saml.auth_cls.assert_not_called()
 
     async def test_uses_configured_attributes(self, saml):
         attributes = {"mail": ["Ann@Example.com"], "cn": ["Ann Lee"]}

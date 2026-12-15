@@ -25,6 +25,7 @@ def db():
     session = MagicMock()
     session.execute = AsyncMock(return_value=_result(None))
     session.commit = AsyncMock()
+    session.flush = AsyncMock()
     session.refresh = AsyncMock()
     return session
 
@@ -139,31 +140,34 @@ class TestConstructWebhookEvent:
 
 
 class TestWebhookIdempotency:
-    def test_new_event_sets_key_with_ttl(self, service):
+    """The claim / done / release cycle itself is covered in tests/unit/test_sec3_pass3_stripe_ratelimit.py."""
+
+    async def test_new_event_is_claimed_with_a_short_ttl(self, service):
         redis = MagicMock()
-        redis.setnx.return_value = True
-        with patch("src.config.redis.get_redis", return_value=redis):
-            assert service._check_webhook_idempotency("evt_1") is True
-        redis.setnx.assert_called_once_with("stripe_webhook_event:evt_1", "1")
-        redis.expire.assert_called_once_with("stripe_webhook_event:evt_1", 86400)
+        redis.set = AsyncMock(return_value=True)
+        with patch.object(mod, "get_redis_async", return_value=redis):
+            state, claim = await service._claim_webhook_event("evt_1")
+        assert state == "claimed"
+        assert claim.startswith("processing:")
+        redis.set.assert_awaited_once_with("stripe_webhook_event:evt_1", claim, nx=True, ex=120)
 
-    def test_duplicate_event(self, service):
+    async def test_finished_event_is_reported_done(self, service):
         redis = MagicMock()
-        redis.setnx.return_value = False
-        with patch("src.config.redis.get_redis", return_value=redis):
-            assert service._check_webhook_idempotency("evt_1") is False
-        redis.expire.assert_not_called()
+        redis.set = AsyncMock(return_value=None)
+        redis.get = AsyncMock(return_value=b"done")
+        with patch.object(mod, "get_redis_async", return_value=redis):
+            assert await service._claim_webhook_event("evt_1") == ("done", None)
 
-    def test_redis_unavailable_allows_processing(self, service):
-        with patch("src.config.redis.get_redis", return_value=None):
-            assert service._check_webhook_idempotency("evt_1") is True
+    async def test_redis_unavailable_is_reported(self, service):
+        with patch.object(mod, "get_redis_async", return_value=None):
+            assert await service._claim_webhook_event("evt_1") == ("unavailable", None)
 
-    def test_redis_error_allows_processing(self, service):
-        with patch("src.config.redis.get_redis", side_effect=RuntimeError("down")):
-            assert service._check_webhook_idempotency("evt_1") is True
+    async def test_redis_error_is_reported(self, service):
+        with patch.object(mod, "get_redis_async", side_effect=RuntimeError("down")):
+            assert await service._claim_webhook_event("evt_1") == ("unavailable", None)
 
     async def test_duplicate_event_is_acknowledged_without_handling(self, service):
-        service._check_webhook_idempotency = MagicMock(return_value=False)
+        service._claim_webhook_event = AsyncMock(return_value=("done", None))
         service._handle_subscription_deleted = AsyncMock()
         event = {"id": "evt_1", "type": "customer.subscription.deleted", "data": {"object": {"id": "sub"}}}
 
@@ -171,7 +175,7 @@ class TestWebhookIdempotency:
         service._handle_subscription_deleted.assert_not_awaited()
 
     async def test_unhandled_event_type_is_acknowledged(self, service, db):
-        service._check_webhook_idempotency = MagicMock(return_value=True)
+        service._claim_webhook_event = AsyncMock(return_value=("claimed", "processing:x"))
         assert await service.handle_webhook_event({"id": "evt_2", "type": "charge.refunded", "data": {}}) is True
         db.execute.assert_not_awaited()
 

@@ -45,6 +45,42 @@ async def _forget_cached_membership(account_id, tenant_id) -> None:
         logger.warning(f"Could not clear cached membership of {account_id} in {tenant_id}: {exc}")
 
 
+async def revoke_member_api_keys(db: AsyncSession, tenant_id, account_id) -> list:
+    """Switch off the tenant's API keys this account created, as part of ending its membership.
+
+    A member can copy any key they create. If the keys stayed valid, removing the member would close the
+    dashboard to them and leave the API open. Not committed here: the caller commits it with the removal,
+    so a removal never succeeds while the keys stay active. Returns the keys switched off.
+    """
+    from ..agent_api.api_key_service import AgentApiKeyService
+
+    account_uuid = account_id if isinstance(account_id, UUID) else UUID(str(account_id))
+    return await AgentApiKeyService.revoke_keys_created_by(db, tenant_id, account_uuid)
+
+
+def _record_member_removed(tenant_id, actor_id, account_id, revoked_keys) -> None:
+    """Write the removal, and the keys it switched off, to the tenant's activity log. Never raises."""
+    try:
+        from ..activity.activity_log_service import ActivityLogService
+
+        account_uuid = account_id if isinstance(account_id, UUID) else UUID(str(account_id))
+        ActivityLogService.queue_activity(
+            tenant_id=tenant_id,
+            account_id=actor_id or account_uuid,
+            action="team.member_removed",
+            resource_type="account",
+            resource_id=account_uuid,
+            details={
+                "removed_account_id": str(account_uuid),
+                "revoked_api_keys": [
+                    {"id": str(key.id), "name": key.key_name, "key_prefix": key.key_prefix} for key in revoked_keys
+                ],
+            },
+        )
+    except Exception:
+        logger.warning("Could not record the removal of a team member in the activity log", exc_info=True)
+
+
 # System role (roles table) that carries the permissions of each membership role
 _SYSTEM_ROLE_NAMES = {"OWNER": "owner", "ADMIN": "admin", "EDITOR": "editor", "NORMAL": "member"}
 
@@ -262,8 +298,11 @@ class TeamService:
             raise ValueError("Team member not found")
 
         await self.db.delete(member)
+        # Same transaction as the removal: the keys this member created (and may have copied) stop working too
+        revoked_keys = await revoke_member_api_keys(self.db, tenant_id, account_id)
         await self.db.commit()
         await _forget_cached_membership(account_id, tenant_id)
+        _record_member_removed(tenant_id, actor_id, account_id, revoked_keys)
 
     async def get_pending_invitations(self, tenant_id: UUID) -> list[TeamInvitation]:
         """Get pending invitations for a tenant.
@@ -685,7 +724,11 @@ class TeamService:
             return False
 
         await self.db.delete(membership)
+        # Same rules as remove_team_member: the member's keys go with the membership, and so does the cached answer
+        revoked_keys = await revoke_member_api_keys(self.db, tenant_id, account_id)
         await self.db.commit()
+        await _forget_cached_membership(account_id, tenant_id)
+        _record_member_removed(tenant_id, None, account_id, revoked_keys)
 
         return True
 

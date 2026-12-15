@@ -411,7 +411,10 @@ class TestAutonomousApprovalChannel:
             approval_channel="whatsapp",
             approval_channel_config={"bot_id": str(bot_id), "to_phone": "15550001"},
         )
-        with patch.object(mod, "_task_to_status", return_value={"enabled": True}):
+        with (
+            patch.object(mod, "_task_to_status", return_value={"enabled": True}),
+            patch.object(mod, "_enforce_scheduled_task_limit", AsyncMock()),  # the plan allows another schedule
+        ):
             await mod.create_autonomous_config("bot", body, TENANT, SimpleNamespace(id=uuid.uuid4()), db, None)
 
         created = db.add.call_args.args[0]

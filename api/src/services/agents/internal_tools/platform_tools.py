@@ -57,6 +57,27 @@ def _require_tenant_admin(func):
     return wrapper
 
 
+async def _plan_refusal(runtime_context: Any, resource_type: str | None, feature: str | None = None) -> str | None:
+    """Return why the tenant's plan does not allow creating this resource, or None when it does.
+
+    Plan limits are applied to the REST API by a middleware keyed on the request path. A tool creates the same
+    rows without going through that path, so each creating tool asks the same service for the same limit and
+    feature; otherwise chatting with the agent would be a way around the plan. An unexpected error refuses.
+    """
+    from src.services.billing.plan_restriction_service import PlanRestrictionError, PlanRestrictionService
+
+    try:
+        await PlanRestrictionService(runtime_context.db_session).enforce_creation(
+            UUID(str(runtime_context.tenant_id)), resource_type, feature
+        )
+    except PlanRestrictionError as e:
+        return str(e)
+    except Exception:
+        logger.warning("Plan check failed for %s", resource_type or feature, exc_info=True)
+        return "Unable to verify your plan. Please try again later."
+    return None
+
+
 IMAGE_GENERATION_CATEGORY = "image_generation"
 
 IMAGE_PROVIDER_DEFAULT_MODELS: dict[str, str] = {
@@ -1632,6 +1653,11 @@ async def platform_create_knowledge_base(
 
         db = runtime_context.db_session
 
+        # Same limit and feature as POST /api/v1/knowledge-bases
+        refusal = await _plan_refusal(runtime_context, "knowledge_base", "knowledge_bases")
+        if refusal:
+            return {"success": False, "message": refusal}
+
         try:
             embedding_provider_enum = EmbeddingProvider(embedding_provider.strip().upper())
         except ValueError:
@@ -1861,6 +1887,11 @@ async def platform_create_mcp_server(
 
         db = runtime_context.db_session
         normalized_transport = transport_type.strip().lower()
+
+        # Same limit and feature as POST /api/v1/mcp/servers
+        refusal = await _plan_refusal(runtime_context, "mcp_server", "mcp_servers")
+        if refusal:
+            return {"success": False, "message": refusal}
 
         # Same policy as the MCP servers API: HTTP only, and the URL must pass the SSRF checks.
         from fastapi import HTTPException
@@ -2114,6 +2145,10 @@ async def platform_set_agent_autonomous(
             task.is_active = is_active
             task.config = cfg
         else:
+            # A new schedule counts against the plan like one made through POST /api/v1/scheduled-tasks
+            refusal = await _plan_refusal(runtime_context, "scheduled_task")
+            if refusal:
+                return {"success": False, "message": refusal}
             task = ScheduledTask(
                 id=uuid.uuid4(),
                 tenant_id=tenant_id,
@@ -2591,6 +2626,11 @@ async def platform_create_slack_bot(
         agent = await _resolve_target_agent(db, agent_name, tenant_id)
         if not agent:
             return {"success": False, "message": f"Agent '{agent_name}' not found"}
+
+        # Same limit as POST /api/v1/slack-bots
+        refusal = await _plan_refusal(runtime_context, "slack_bot")
+        if refusal:
+            return {"success": False, "message": refusal}
 
         manager = SlackBotManager(db)
         slack_bot = await manager.create_bot(

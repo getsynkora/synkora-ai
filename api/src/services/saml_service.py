@@ -10,17 +10,17 @@ Wraps the python3-saml (OneLogin) library to provide:
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 import os
+import secrets
 import uuid
-from typing import TYPE_CHECKING
+from urllib.parse import urlparse
 
 from fastapi import HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
-
-if TYPE_CHECKING:
-    pass
 
 logger = logging.getLogger(__name__)
 
@@ -61,6 +61,113 @@ def _get_sp_base_url() -> str:
     except Exception:
         pass
     return os.getenv("APP_BASE_URL", "http://localhost:5001").rstrip("/")
+
+
+_HTTP_REDIRECT = "urn:oasis:names:tc:SAML:2.0:bindings:HTTP-Redirect"
+_BEARER = "urn:oasis:names:tc:SAML:2.0:cm:bearer"
+
+_METADATA_CACHE_PREFIX = "saml_idp_metadata:"
+_METADATA_CACHE_TTL = 600
+_METADATA_MAX_BYTES = 1024 * 1024
+
+
+def _request_data(url: str, post_data: dict | None = None) -> dict:
+    """python3-saml's view of the request, built from the URL the IdP addresses.
+
+    The library compares a response's Destination with this URL, so it has to be the
+    configured one and not whatever host a proxy happened to forward.
+    """
+    parsed = urlparse(url)
+    return {
+        "https": "on" if parsed.scheme == "https" else "off",
+        "http_host": parsed.netloc,
+        "script_name": parsed.path or "/",
+        "get_data": {},
+        "post_data": post_data or {},
+    }
+
+
+def _parse_idp_metadata(metadata_xml: str | bytes) -> dict:
+    """Turn IdP metadata XML into the `idp` block of the python3-saml settings.
+
+    Raises:
+        ValueError: when the document does not describe an IdP this SP can sign in with.
+    """
+    from onelogin.saml2.idp_metadata_parser import OneLogin_Saml2_IdPMetadataParser
+
+    try:
+        parsed = OneLogin_Saml2_IdPMetadataParser.parse(
+            metadata_xml, required_sso_binding=_HTTP_REDIRECT, required_slo_binding=_HTTP_REDIRECT
+        )
+    except Exception as exc:
+        raise ValueError("the document is not valid SAML metadata") from exc
+
+    idp = parsed.get("idp") or {}
+    if not idp.get("entityId"):
+        raise ValueError("the metadata has no identity provider (IDPSSODescriptor)")
+    sso_url = (idp.get("singleSignOnService") or {}).get("url") or ""
+    if urlparse(sso_url).scheme not in ("http", "https"):
+        raise ValueError("the metadata has no HTTP-Redirect single sign-on address")
+    # Without a signing certificate no assertion could ever be verified
+    if not idp.get("x509cert") and not (idp.get("x509certMulti") or {}).get("signing"):
+        raise ValueError("the metadata has no signing certificate")
+    return idp
+
+
+async def _fetch_idp_metadata(saml_config, *, refresh: bool = False) -> str:
+    """Download the IdP metadata document named in the config.
+
+    SECURITY: the address is chosen by a workspace owner, so it is fetched like any other
+    untrusted public URL (HTTPS only, no private or loopback destinations, size-bounded)
+    and never with the SAML library's own unguarded downloader. The document is cached
+    briefly so the public sign-in endpoints cannot be used to make this server fetch it
+    on every request.
+    """
+    url = saml_config.idp_metadata_url
+    cache_key = f"{_METADATA_CACHE_PREFIX}{saml_config.tenant_id}:{hashlib.sha256(url.encode()).hexdigest()}"
+
+    redis = None
+    try:
+        from src.config.redis import get_redis_async
+
+        redis = get_redis_async()
+        if redis is not None and not refresh:
+            cached = await redis.get(cache_key)
+            if cached:
+                return cached.decode() if isinstance(cached, bytes) else cached
+    except Exception as exc:
+        logger.warning("SAML metadata cache unavailable: %s", exc)
+        redis = None
+
+    try:
+        from src.services.security.public_http import fetch_public_url
+
+        response = await fetch_public_url(url, timeout=10, max_bytes=_METADATA_MAX_BYTES, https_only=True)
+        if response.status_code != 200:
+            raise ValueError(f"HTTP {response.status_code}")
+        metadata_xml = response.text
+    except Exception as exc:
+        logger.warning("SAML IdP metadata could not be loaded for tenant %s: %s", saml_config.tenant_id, exc)
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="The identity provider metadata URL could not be loaded",
+        ) from exc
+
+    # Only a usable document is cached
+    try:
+        _parse_idp_metadata(metadata_xml)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"The identity provider metadata URL is not usable: {exc}",
+        ) from exc
+
+    if redis is not None:
+        try:
+            await redis.set(cache_key, metadata_xml, ex=_METADATA_CACHE_TTL)
+        except Exception as exc:
+            logger.warning("SAML metadata cache unavailable: %s", exc)
+    return metadata_xml
 
 
 # ---------------------------------------------------------------------------
@@ -109,12 +216,52 @@ class SAMLService:
     # ------------------------------------------------------------------
 
     @staticmethod
-    def get_settings(saml_config) -> dict:
+    async def load_settings(saml_config, *, refresh: bool = False) -> dict:
+        """
+        Build the python3-saml settings for a SAMLConfig, downloading the IdP metadata
+        first when the config names a URL instead of carrying the XML.
+        """
+        _require_saml()
+
+        metadata_xml = None
+        if not getattr(saml_config, "idp_metadata_xml", None) and getattr(saml_config, "idp_metadata_url", None):
+            metadata_xml = await _fetch_idp_metadata(saml_config, refresh=refresh)
+        return SAMLService.get_settings(saml_config, metadata_xml)
+
+    @staticmethod
+    async def check_config(saml_config) -> None:
+        """
+        Refuse a config that could not sign anyone in, before it is saved.
+
+        A workspace can require SAML for every member, so a config that only fails at
+        sign-in time would lock the workspace out.
+
+        Raises:
+            HTTPException 422 with the reason
+        """
+        _require_saml()
+
+        try:
+            saml_settings = await SAMLService.load_settings(saml_config, refresh=True)
+            OneLogin_Saml2_Settings(saml_settings)
+        except HTTPException as exc:
+            if exc.status_code == status.HTTP_503_SERVICE_UNAVAILABLE:
+                raise
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=exc.detail) from exc
+        except Exception as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"SAML configuration is not valid: {exc}",
+            ) from exc
+
+    @staticmethod
+    def get_settings(saml_config, idp_metadata_xml: str | None = None) -> dict:
         """
         Build the python3-saml settings dict from a SAMLConfig record.
 
-        IdP metadata can be provided as a URL (resolved lazily by python3-saml)
-        or as raw XML embedded in the config record.
+        The IdP block comes from the metadata XML stored in the config, or from
+        `idp_metadata_xml` when the config names a metadata URL: the caller downloads
+        that document (see `load_settings`), this function never makes a request.
         """
         _require_saml()
 
@@ -156,25 +303,21 @@ class SAMLService:
         }
 
         # IdP block — prefer inline XML so no outbound HTTP is needed at auth time
-        if saml_config.idp_metadata_xml:
-            # Parse raw XML into the dict python3-saml expects
-            idp_data = OneLogin_Saml2_Settings.parse_remote_metadata(saml_config.idp_metadata_xml.encode("utf-8"))
-            saml_settings["idp"] = idp_data
-        elif saml_config.idp_metadata_url:
-            # python3-saml will fetch and parse the URL when loading settings
-            saml_settings["idp"] = {
-                "entityId": "",
-                "singleSignOnService": {"url": "", "binding": ""},
-                "x509cert": "",
-            }
-            saml_settings["remote"] = {
-                "metadataUrl": saml_config.idp_metadata_url,
-            }
-        else:
+        metadata_xml = saml_config.idp_metadata_xml or idp_metadata_xml
+        if not metadata_xml:
+            detail = (
+                "SAML IdP metadata has not been loaded from idp_metadata_url"
+                if saml_config.idp_metadata_url
+                else "SAML config has neither idp_metadata_url nor idp_metadata_xml"
+            )
+            raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=detail)
+        try:
+            saml_settings["idp"] = _parse_idp_metadata(metadata_xml)
+        except ValueError as exc:
             raise HTTPException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail="SAML config has neither idp_metadata_url nor idp_metadata_xml",
-            )
+                detail=f"SAML IdP metadata is not usable: {exc}",
+            ) from exc
 
         return saml_settings
 
@@ -187,9 +330,9 @@ class SAMLService:
         db: AsyncSession,
         tenant_id: uuid.UUID,
         relay_state: str | None = None,
-    ) -> str:
+    ) -> tuple[str, str]:
         """
-        Build and return the IdP SSO redirect URL for the given tenant.
+        Build the IdP SSO redirect URL for the given tenant and remember the request.
 
         Args:
             db: Async DB session
@@ -197,7 +340,8 @@ class SAMLService:
             relay_state: Optional opaque relay state passed through the IdP
 
         Returns:
-            URL string to redirect the browser to
+            (URL to redirect the browser to, nonce to set as this browser's login cookie).
+            The response is only accepted from a browser that presents the nonce.
         """
         _require_saml()
 
@@ -208,19 +352,11 @@ class SAMLService:
                 detail="SAML SSO is not configured for this tenant",
             )
 
-        saml_settings = SAMLService.get_settings(saml_config)
-        auth = OneLogin_Saml2_Auth(
-            # python3-saml needs a request dict; minimal version for redirect-only
-            {
-                "https": "on",
-                "http_host": _get_sp_base_url().split("//")[-1],
-                "script_name": "/",
-                "get_data": {},
-                "post_data": {},
-            },
-            old_settings=saml_settings,
-        )
-        return auth.login(return_to=relay_state)
+        saml_settings = await SAMLService.load_settings(saml_config)
+        auth = OneLogin_Saml2_Auth(_request_data(saml_config.acs_url), old_settings=saml_settings)
+        sso_url = auth.login(return_to=relay_state)
+        login_nonce = await _remember_login_request(tenant_id, auth.get_last_request_id())
+        return sso_url, login_nonce
 
     @staticmethod
     async def process_response(
@@ -228,21 +364,29 @@ class SAMLService:
         tenant_id: uuid.UUID,
         saml_response: str,
         relay_state: str | None = None,
+        login_nonce: str | None = None,
     ) -> dict:
         """
         Validate a SAML response POSTed to the ACS endpoint.
+
+        SECURITY: a response is accepted only as the answer to a sign-in this browser
+        started. Otherwise a member could take a response issued for their own account and
+        have someone else's browser submit it, signing that person in to the member's
+        account. This also means the IdP cannot start a sign-in on its own.
 
         Args:
             db: Async DB session
             tenant_id: Tenant being authenticated
             saml_response: Base64-encoded SAMLResponse POST parameter
             relay_state: Relay state from the POST parameter
+            login_nonce: Value of the login cookie the sign-in step set in this browser
 
         Returns:
             Dict with keys: email, name, attributes
 
         Raises:
-            HTTPException 401 if the assertion is invalid
+            HTTPException 400 if this browser has no pending sign-in for the tenant,
+            401 if the assertion is invalid
         """
         _require_saml()
 
@@ -253,19 +397,14 @@ class SAMLService:
                 detail="SAML SSO is not configured for this tenant",
             )
 
-        saml_settings = SAMLService.get_settings(saml_config)
+        # Single use: taken before anything is parsed, so a refused response cannot be retried
+        request_id = await _consume_login_request(tenant_id, login_nonce)
 
-        sp_host = _get_sp_base_url().split("//")[-1]
-        request_data = {
-            "https": "on",
-            "http_host": sp_host,
-            "script_name": saml_config.acs_url,
-            "get_data": {},
-            "post_data": {"SAMLResponse": saml_response},
-        }
+        saml_settings = await SAMLService.load_settings(saml_config)
+        request_data = _request_data(saml_config.acs_url, {"SAMLResponse": saml_response})
 
         auth = OneLogin_Saml2_Auth(request_data, old_settings=saml_settings)
-        auth.process_response()
+        auth.process_response(request_id=request_id)
 
         errors = auth.get_errors()
         if errors:
@@ -283,6 +422,7 @@ class SAMLService:
                 detail="SAML authentication failed",
             )
 
+        _require_answer_to_request(auth, request_id, saml_config)
         await _reject_replayed_assertion(tenant_id, auth)
 
         attributes: dict = auth.get_attributes()
@@ -345,7 +485,7 @@ class SAMLService:
             from onelogin.saml2.utils import OneLogin_Saml2_Utils
             from onelogin.saml2.xml_utils import OneLogin_Saml2_XML
 
-            settings_obj = OneLogin_Saml2_Settings(SAMLService.get_settings(saml_config))
+            settings_obj = OneLogin_Saml2_Settings(await SAMLService.load_settings(saml_config))
             idp = settings_obj.get_idp_data()
             certs = [c for c in [idp.get("x509cert"), *(idp.get("x509certMulti") or {}).get("signing", [])] if c]
             if not certs:
@@ -461,7 +601,7 @@ class SAMLService:
                 detail="SAML SSO is not configured for this tenant",
             )
 
-        saml_settings_dict = SAMLService.get_settings(saml_config)
+        saml_settings_dict = await SAMLService.load_settings(saml_config)
         settings_obj = OneLogin_Saml2_Settings(settings=saml_settings_dict, sp_validation_only=True)
         metadata = settings_obj.get_sp_metadata()
         errors = settings_obj.validate_metadata(metadata)
@@ -477,6 +617,125 @@ class SAMLService:
 # ---------------------------------------------------------------------------
 # Utility
 # ---------------------------------------------------------------------------
+
+
+_LOGIN_REQUEST_PREFIX = "saml_login_request:"
+LOGIN_REQUEST_TTL = 600
+
+
+def _login_request_key(login_nonce: str) -> str:
+    return f"{_LOGIN_REQUEST_PREFIX}{hashlib.sha256(login_nonce.encode()).hexdigest()}"
+
+
+def _login_state_redis():
+    """Pending sign-ins live in Redis; without it no response can be matched, so refuse."""
+    try:
+        from src.config.redis import get_redis_async
+
+        redis = get_redis_async()
+        if redis is None:
+            raise RuntimeError("Redis unavailable")
+        return redis
+    except Exception as exc:
+        logger.error("SAML login state unavailable: %s", exc)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="SSO service temporarily unavailable",
+        ) from exc
+
+
+async def _remember_login_request(tenant_id, request_id: str | None) -> str:
+    """Keep the AuthnRequest ID under a nonce only the browser that started the sign-in holds."""
+    if not request_id:
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to initiate SSO login")
+    login_nonce = secrets.token_urlsafe(32)
+    payload = json.dumps({"tenant_id": str(tenant_id), "request_id": request_id})
+    redis = _login_state_redis()
+    try:
+        await redis.setex(_login_request_key(login_nonce), LOGIN_REQUEST_TTL, payload)
+    except Exception as exc:
+        logger.error("SAML login state unavailable: %s", exc)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="SSO service temporarily unavailable",
+        ) from exc
+    return login_nonce
+
+
+async def _consume_login_request(tenant_id, login_nonce: str | None) -> str:
+    """Return the AuthnRequest ID this browser's sign-in is waiting on, once.
+
+    Raises 400 when the browser presents no login cookie, or one that is unknown, expired,
+    already used, or was issued for another tenant.
+    """
+    refused = HTTPException(
+        status_code=status.HTTP_400_BAD_REQUEST,
+        detail="This sign-in was not started in this browser. Please try again.",
+    )
+    if not login_nonce or not isinstance(login_nonce, str):
+        logger.warning("SAML response refused for tenant %s: no login cookie", tenant_id)
+        raise refused
+
+    redis = _login_state_redis()
+    try:
+        raw = await redis.getdel(_login_request_key(login_nonce))
+    except Exception as exc:
+        logger.error("SAML login state unavailable: %s", exc)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="SSO service temporarily unavailable",
+        ) from exc
+
+    try:
+        pending = json.loads(raw) if raw else {}
+    except ValueError:
+        pending = {}
+    request_id = pending.get("request_id") if isinstance(pending, dict) else None
+    if not request_id or pending.get("tenant_id") != str(tenant_id):
+        logger.warning("SAML response refused for tenant %s: no pending sign-in for this browser", tenant_id)
+        raise refused
+    return request_id
+
+
+def _require_answer_to_request(auth, request_id: str, saml_config) -> None:
+    """Refuse a validated response that is not provably the answer to our request, for us.
+
+    python3-saml only compares InResponseTo, Recipient and Audience when the response
+    carries them, so a response that simply leaves them out would pass. Here they are
+    required. The request ID and recipient are read from the signed assertion, because
+    the outer Response is not necessarily signed and could be rewritten.
+    """
+    refused = HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="SAML response does not answer this sign-in request",
+    )
+    try:
+        from onelogin.saml2.xml_utils import OneLogin_Saml2_XML
+
+        if auth.get_last_response_in_response_to() != request_id:
+            raise ValueError("Response InResponseTo does not match the request")
+
+        # The library has already checked that the document holds exactly one assertion
+        root = OneLogin_Saml2_XML.to_etree(auth.get_last_response_xml())
+        assertion = "/samlp:Response/saml:Assertion"
+
+        confirmations = OneLogin_Saml2_XML.query(
+            root, f"{assertion}/saml:Subject/saml:SubjectConfirmation[@Method='{_BEARER}']/saml:SubjectConfirmationData"
+        )
+        if not any(
+            node.get("InResponseTo") == request_id and node.get("Recipient") == saml_config.acs_url
+            for node in confirmations
+        ):
+            raise ValueError("assertion is not confirmed for this request and recipient")
+
+        audiences = OneLogin_Saml2_XML.query(
+            root, f"{assertion}/saml:Conditions/saml:AudienceRestriction/saml:Audience"
+        )
+        if saml_config.sp_entity_id not in [(node.text or "").strip() for node in audiences]:
+            raise ValueError("assertion is not addressed to this service provider")
+    except Exception as exc:
+        logger.warning("SAML response refused for tenant %s: %s", saml_config.tenant_id, exc)
+        raise refused from None
 
 
 _REPLAY_KEY_PREFIX = "saml_assertion_seen:"

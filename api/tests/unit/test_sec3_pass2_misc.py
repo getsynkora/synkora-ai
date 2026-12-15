@@ -475,9 +475,15 @@ class TestExecuteRoute:
 
         assert exc.value.status_code == 402
         assert exc.value.detail["error_code"] == code.value
-        billing_cls.return_value.validate_chat_request.assert_awaited_once_with(
-            tenant_id=TENANT, model_name="gpt-4o", conversation_id=None, quota_pool="pool-a"
+        billing_cls.return_value.validate_chat_request.assert_awaited_once()
+        kwargs = billing_cls.return_value.validate_chat_request.await_args.kwargs
+        assert (kwargs["tenant_id"], kwargs["model_name"], kwargs["conversation_id"], kwargs["quota_pool"]) == (
+            TENANT,
+            "gpt-4o",
+            None,
+            "pool-a",
         )
+        assert kwargs["agent_id"] == agent.id and kwargs["hold_id"]
         manager.execute_agent.assert_not_awaited()
         deduct.delay.assert_not_called()
 

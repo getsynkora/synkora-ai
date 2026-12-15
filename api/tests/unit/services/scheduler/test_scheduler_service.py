@@ -34,6 +34,8 @@ def scheduler_service(mock_db_session):
 
         # Setup default validator behavior
         service.cron_validator.validate.return_value = {"is_valid": True}
+        # The plan limit has its own tests; here the tenant is within its plan
+        service._enforce_plan_limit = AsyncMock()
 
         yield service
 

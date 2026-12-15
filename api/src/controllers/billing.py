@@ -18,7 +18,7 @@ from src.config.redis import get_redis_async
 from src.core.database import get_async_db
 from src.middleware.auth_middleware import get_current_account, get_current_tenant_id, require_role
 from src.models.agent_pricing import PricingModel
-from src.models.credit_topup import CreditTopup
+from src.models.credit_topup import CreditTopup, TopupStatus
 from src.models.tenant import Account, AccountRole, Tenant, TenantAccountJoin
 from src.services.billing import (
     CreditService,
@@ -28,6 +28,7 @@ from src.services.billing import (
     UsageTrackingService,
 )
 from src.services.billing.quota_service import QuotaService
+from src.services.billing.stripe_service import WebhookDedupeUnavailable, WebhookEventInProgress
 from src.services.integrations.integration_config_service import IntegrationConfigService
 from src.utils.config_helper import get_app_base_url
 
@@ -450,7 +451,18 @@ async def purchase_credit_topup(
 ):
     """Purchase additional credits via Stripe or Paddle Checkout"""
     # Get topup details
-    result = await db.execute(select(CreditTopup).filter(CreditTopup.id == UUID(request.topup_id)))
+    # Only the caller's own, still unpaid top-up can be paid for: the id comes from the client
+    try:
+        topup_uuid = UUID(request.topup_id)
+    except ValueError:
+        raise HTTPException(status_code=404, detail="Credit topup package not found")
+    result = await db.execute(
+        select(CreditTopup).filter(
+            CreditTopup.id == topup_uuid,
+            CreditTopup.tenant_id == tenant_id,
+            CreditTopup.status == TopupStatus.PENDING,
+        )
+    )
     topup = result.scalar_one_or_none()
     if not topup:
         raise HTTPException(status_code=404, detail="Credit topup package not found")
@@ -516,9 +528,9 @@ async def purchase_credit_topup(
 
         checkout_session = await stripe_service.create_topup_checkout_session(
             tenant_id=tenant_id,
-            topup_id=UUID(request.topup_id),
-            credits_amount=topup.credits_amount,
-            price_cents=int(topup.price * 100),
+            topup_id=topup.id,
+            credits_amount=topup.credits,
+            price_cents=int(topup.amount * 100),
             customer_id=customer_id,
             success_url=stripe_success_url,
             cancel_url=cancel_url,
@@ -928,24 +940,33 @@ async def stripe_webhook(request: Request, db: AsyncSession = Depends(get_async_
     if not signature:
         raise HTTPException(status_code=400, detail="Missing stripe-signature header")
 
+    # A bad signature, a malformed body or a timestamp outside the tolerance of Stripe's library (5 minutes, which
+    # is what stops an old captured delivery from being replayed) is the sender's fault: 400.
     try:
-        # Verify and construct event
         event = stripe_service.construct_webhook_event(
             payload=payload, signature=signature, webhook_secret=webhook_secret
         )
-
-        # Handle the event
-        success = await stripe_service.handle_webhook_event(event)
-
-        if success:
-            # Invalidate subscription/balance caches for affected tenant
-            await _invalidate_billing_cache_from_event(event.get("data", {}).get("object", {}))
-            return {"status": "success"}
-        else:
-            raise HTTPException(status_code=500, detail="Failed to handle webhook event")
-
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
+
+    # From here on every failure answers non-2xx so Stripe delivers the event again; the event is only recorded
+    # as handled once its handler has succeeded.
+    try:
+        success = await stripe_service.handle_webhook_event(event)
+    except WebhookEventInProgress:
+        raise HTTPException(status_code=409, detail="Event is already being processed")
+    except WebhookDedupeUnavailable:
+        raise HTTPException(status_code=503, detail="Event cannot be processed right now")
+    except Exception:
+        logger.exception("Stripe webhook handler failed")
+        raise HTTPException(status_code=500, detail="Failed to handle webhook event")
+
+    if not success:
+        raise HTTPException(status_code=500, detail="Failed to handle webhook event")
+
+    # Invalidate subscription/balance caches for affected tenant
+    await _invalidate_billing_cache_from_event(event.get("data", {}).get("object", {}))
+    return {"status": "success"}
 
 
 # Paddle Webhook

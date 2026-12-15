@@ -206,12 +206,17 @@ class TestTokenExchange:
         how the regular email/password /console/api/auth/signin endpoint already behaves.
         """
         test_client, _mock_db = client
+        # The app flow always carries a PKCE challenge; the code is redeemed with its verifier.
+        verifier = "v" * 64
+        challenge = "w1TpKUdYE9hUAcNSeeSRFioHDxfUxuHho_JHAfZ_vDM"  # base64url(sha256(verifier))
 
         with patch(
             "src.controllers.social_auth._consume_exchange_tokens",
-            new=AsyncMock(return_value={"access_token": "at123", "refresh_token": "rt456"}),
+            new=AsyncMock(
+                return_value={"access_token": "at123", "refresh_token": "rt456", "code_challenge": challenge}
+            ),
         ):
-            response = test_client.get("/api/v1/auth/token-exchange?code=abc")
+            response = test_client.get(f"/api/v1/auth/token-exchange?code=abc&code_verifier={verifier}")
 
         assert response.status_code == status.HTTP_200_OK
         body = response.json()

@@ -490,10 +490,12 @@ class TestRefusals:
         )
         h.quota.reserve.assert_not_awaited()
 
-    async def test_billing_precheck_skipped_when_caller_did_it(self):
+    async def test_caller_prechecked_run_only_reserves_credits(self):
         h = Harness()
         await h.run(billing_prechecked=True)
-        h.billing.assert_not_awaited()
+        # The gate is still called (it reserves the run's credits) but told the other checks already ran
+        h.billing.assert_awaited_once()
+        assert h.billing.await_args.kwargs["prechecked"] is True
 
     async def test_exhausted_quota_uses_billing_message(self):
         h = Harness(reserve=ReserveResult.EXHAUSTED)

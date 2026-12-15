@@ -129,6 +129,7 @@ class ApiKeyResponse(BaseModel):
     expires_at: datetime | None = Field(None, description="Expiration date")
     last_used_at: datetime | None = Field(None, description="Last used timestamp")
     total_requests: int = Field(0, description="Total number of requests")
+    created_by: UUID | None = Field(None, description="Account that created or last regenerated the key")
     created_at: datetime = Field(..., description="Creation timestamp")
     updated_at: datetime = Field(..., description="Last update timestamp")
 

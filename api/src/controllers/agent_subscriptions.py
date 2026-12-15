@@ -184,9 +184,15 @@ def _confirm_signature(subscription_id: str, email: str, expires: int) -> str:
     return hmac.new(key, f"{subscription_id}|{email}|{expires}".encode(), hashlib.sha256).hexdigest()
 
 
+def _confirm_signature_for(subscription: AgentSubscription, expires: int) -> str:
+    # Signed together with the row's unsubscribe token, which is replaced when the address unsubscribes: a
+    # confirmation link from before that cannot switch the reports back on.
+    return _confirm_signature(f"{subscription.id}|{subscription.unsubscribe_token}", subscription.email, expires)
+
+
 def make_confirm_token(subscription: AgentSubscription) -> str:
     expires = int(time.time()) + CONFIRM_TOKEN_TTL_SECONDS
-    return f"{subscription.id}.{expires}.{_confirm_signature(str(subscription.id), subscription.email, expires)}"
+    return f"{subscription.id}.{expires}.{_confirm_signature_for(subscription, expires)}"
 
 
 async def _subscription_for_token(token: str, db: AsyncSession) -> AgentSubscription | None:
@@ -204,7 +210,7 @@ async def _subscription_for_token(token: str, db: AsyncSession) -> AgentSubscrip
     if sub is None:
         return None
     # Bound to the address on the row, so a token stops working if the row is ever reused for another address
-    if not hmac.compare_digest(signature, _confirm_signature(str(sub.id), sub.email, expires)):
+    if not hmac.compare_digest(signature, _confirm_signature_for(sub, expires)):
         return None
     return sub
 
@@ -230,6 +236,13 @@ async def _email_reports_are_paid(agent_id: UUID, db: AsyncSession) -> bool:
     return model != "FREE" and (getattr(pricing, "email_subscription_price_cents", None) or 0) > 0
 
 
+async def _platform_mail_is_configured(db: AsyncSession) -> bool:
+    from src.services.integrations.integration_config_service import IntegrationConfigService
+
+    # tenant_id=None reads the platform's own row only, never a tenant's
+    return await IntegrationConfigService(db).get_active_config(None, "email") is not None
+
+
 def _send_confirmation_email(agent: Agent, sub: AgentSubscription) -> None:
     from src.config.settings import settings
     from src.tasks.email_tasks import send_email_task
@@ -240,6 +253,10 @@ def _send_confirmation_email(agent: Agent, sub: AgentSubscription) -> None:
     agent_name = " ".join(str(agent.agent_name or "this agent").split())[:80]
     send_email_task.delay(
         tenant_id=str(agent.tenant_id),
+        # The link in this mail is the proof that the owner of the address agreed. Sent through the tenant's own
+        # e-mail integration it would reach a mail server the tenant runs, and the tenant could confirm any
+        # address itself and then have the platform mail it reports. So: the platform's mail account only.
+        platform_only=True,
         to_email=sub.email,
         subject=f"Confirm your subscription to {agent_name}",
         html_body=(
@@ -262,6 +279,14 @@ async def request_subscription(agent: Agent, email: str, http_request: Request, 
     if await _email_reports_are_paid(agent.id, db):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN, detail="This agent's reports require a paid subscription"
+        )
+
+    # The confirmation mail may only leave through the platform's mail account. Without one there is no way to
+    # confirm an address that the tenant cannot read, so nothing is recorded and nothing is sent. Checked before
+    # the address is looked up, so the answer is the same for every address.
+    if not await _platform_mail_is_configured(db):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Subscriptions are not available on this server"
         )
 
     result = await db.execute(
@@ -359,6 +384,9 @@ async def unsubscribe(token: str, db: AsyncSession = Depends(get_async_db)):
         )
 
     sub.is_active = False
+    # A new token ends every confirmation link issued so far (they are signed with the old one): only a fresh
+    # confirmation by the owner of the address can subscribe it again.
+    sub.unsubscribe_token = uuid.uuid4()
     await db.commit()
     logger.info(f"Unsubscribed {sub.email} from agent {sub.agent_id} via token")
 

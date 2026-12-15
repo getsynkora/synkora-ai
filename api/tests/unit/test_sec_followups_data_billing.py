@@ -116,7 +116,8 @@ class TestTopupIdempotency:
         await svc._handle_checkout_session_completed({"metadata": metadata})
 
         svc.credit_service.add_credits.assert_awaited_once()
-        assert svc.credit_service.add_credits.await_args.kwargs["amount"] == 500
+        # the top-up row's credits, not the amount the event's metadata claims
+        assert svc.credit_service.add_credits.await_args.kwargs["amount"] == 1000
 
     @pytest.mark.asyncio
     async def test_stripe_skips_already_completed(self):

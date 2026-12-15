@@ -12,6 +12,7 @@ Handles all Stripe payment operations including:
 import asyncio
 import logging
 import os
+import secrets
 from datetime import UTC, datetime
 from decimal import Decimal
 from uuid import UUID
@@ -41,6 +42,14 @@ def _checkout_predates_period(created: int | None, subscription: TenantSubscript
     if period_start.tzinfo is None:
         period_start = period_start.replace(tzinfo=UTC)
     return datetime.fromtimestamp(int(created), UTC) <= period_start
+
+
+class WebhookEventInProgress(Exception):
+    """Another delivery of the same Stripe event is being handled right now; Stripe should retry later."""
+
+
+class WebhookDedupeUnavailable(Exception):
+    """The event cannot be told apart from a repeat and its handler is not safe to run twice; Stripe should retry."""
 
 
 class StripeService:
@@ -132,6 +141,28 @@ class StripeService:
             return credentials.get("agent_subscriptions_webhook_secret") or credentials.get("webhook_secret")
         return None
 
+    async def _current_tenant_subscription(
+        self, tenant_id: UUID, for_update: bool = False
+    ) -> TenantSubscription | None:
+        """
+        The tenant's current subscription row. A tenant can have more than one row (a cancelled one next to its
+        replacement), so pick one in a fixed order instead of failing: the active row first, then the newest.
+        """
+        query = (
+            select(TenantSubscription)
+            .filter(TenantSubscription.tenant_id == tenant_id)
+            .order_by(
+                (TenantSubscription.status == SubscriptionStatus.ACTIVE).desc(),
+                TenantSubscription.created_at.desc(),
+                TenantSubscription.id,
+            )
+            .limit(1)
+        )
+        if for_update:
+            query = query.with_for_update()
+        result = await self.db.execute(query)
+        return result.scalar_one_or_none()  # at most one row: the query is limited to the first
+
     async def _ensure_stripe_configured(self):
         """Ensure Stripe is properly configured before operations"""
         stripe_key = await self._get_stripe_secret_key()
@@ -165,8 +196,7 @@ class StripeService:
 
             # Store customer ID in tenant's subscription record
             # Check if tenant has a subscription record, if not create one
-            result = await self.db.execute(select(TenantSubscription).filter(TenantSubscription.tenant_id == tenant_id))
-            subscription = result.scalar_one_or_none()
+            subscription = await self._current_tenant_subscription(tenant_id)
 
             if subscription:
                 subscription.stripe_customer_id = customer.id
@@ -190,8 +220,7 @@ class StripeService:
             Stripe customer ID
         """
         # Check if customer already exists in subscription record
-        result = await self.db.execute(select(TenantSubscription).filter(TenantSubscription.tenant_id == tenant_id))
-        subscription = result.scalar_one_or_none()
+        subscription = await self._current_tenant_subscription(tenant_id)
 
         if subscription and subscription.stripe_customer_id:
             return subscription.stripe_customer_id
@@ -547,73 +576,96 @@ class StripeService:
         except stripe.error.SignatureVerificationError:
             raise Exception("Invalid signature")
 
-    # SECURITY: Redis key prefix for webhook deduplication
+    # Redis key per Stripe event id. The value is "processing:<nonce>" while a delivery is being handled and
+    # "done" once its handler has succeeded.
     WEBHOOK_DEDUP_PREFIX = "stripe_webhook_event:"
-    # SECURITY: TTL for deduplication keys (24 hours - matches Stripe's retry window)
-    WEBHOOK_DEDUP_TTL = 86400
+    # How long a finished event is remembered. Stripe redelivers an event for up to three days.
+    WEBHOOK_DEDUP_TTL = 3 * 86400
+    # How long a delivery may hold an event. Longer than any handler takes (Stripe gives up on a request well
+    # before this); short enough that an event whose worker died is picked up again by one of the next retries.
+    WEBHOOK_CLAIM_TTL = 120
+    _WEBHOOK_CLAIM_PREFIX = "processing:"
+    # Delete the claim only if it is still ours (it may have expired and been taken by another delivery)
+    _RELEASE_CLAIM_SCRIPT = (
+        "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end"
+    )
 
-    def _check_webhook_idempotency(self, event_id: str) -> bool:
+    # Events whose handler changes nothing when it runs a second time for the same event, so they may be handled
+    # even when Redis cannot tell us whether the event was seen before:
+    # - checkout.session.completed: a top-up is applied once under a lock on its row; a guest agent-access
+    #   purchase is fulfilled once per session; a subscription checkout older than the current period is skipped.
+    # - customer.subscription.*: set the subscription row to the state the event carries.
+    # - invoice.payment_failed: changes nothing.
+    # - payment_intent.succeeded / payment_failed: the same top-up row lock; a completed top-up stays completed.
+    # invoice.payment_succeeded is NOT in this set: a renewal starts a new period and grants the month's credits
+    # every time it runs.
+    _SELF_IDEMPOTENT_EVENTS = frozenset(
+        {
+            "checkout.session.completed",
+            "customer.subscription.created",
+            "customer.subscription.updated",
+            "customer.subscription.deleted",
+            "invoice.payment_failed",
+            "payment_intent.succeeded",
+            "payment_intent.payment_failed",
+        }
+    )
+
+    async def _claim_webhook_event(self, event_id: str) -> tuple[str, str | None]:
         """
-        SECURITY: Check if webhook event has already been processed.
+        Take the event for handling.
 
-        Prevents replay attacks and duplicate processing of billing events.
-
-        Args:
-            event_id: Stripe event ID
-
-        Returns:
-            True if this is a new event, False if already processed
+        Returns (state, claim):
+        - ("claimed", claim): this delivery handles the event and must finish or release the claim.
+        - ("done", None): the event's handler already succeeded; acknowledge and do nothing.
+        - ("in_progress", None): another delivery is handling it right now.
+        - ("unavailable", None): Redis could not be asked.
         """
+        key = f"{self.WEBHOOK_DEDUP_PREFIX}{event_id}"
+        claim = f"{self._WEBHOOK_CLAIM_PREFIX}{secrets.token_hex(8)}"
         try:
-            from src.config.redis import get_redis
-
-            redis = get_redis()
+            redis = get_redis_async()
             if not redis:
-                # SECURITY: Log warning but allow processing if Redis unavailable
-                # Better to risk double-processing than miss payments
-                logger.warning("Redis unavailable for webhook deduplication")
-                return True
-
-            dedup_key = f"{self.WEBHOOK_DEDUP_PREFIX}{event_id}"
-
-            # SECURITY: Use SETNX for atomic check-and-set
-            # Returns True if key was set (new event), False if already exists
-            is_new = redis.setnx(dedup_key, "1")
-
-            if is_new:
-                # Set TTL on the key
-                redis.expire(dedup_key, self.WEBHOOK_DEDUP_TTL)
-                return True
-            else:
-                logger.warning(f"Duplicate webhook event detected: {event_id}")
-                return False
-
+                return "unavailable", None
+            if await redis.set(key, claim, nx=True, ex=self.WEBHOOK_CLAIM_TTL):
+                return "claimed", claim
+            current = await redis.get(key)
+            if isinstance(current, bytes):
+                current = current.decode()
+            if current is None:
+                # The other claim ended between the two calls: try once more, else let Stripe retry
+                if await redis.set(key, claim, nx=True, ex=self.WEBHOOK_CLAIM_TTL):
+                    return "claimed", claim
+                return "in_progress", None
+            if current.startswith(self._WEBHOOK_CLAIM_PREFIX):
+                return "in_progress", None
+            return "done", None
         except Exception as e:
-            logger.warning(f"Error checking webhook idempotency: {e}")
-            # Allow processing on error - better than missing payments
-            return True
+            logger.warning(f"Stripe webhook dedupe unavailable for event {event_id}: {e}")
+            return "unavailable", None
 
-    async def handle_webhook_event(self, event: stripe.Event) -> bool:
-        """
-        Handle Stripe webhook events
+    async def _finish_webhook_event(self, event_id: str) -> None:
+        """Remember the event as handled, so a redelivery is acknowledged without running the handler again."""
+        try:
+            redis = get_redis_async()
+            await redis.set(f"{self.WEBHOOK_DEDUP_PREFIX}{event_id}", "done", ex=self.WEBHOOK_DEDUP_TTL)
+        except Exception as e:
+            # The handler did succeed. The claim expires on its own, and Stripe does not resend an event we
+            # acknowledge.
+            logger.warning(f"Could not record Stripe event {event_id} as handled: {e}")
 
-        SECURITY: Includes idempotency check to prevent replay attacks.
+    async def _release_webhook_event(self, event_id: str, claim: str) -> None:
+        """Give the event back after a failed handler, so Stripe's retry is processed instead of skipped."""
+        try:
+            redis = get_redis_async()
+            await redis.eval(self._RELEASE_CLAIM_SCRIPT, 1, f"{self.WEBHOOK_DEDUP_PREFIX}{event_id}", claim)
+        except Exception as e:
+            # The claim expires after WEBHOOK_CLAIM_TTL; a later retry is processed then
+            logger.warning(f"Could not release Stripe event {event_id}: {e}")
 
-        Args:
-            event: Stripe event object
-
-        Returns:
-            Success status
-        """
-        event_id = event.get("id")
-        event_type = event["type"]
-
-        # SECURITY: Check for duplicate events (replay attack prevention)
-        if event_id and not self._check_webhook_idempotency(event_id):
-            logger.info(f"Skipping duplicate webhook event: {event_id}")
-            return True  # Return True to acknowledge to Stripe
-
-        handlers = {
+    def _webhook_handlers(self) -> dict:
+        """Handler per Stripe event type. A type added here must be classified in _SELF_IDEMPOTENT_EVENTS."""
+        return {
             "checkout.session.completed": self._handle_checkout_session_completed,
             "customer.subscription.created": self._handle_subscription_created,
             "customer.subscription.updated": self._handle_subscription_updated,
@@ -624,11 +676,59 @@ class StripeService:
             "payment_intent.payment_failed": self._handle_payment_intent_failed,
         }
 
-        handler = handlers.get(event_type)
-        if handler:
-            return await handler(event["data"]["object"])
+    async def handle_webhook_event(self, event: stripe.Event) -> bool:
+        """
+        Handle a verified Stripe webhook event, once.
 
-        return True  # Unhandled events are considered successful
+        An event is recorded as handled only after its handler succeeded. Until then a short claim keeps a second
+        delivery of the same event out; a failed handler gives the claim back, so the retry Stripe sends is
+        processed (recording the event before running the handler made a failed checkout unrecoverable).
+
+        Returns:
+            True when the event was handled, or had been handled before (acknowledge with 2xx).
+            False when the handler could not apply it (answer non-2xx so Stripe retries).
+
+        Raises:
+            WebhookEventInProgress: the same event is being handled by another delivery. Answer non-2xx: Stripe
+                retries later and then finds the event either done (acknowledged) or released (processed).
+                Waiting here instead would hold the request and its database connection for no gain.
+            WebhookDedupeUnavailable: Redis is unavailable and this event type is not safe to handle twice.
+        """
+        event_id = event.get("id")
+        event_type = event["type"]
+
+        handler = self._webhook_handlers().get(event_type)
+        if not handler:
+            return True  # Unhandled events are considered successful
+
+        claim: str | None = None
+        if event_id:
+            state, claim = await self._claim_webhook_event(event_id)
+        else:
+            state = "unavailable"  # nothing to tell a repeat by
+
+        if state == "done":
+            logger.info(f"Stripe event {event_id} was already handled; acknowledging")
+            return True
+        if state == "in_progress":
+            raise WebhookEventInProgress(f"Stripe event {event_id} is being handled by another delivery")
+        if state == "unavailable" and event_type not in self._SELF_IDEMPOTENT_EVENTS:
+            # Running a renewal for an event we may have handled already would grant the month twice
+            raise WebhookDedupeUnavailable(f"Cannot check Stripe event {event_id} ({event_type}) for a repeat")
+
+        try:
+            success = await handler(event["data"]["object"])
+        except BaseException:
+            if event_id and claim:
+                await self._release_webhook_event(event_id, claim)
+            raise
+
+        if event_id and claim:
+            if success:
+                await self._finish_webhook_event(event_id)
+            else:
+                await self._release_webhook_event(event_id, claim)
+        return success
 
     # Webhook Event Handlers
 
@@ -743,32 +843,7 @@ class StripeService:
         event_type = metadata.get("type")
 
         if event_type == "credit_topup":
-            topup_id = metadata.get("topup_id")
-            credits_amount = int(metadata.get("credits_amount", 0))
-            tenant_id = UUID(metadata.get("tenant_id"))
-
-            # Update topup status
-            # Lock the topup row so concurrent / duplicate deliveries (e.g. checkout.session.completed and
-            # payment_intent.succeeded for the same purchase) cannot both add credits.
-            result = await self.db.execute(
-                select(CreditTopup).filter(CreditTopup.id == UUID(topup_id)).with_for_update()
-            )
-            topup = result.scalar_one_or_none()
-
-            if topup and topup.status == TopupStatus.COMPLETED:
-                logger.info(f"Credit topup {topup_id} already completed; skipping duplicate webhook")
-            elif topup:
-                # Marked COMPLETED in the same transaction add_credits commits.
-                topup.status = TopupStatus.COMPLETED
-                topup.completed_at = datetime.now(UTC)
-
-                # Add credits to tenant
-                await self.credit_service.add_credits(
-                    tenant_id=tenant_id,
-                    amount=credits_amount,
-                    transaction_type=TransactionType.PURCHASE,
-                    description=f"Credit top-up purchase: {credits_amount} credits",
-                )
+            await self._complete_credit_topup(metadata.get("topup_id"))
 
         elif event_type == "agent_access":
             session_id = session.get("id")
@@ -804,10 +879,7 @@ class StripeService:
 
             # Check if tenant already has a subscription. Locked, so two deliveries of one checkout can't both pass
             # the check below.
-            result = await self.db.execute(
-                select(TenantSubscription).filter(TenantSubscription.tenant_id == tenant_id).with_for_update()
-            )
-            tenant_subscription = result.scalar_one_or_none()
+            tenant_subscription = await self._current_tenant_subscription(tenant_id, for_update=True)
 
             # A checkout is applied once. Applying it starts a new period, so a checkout created before the current
             # period began was either applied already or is older than what the tenant has now: resubmitting it
@@ -846,7 +918,10 @@ class StripeService:
                 )
                 self.db.add(tenant_subscription)
 
-            await self.db.commit()
+            # Not committed here: the new period and the credits it grants are committed together by the renewal
+            # below. Committing the period first meant a failure in the renewal left a paid plan without credits
+            # that no retry could repair, because the check above then sees the checkout as already applied.
+            await self.db.flush()
             await self.db.refresh(tenant_subscription)
 
             # Allocate monthly credits using the subscription ID
@@ -921,34 +996,45 @@ class StripeService:
         metadata = payment_intent.get("metadata", {})
 
         if metadata.get("type") == "credit_topup":
-            topup_id = metadata.get("topup_id")
-            credits_amount = int(metadata.get("credits_amount", 0))
-            tenant_id = UUID(metadata.get("tenant_id"))
-
-            # Update topup status
-            # Lock the topup row so concurrent / duplicate deliveries (e.g. checkout.session.completed and
-            # payment_intent.succeeded for the same purchase) cannot both add credits.
-            result = await self.db.execute(
-                select(CreditTopup).filter(CreditTopup.id == UUID(topup_id)).with_for_update()
-            )
-            topup = result.scalar_one_or_none()
-
-            if topup and topup.status == TopupStatus.COMPLETED:
-                logger.info(f"Credit topup {topup_id} already completed; skipping duplicate webhook")
-            elif topup:
-                # Marked COMPLETED in the same transaction add_credits commits.
-                topup.status = TopupStatus.COMPLETED
-                topup.completed_at = datetime.now(UTC)
-
-                # Add credits to tenant
-                await self.credit_service.add_credits(
-                    tenant_id=tenant_id,
-                    amount=credits_amount,
-                    transaction_type=TransactionType.PURCHASE,
-                    description=f"Credit top-up purchase: {credits_amount} credits",
-                )
+            await self._complete_credit_topup(metadata.get("topup_id"))
 
         return True
+
+    async def _complete_credit_topup(self, topup_id: str | None) -> None:
+        """
+        Complete a paid credit top-up, once.
+
+        The credits and the tenant come from our own top-up row, never from the event's metadata: the metadata
+        only says which row was paid for.
+        """
+        try:
+            topup_uuid = UUID(str(topup_id))
+        except ValueError:
+            logger.warning(f"Stripe credit top-up event without a usable topup_id: {topup_id!r}")
+            return
+
+        # Lock the topup row so concurrent / duplicate deliveries (e.g. checkout.session.completed and
+        # payment_intent.succeeded for the same purchase) cannot both add credits.
+        result = await self.db.execute(select(CreditTopup).filter(CreditTopup.id == topup_uuid).with_for_update())
+        topup = result.scalar_one_or_none()
+
+        if not topup:
+            logger.warning(f"Stripe credit top-up event for unknown topup {topup_id}")
+            return
+        if topup.status == TopupStatus.COMPLETED:
+            logger.info(f"Credit topup {topup_id} already completed; skipping duplicate webhook")
+            return
+
+        # Marked COMPLETED in the same transaction add_credits commits.
+        topup.status = TopupStatus.COMPLETED
+        topup.completed_at = datetime.now(UTC)
+
+        await self.credit_service.add_credits(
+            tenant_id=topup.tenant_id,
+            amount=topup.credits,
+            transaction_type=TransactionType.PURCHASE,
+            description=f"Credit top-up purchase: {topup.credits} credits",
+        )
 
     async def _handle_payment_intent_failed(self, payment_intent: dict) -> bool:
         """Handle payment_intent.payment_failed event"""
@@ -961,7 +1047,9 @@ class StripeService:
             result = await self.db.execute(select(CreditTopup).filter(CreditTopup.id == UUID(topup_id)))
             topup = result.scalar_one_or_none()
 
-            if topup:
+            # A completed top-up stays completed: a late or repeated failure event must not reopen it, or the
+            # next success event would add the credits a second time.
+            if topup and topup.status != TopupStatus.COMPLETED:
                 topup.status = TopupStatus.FAILED
                 await self.db.commit()
 

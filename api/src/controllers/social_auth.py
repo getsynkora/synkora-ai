@@ -141,8 +141,10 @@ async def _consume_exchange_tokens(code: str) -> dict[str, str] | None:
 
 _MOBILE_CALLBACK_HOST = "auth-callback"
 
-# PKCE (RFC 7636) code_challenge / code_verifier: 43-128 unreserved characters
+# PKCE (RFC 7636) code_verifier: 43-128 unreserved characters
 _PKCE_VALUE_RE = re.compile(r"^[A-Za-z0-9\-._~]{43,128}$")
+# An S256 code_challenge is base64url text without padding
+_PKCE_CHALLENGE_RE = re.compile(r"^[A-Za-z0-9\-_]{43,128}$")
 
 # SECURITY (login CSRF): the OAuth `state` is bound to the browser that started the flow
 # through this HttpOnly cookie; the callback only accepts a state whose nonce it can present.
@@ -168,12 +170,12 @@ def _is_mobile_redirect(redirect_url: str) -> bool:
 
 
 def _validated_code_challenge(code_challenge: str | None, method: str | None) -> str | None:
-    """Validate an optional PKCE challenge supplied at /login. Only S256 is accepted."""
+    """Validate the PKCE challenge supplied at /login (required for the mobile flow). Only S256 is accepted."""
     if not code_challenge:
         return None
     if (method or "S256") != "S256":
         raise HTTPException(status_code=400, detail="Only S256 code_challenge_method is supported")
-    if not _PKCE_VALUE_RE.match(code_challenge):
+    if not _PKCE_CHALLENGE_RE.match(code_challenge):
         raise HTTPException(status_code=400, detail="Invalid code_challenge")
     return code_challenge
 
@@ -190,6 +192,13 @@ async def _start_social_login(
     provider: str, validated_redirect: str, code_challenge: str | None = None
 ) -> tuple[str, str | None]:
     """Store a new OAuth state. Returns (state, browser nonce) — no nonce for the mobile flow."""
+    mobile = _is_mobile_redirect(validated_redirect)
+    if mobile and not code_challenge:
+        # SECURITY (login CSRF): the app callback link is not tied to a browser, so without PKCE
+        # anyone could finish a sign-in as themselves and hand the link to another person's app,
+        # and any app registered for the URL scheme could redeem the code. Refuse before the
+        # user is sent to the provider.
+        raise HTTPException(status_code=400, detail="code_challenge (S256) is required for the mobile sign-in flow")
     state = secrets.token_urlsafe(32)
     data: dict[str, Any] = {
         "provider": provider,
@@ -197,7 +206,7 @@ async def _start_social_login(
         "flow_type": "social_login",
     }
     nonce = None
-    if not _is_mobile_redirect(validated_redirect):
+    if not mobile:
         # The native app opens the provider in a system browser whose cookies are not the
         # app's, so only web flows are cookie-bound; the app flow is protected by PKCE.
         nonce = secrets.token_urlsafe(32)
@@ -375,6 +384,17 @@ async def _complete_social_login(
         logger.error(f"No tenant membership found for account {account.id}")
         raise HTTPException(status_code=500, detail="User account has no tenant association")
 
+    # SECURITY: a sign-in that is not bound to a browser cookie (the app flow) must be bound to
+    # the app's PKCE challenge; otherwise its exchange code would be redeemable by anyone.
+    if not state_data.get("nonce_hash") and not state_data.get("code_challenge"):
+        logger.warning("%s social login refused: sign-in is bound to neither a browser nor a PKCE challenge", provider)
+        return RedirectResponse(
+            url=_with_query(
+                redirect_url, login="error", code="pkce_required", message="Sign-in failed. Please try again."
+            ),
+            status_code=302,
+        )
+
     # SECURITY: Use SessionService to create a proper session with
     # refresh-token family tracking (rotation, theft detection, max lifetime).
     session_data = await SessionService.create_session(
@@ -388,7 +408,7 @@ async def _complete_social_login(
 
     # SECURITY: Use a one-time exchange code instead of tokens in URL params.
     # The code is stored in Redis (60s TTL) and redeemed via /auth/token-exchange;
-    # when the flow was started with a PKCE challenge, redeeming needs the verifier.
+    # when the flow was started with a PKCE challenge (always, for the app), redeeming needs the verifier.
     exchange_code = secrets.token_urlsafe(32)
     # Web flows (cookie-bound state) also bind the exchange code to this browser. The native
     # app has no cookie jar shared with the system browser, so its code is protected by PKCE only.
@@ -481,9 +501,13 @@ async def _exchange_code_for_tokens(code: str, code_verifier: str | None, reques
             raise HTTPException(status_code=400, detail="This sign-in was not completed in this browser")
 
     # SECURITY (PKCE): a sign-in started with a code_challenge can only be redeemed by the
-    # client holding the verifier. The code is already consumed, so a wrong guess burns it.
+    # client holding the verifier. A code that is not bound to a browser (the app flow) is never
+    # redeemable without one: a missing challenge is a refusal, not a reason to skip the check.
+    # The code is already consumed, so a wrong guess burns it.
     code_challenge = tokens.get("code_challenge")
-    if code_challenge and not _pkce_matches(code_verifier, code_challenge):
+    if (code_challenge or not browser_nonce_hash) and (
+        not code_challenge or not _pkce_matches(code_verifier, code_challenge)
+    ):
         raise HTTPException(status_code=400, detail="PKCE verification failed")
 
     # SECURITY: refresh_token is also returned in the body (not just the HttpOnly cookie)
@@ -600,7 +624,7 @@ async def _get_provider_config(db: AsyncSession, provider_name: str):
 @router.get("/google/login")
 async def google_login(
     redirect_url: str = Query(None, description="Frontend redirect URL after login"),
-    code_challenge: str | None = Query(None, description="Optional PKCE challenge (S256) for the mobile app"),
+    code_challenge: str | None = Query(None, description="PKCE challenge (S256); required for the mobile app"),
     code_challenge_method: str | None = Query(None, description="Must be S256 when code_challenge is given"),
     db: AsyncSession = Depends(get_async_db),
 ):
@@ -738,7 +762,7 @@ async def google_callback(
 @router.get("/microsoft/login")
 async def microsoft_login(
     redirect_url: str = Query(None, description="Frontend redirect URL after login"),
-    code_challenge: str | None = Query(None, description="Optional PKCE challenge (S256) for the mobile app"),
+    code_challenge: str | None = Query(None, description="PKCE challenge (S256); required for the mobile app"),
     code_challenge_method: str | None = Query(None, description="Must be S256 when code_challenge is given"),
     db: AsyncSession = Depends(get_async_db),
 ):
@@ -794,6 +818,7 @@ async def microsoft_callback(
     exchanges it for an access token, gets user info, and creates/links account.
     """
     state_data = None
+    redirect_url = None
     try:
         # SECURITY: Verify state from Redis
         state_data = await _get_oauth_state(state)
@@ -825,8 +850,9 @@ async def microsoft_callback(
 
         # Extract user details
         provider_user_id = user_info.get("id")
-        provider_email = user_info.get("mail") or user_info.get("userPrincipalName")
-        provider_name = user_info.get("displayName")
+        # MicrosoftOAuth.get_user_info returns normalized keys (id / email / name), not Graph's
+        provider_email = user_info.get("email") or user_info.get("mail") or user_info.get("userPrincipalName")
+        provider_name = user_info.get("name") or user_info.get("displayName")
 
         if not provider_user_id or not provider_email:
             raise HTTPException(status_code=400, detail="Failed to get user information from Microsoft")
@@ -875,7 +901,7 @@ async def microsoft_callback(
 @router.get("/apple/login")
 async def apple_login(
     redirect_url: str = Query(None, description="Frontend redirect URL after login"),
-    code_challenge: str | None = Query(None, description="Optional PKCE challenge (S256) for the mobile app"),
+    code_challenge: str | None = Query(None, description="PKCE challenge (S256); required for the mobile app"),
     code_challenge_method: str | None = Query(None, description="Must be S256 when code_challenge is given"),
     db: AsyncSession = Depends(get_async_db),
 ):
@@ -914,6 +940,19 @@ async def apple_login(
     except Exception as e:
         logger.error(f"Apple social login error: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail="Internal server error")
+
+
+def _apple_display_name(user_field) -> str:
+    """Name from Apple's `user` form field: a JSON string, sent only on the first sign-in."""
+    if not isinstance(user_field, str) or not user_field:
+        return ""
+    try:
+        name = json.loads(user_field).get("name") or {}
+    except (ValueError, AttributeError):
+        return ""
+    if not isinstance(name, dict):
+        return ""
+    return " ".join(str(part) for part in (name.get("firstName"), name.get("lastName")) if part)
 
 
 @router.post("/apple/callback")
@@ -965,11 +1004,7 @@ async def apple_callback(request: Request, db: AsyncSession = Depends(get_async_
         # Extract user details
         provider_user_id = user_info.get("sub")
         provider_email = user_info.get("email")
-        provider_name = (
-            form_data.get("user", {}).get("name", {}).get("firstName", "")
-            + " "
-            + form_data.get("user", {}).get("name", {}).get("lastName", "")
-        )
+        provider_name = _apple_display_name(form_data.get("user"))
 
         if not provider_user_id or not provider_email:
             raise HTTPException(status_code=400, detail="Failed to get user information from Apple")

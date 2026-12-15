@@ -56,6 +56,7 @@ class EmailService:
         tenant_id: UUID | None = None,
         provider: str | None = None,
         attachments: list[dict] | None = None,
+        platform_only: bool = False,
     ) -> dict[str, Any]:
         """
         Send an email using the configured provider.
@@ -69,14 +70,21 @@ class EmailService:
             from_name: Sender name (optional)
             tenant_id: Tenant ID (None for platform-wide config)
             provider: Specific provider to use (optional, uses active config if not provided)
+            platform_only: Send through the platform's own e-mail configuration and never the tenant's.
+                With no platform configuration nothing is sent.
 
         Returns:
             Dict with success status and message
         """
         try:
+            # A tenant can point its own e-mail integration at a mail server it runs and read whatever is sent
+            # through it. Mail that proves the recipient owns the address (a confirmation link) must not take
+            # that route, so platform_only looks the configuration up as the platform, with no tenant row.
+            config_tenant_id = None if platform_only else tenant_id
+
             # Get email configuration
             config_data = await self.config_service.get_active_config_data(
-                tenant_id=tenant_id, integration_type="email", provider=provider
+                tenant_id=config_tenant_id, integration_type="email", provider=provider
             )
 
             # config_data is decrypted (SMTP password, provider API keys): never log it.
@@ -157,7 +165,7 @@ class EmailService:
                     config=config_data,
                 )
             else:  # smtp
-                if await self._smtp_target_error(config_data, tenant_id, provider):
+                if await self._smtp_target_error(config_data, config_tenant_id, provider):
                     logger.warning("SMTP send refused: the configured server address is not allowed")
                     return {"success": False, "message": "SMTP server address is not allowed", "provider": "smtp"}
                 return await asyncio.to_thread(

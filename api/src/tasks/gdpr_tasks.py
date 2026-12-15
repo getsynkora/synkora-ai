@@ -465,6 +465,21 @@ def _do_erase(
     )
     summary_parts.append(f"tenant_memberships:{taj_count}")
 
+    # API keys this person created in the tenant: they could have copied them, so they end with the membership
+    from src.models.agent_api_key import AgentApiKey
+
+    revoked_keys = (
+        db.query(AgentApiKey)
+        .filter(
+            AgentApiKey.tenant_id == tenant_uuid,
+            AgentApiKey.created_by == account_uuid,
+            AgentApiKey.is_active.is_(True),
+        )
+        .update({AgentApiKey.is_active: False}, synchronize_session=False)
+    )
+    summary_parts.append(f"api_keys_revoked:{revoked_keys}")
+    _forget_cached_membership(account_id, tenant_id)
+
     # ------------------------------------------------------------------
     # 7. Anonymise the Account row
     #    (hard delete is avoided to preserve referential integrity)
@@ -494,6 +509,16 @@ def _do_erase(
         erasure_record.erased_summary = ", ".join(summary_parts)
 
     db.commit()
+
+
+def _forget_cached_membership(account_id: str, tenant_id: str) -> None:
+    """Drop the cached "is a member" answer, so an access token issued earlier is refused at once."""
+    try:
+        from src.config.redis import get_redis
+
+        get_redis().delete(f"membership:{account_id}:{tenant_id}")
+    except Exception as exc:
+        logger.warning(f"Could not clear cached membership of {account_id} in {tenant_id}: {exc}")
 
 
 def _purge_redis_sessions(account_id: str) -> None:

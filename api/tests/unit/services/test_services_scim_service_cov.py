@@ -8,6 +8,7 @@ import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Session
 
+from src.models.agent_api_key import AgentApiKey
 from src.models.scim_membership import SCIMMembership
 from src.models.scim_token import SCIMToken
 from src.models.tenant import Account, AccountRole, AccountStatus, TenantAccountJoin
@@ -28,10 +29,10 @@ def provisioning_gates(monkeypatch):
 def database():
     engine = sa.create_engine("sqlite://")
     metadata = sa.MetaData()
-    for model in (Account, TenantAccountJoin, SCIMMembership, SCIMToken):
+    for model in (Account, TenantAccountJoin, SCIMMembership, SCIMToken, AgentApiKey):
         table = model.__table__.to_metadata(metadata)
         for column in table.columns:
-            if isinstance(column.type, JSONB):
+            if isinstance(column.type, (JSONB, sa.ARRAY)):
                 column.type = sa.JSON()
         for constraint in list(table.foreign_key_constraints):
             table.constraints.remove(constraint)
@@ -257,6 +258,66 @@ class TestPatchAndDelete:
         assert session.query(TenantAccountJoin).count() == 0
         assert session.query(Account).count() == 1
         assert await service.get_user(db, tenant, resource["id"]) is None
+
+
+def _api_key(session, tenant_id, created_by, name):
+    """Insert a key row directly: the mapped ARRAY column cannot be bound by SQLite."""
+    key_id = uuid4()
+    session.execute(
+        sa.text(
+            "INSERT INTO agent_api_keys (id, tenant_id, agent_id, key_name, api_key, key_prefix, permissions,"
+            " rate_limit_per_minute, rate_limit_per_hour, rate_limit_per_day, is_active, created_by, created_at, updated_at)"
+            " VALUES (:id, :tenant, :agent, :name, :secret, 'sk_test', '[]', 60, 1000, 10000, 1, :creator, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
+        ),
+        {
+            "id": key_id.hex,
+            "tenant": tenant_id.hex,
+            "agent": uuid4().hex,
+            "name": name,
+            "secret": f"hash-{uuid4().hex}",
+            "creator": created_by.hex if created_by else None,
+        },
+    )
+    session.commit()
+    return key_id
+
+
+def _is_active(session, key_id):
+    return bool(
+        session.execute(sa.text("SELECT is_active FROM agent_api_keys WHERE id = :id"), {"id": key_id.hex}).scalar()
+    )
+
+
+class TestDeprovisioningEndsTheMembersApiKeys:
+    """A deprovisioned person may have copied the API keys they created; those must stop working too."""
+
+    @pytest.mark.parametrize("how", ["deactivate", "delete"])
+    async def test_only_that_members_keys_in_that_tenant_are_switched_off(self, database, monkeypatch, how):
+        from unittest.mock import AsyncMock
+
+        forget = AsyncMock()
+        monkeypatch.setattr(service, "_forget_cached_membership", forget)
+        db, session = database
+        tenant, other_tenant = uuid4(), uuid4()
+        resource = await service.create_user(db, tenant, {"userName": "leaver@example.invalid"})
+        leaver = session.query(Account).filter_by(email="leaver@example.invalid").one()
+        colleague = _member(session, tenant, email="stays@example.invalid", name="Stays")
+        mine = _api_key(session, tenant, leaver.id, "mine")
+        colleagues = _api_key(session, tenant, colleague.id, "colleague")
+        elsewhere = _api_key(session, other_tenant, leaver.id, "other workspace")
+        unowned = _api_key(session, tenant, None, "created before creators were recorded")
+
+        if how == "delete":
+            assert await service.delete_user(db, tenant, resource["id"]) is True
+        else:
+            await service.patch_user(db, tenant, resource["id"], [{"op": "replace", "path": "active", "value": False}])
+
+        assert _is_active(session, mine) is False
+        assert _is_active(session, colleagues) is True
+        assert _is_active(session, elsewhere) is True
+        assert _is_active(session, unowned) is True
+        # The cached "is a member" answer is dropped, so an access token issued earlier is refused at once
+        forget.assert_awaited_once_with(leaver.id, tenant)
 
 
 class TestTokens:

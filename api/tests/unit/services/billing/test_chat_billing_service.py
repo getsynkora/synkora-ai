@@ -16,6 +16,7 @@ from src.services.billing.chat_billing_service import (
     BillingValidationResult,
     ChatBillingService,
 )
+from src.services.billing.credit_hold_service import HoldDecision
 
 
 class TestBillingErrorCode:
@@ -162,6 +163,9 @@ class TestValidateSubscription:
         assert result.error.error_code == BillingErrorCode.SUBSCRIPTION_SUSPENDED
 
 
+CHECK_OR_RESERVE = "src.services.billing.credit_hold_service.check_or_reserve"
+
+
 class TestValidateCredits:
     """Test credit validation."""
 
@@ -180,10 +184,15 @@ class TestValidateCredits:
         """Test validation with sufficient credits."""
         tenant_id = uuid.uuid4()
         mock_get_action_type.return_value = "chat_gpt4"
-        billing_service.credit_service.get_available_credits = AsyncMock(return_value=100)
+        decision = HoldDecision(fits=True, available=100, held=0)
 
-        with patch("src.models.credit_transaction.ActionType.get_credit_cost", return_value=10):
+        with (
+            patch("src.models.credit_transaction.ActionType.get_credit_cost", return_value=10),
+            patch(CHECK_OR_RESERVE, AsyncMock(return_value=decision)) as check,
+        ):
             result = await billing_service.validate_credits(tenant_id, "gpt-4")
+
+        assert check.await_args.args[:2] == (tenant_id, 10)
 
         assert result.is_valid is True
 
@@ -192,9 +201,12 @@ class TestValidateCredits:
         """Test validation with insufficient credits."""
         tenant_id = uuid.uuid4()
         mock_get_action_type.return_value = "chat_gpt4"
-        billing_service.credit_service.get_available_credits = AsyncMock(return_value=5)
+        decision = HoldDecision(fits=False, available=5, held=0)
 
-        with patch("src.models.credit_transaction.ActionType.get_credit_cost", return_value=10):
+        with (
+            patch("src.models.credit_transaction.ActionType.get_credit_cost", return_value=10),
+            patch(CHECK_OR_RESERVE, AsyncMock(return_value=decision)),
+        ):
             result = await billing_service.validate_credits(tenant_id, "gpt-4")
 
         assert result.is_valid is False

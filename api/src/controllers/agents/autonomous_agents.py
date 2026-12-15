@@ -31,6 +31,13 @@ from src.schemas.autonomous_agent import (
     parse_schedule,
 )
 from src.services.auth_service import AuthService
+from src.services.billing.plan_restriction_service import (
+    PlanRestrictionError,
+    PlanRestrictionService,
+    SubscriptionCancelledError,
+    SubscriptionExpiredError,
+    SubscriptionSuspendedError,
+)
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -58,6 +65,22 @@ async def _require_admin_or_creator(agent: Agent, account, tenant_id: UUID, db: 
         return
     if not await AuthService.check_permission(db, account.id, tenant_id, AccountRole.ADMIN):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Insufficient permissions")
+
+
+async def _enforce_scheduled_task_limit(tenant_id: UUID, db: AsyncSession) -> None:
+    """
+    Refuse a new autonomous schedule when the plan's scheduled-task limit is reached.
+
+    An autonomous schedule is a ScheduledTask row. The plan middleware applies the scheduled-task limit to
+    POST /api/v1/scheduled-tasks only, so without this check enabling autonomous mode on agent after agent
+    would create schedules past the limit. Same status codes as the middleware.
+    """
+    try:
+        await PlanRestrictionService(db).enforce_creation(tenant_id, "scheduled_task")
+    except (SubscriptionExpiredError, SubscriptionCancelledError, SubscriptionSuspendedError) as e:
+        raise HTTPException(status_code=status.HTTP_402_PAYMENT_REQUIRED, detail=str(e)) from e
+    except PlanRestrictionError as e:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e)) from e
 
 
 async def _get_task(agent_id: UUID, tenant_id: UUID, db: AsyncSession) -> ScheduledTask | None:
@@ -236,6 +259,7 @@ async def create_autonomous_config(
         "approval_timeout_minutes": body.approval_timeout_minutes,
     }
     await _validate_task_config(agent, tenant_id, config, None, db)
+    await _enforce_scheduled_task_limit(tenant_id, db)
 
     task = ScheduledTask(
         id=uuid.uuid4(),

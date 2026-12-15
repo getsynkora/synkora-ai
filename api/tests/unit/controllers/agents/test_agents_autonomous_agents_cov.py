@@ -55,6 +55,13 @@ def _execution(result=None):
     )
 
 
+@pytest.fixture(autouse=True)
+def plan_allows_creation():
+    """A new autonomous schedule is checked against the plan's scheduled-task limit; here the plan allows it."""
+    with patch.object(mod, "_enforce_scheduled_task_limit", new=AsyncMock()) as enforce:
+        yield enforce
+
+
 @pytest.fixture
 def ctx():
     db = AsyncMock()

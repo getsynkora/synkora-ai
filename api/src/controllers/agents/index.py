@@ -4,6 +4,7 @@ Agent CRUD operations.
 Handles basic agent creation, listing, retrieval, update, delete, and reset operations.
 """
 
+import asyncio
 import logging
 import os
 import re
@@ -611,8 +612,12 @@ def _agent_model_name(db_agent: Agent) -> str:
     return model_name if isinstance(model_name, str) else ""
 
 
-async def _execute_billing_refusal(db: AsyncSession, tenant_id: uuid.UUID, db_agent: Agent):
-    """The chat billing pre-check (subscription, quota pool, credits) for a direct agent run."""
+async def _execute_billing_refusal(db: AsyncSession, tenant_id: uuid.UUID, db_agent: Agent, hold_id: str | None = None):
+    """
+    The chat billing pre-check (subscription, quota pool, credits) for a direct agent run. With ``hold_id`` the
+    run's credits (base cost + the agent's per-use markup) are reserved under that id, so parallel runs cannot all
+    pass on the last credit; the caller releases the hold or hands it to the charge.
+    """
     from src.services.billing import ChatBillingService
 
     result = await ChatBillingService(db).validate_chat_request(
@@ -620,12 +625,24 @@ async def _execute_billing_refusal(db: AsyncSession, tenant_id: uuid.UUID, db_ag
         model_name=_agent_model_name(db_agent),
         conversation_id=None,
         quota_pool=db_agent.quota_pool,
+        agent_id=db_agent.id,
+        hold_id=hold_id,
     )
     return None if result.is_valid else result.error
 
 
+async def _release_execute_hold(tenant_id: uuid.UUID, hold_id: str) -> None:
+    """Give back the credits reserved for a direct run that will not be charged (a no-op when none were held)."""
+    from src.services.billing import credit_hold_service
+
+    await credit_hold_service.release(tenant_id, hold_id)
+
+
 def _queue_execute_charge(tenant_id: uuid.UUID, db_agent: Agent, run_ref: str) -> None:
-    """Charge a direct agent run like a chat run with no conversation; run_ref makes it idempotent."""
+    """
+    Charge a direct agent run like a chat run with no conversation; run_ref makes it idempotent. It is also the id
+    of the run's credit hold, which the deduction task releases once the charge is applied or skipped.
+    """
     from src.services.billing.credit_utils import get_chat_action_type
     from src.tasks.billing_tasks import deduct_credits_async
 
@@ -640,6 +657,7 @@ def _queue_execute_charge(tenant_id: uuid.UUID, db_agent: Agent, run_ref: str) -
             "agent_name": db_agent.agent_name,
             "model": model_name,
             "trigger_source": "api_execute",
+            "credit_hold_id": run_ref,
         },
     )
 
@@ -679,10 +697,15 @@ async def execute_agent(
         # A direct run costs the same model calls as a chat, so it gets the chat's billing rules:
         # without them any member could run agents unmetered, even on a cancelled subscription.
         # If the check itself fails the run is refused (the generic 500 below), not let through.
-        billing_error = await _execute_billing_refusal(db, tenant_id, db_agent)
+        run_ref = f"execute_{uuid.uuid4().hex}"
+        billing_error = await _execute_billing_refusal(db, tenant_id, db_agent, hold_id=run_ref)
         if billing_error:
             raise HTTPException(
-                status_code=status.HTTP_402_PAYMENT_REQUIRED,
+                status_code=(
+                    status.HTTP_503_SERVICE_UNAVAILABLE
+                    if billing_error.error_code.value == "BILLING_UNAVAILABLE"
+                    else status.HTTP_402_PAYMENT_REQUIRED
+                ),
                 detail={
                     "error": billing_error.error_code.value,
                     "message": billing_error.message,
@@ -691,13 +714,21 @@ async def execute_agent(
                 },
             )
 
-        result = await agent_manager.execute_agent(request.agent_slug, request.input_data, str(tenant_id))
+        # The hold is handed to the queued charge; on every other way out (failed run, exception, cancelled
+        # request, charge not queued) it is given back here.
+        charge_queued = False
+        try:
+            result = await agent_manager.execute_agent(request.agent_slug, request.input_data, str(tenant_id))
 
-        if result.get("status") == "success":
-            try:
-                _queue_execute_charge(tenant_id, db_agent, f"execute_{uuid.uuid4().hex}")
-            except Exception as charge_error:
-                logger.error(f"Failed to queue credit deduction for agent execute: {charge_error}")
+            if result.get("status") == "success":
+                try:
+                    _queue_execute_charge(tenant_id, db_agent, run_ref)
+                    charge_queued = True
+                except Exception as charge_error:
+                    logger.error(f"Failed to queue credit deduction for agent execute: {charge_error}")
+        finally:
+            if not charge_queued:
+                await asyncio.shield(_release_execute_hold(tenant_id, run_ref))
 
         return AgentResponse(
             success=result.get("status") == "success",

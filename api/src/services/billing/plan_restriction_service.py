@@ -22,7 +22,7 @@ from src.models.message import Message
 from src.models.scheduled_task import ScheduledTask
 from src.models.slack_bot import SlackBot
 from src.models.subscription_plan import PlanTier, SubscriptionPlan
-from src.models.tenant import TenantAccountJoin
+from src.models.tenant import Tenant, TenantAccountJoin, TenantType
 from src.models.tenant_subscription import SubscriptionStatus, TenantSubscription
 
 
@@ -493,6 +493,39 @@ class PlanRestrictionService:
             raise PlanRestrictionError(
                 f"{label} is not available in your current plan. Please upgrade your plan to access this feature."
             )
+
+    async def enforce_creation(
+        self, tenant_id: UUID, resource_type: str | None = None, feature: str | None = None
+    ) -> None:
+        """
+        Apply to a create what the plan middleware applies to the REST route for the same resource.
+
+        The middleware is keyed on the request path, so anything that creates a plan-limited resource some other
+        way (an agent tool, a route under another path) must call this itself or it is a way around the plan.
+        Same checks, same order: platform tenants are exempt, the subscription must be valid, the tenant must be
+        under the limit for ``resource_type`` (e.g. "knowledge_base") and its plan must include ``feature``.
+
+        Raises:
+            PlanRestrictionError: the plan does not allow it (a Subscription*Error when the subscription is
+                expired, cancelled or suspended).
+        """
+        tenant_type = (
+            await self.db.execute(select(Tenant.tenant_type).where(Tenant.id == tenant_id))
+        ).scalar_one_or_none()
+        if tenant_type == TenantType.PLATFORM:
+            return
+
+        await self.check_subscription_validity(tenant_id)
+
+        if resource_type:
+            enforce_limit = getattr(self, f"enforce_{resource_type}_limit", None)
+            if enforce_limit is None:
+                # A typo here must not turn into "no limit"
+                raise ValueError(f"No plan limit is defined for resource type '{resource_type}'")
+            await enforce_limit(tenant_id)
+
+        if feature:
+            await self.enforce_feature_access(tenant_id, feature)
 
     async def get_conversation_limit(self, tenant_id: UUID) -> int | None:
         """Get max conversations limit from plan features.
