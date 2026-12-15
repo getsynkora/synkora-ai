@@ -332,6 +332,7 @@ class TestTransactionWebhooks:
     async def test_subscription_transaction_with_unknown_plan_fails(self, service, db):
         data = {
             "id": "txn",
+            "items": [{"price": {"id": "pri_unknown"}}],
             "custom_data": {"type": "subscription", "tenant_id": str(uuid4()), "plan_id": str(uuid4())},
         }
         assert await service._handle_transaction_completed(data) is False
@@ -345,6 +346,7 @@ class TestTransactionWebhooks:
             "id": "txn",
             "subscription_id": "sub_9",
             "customer_id": "ctm_9",
+            "items": [{"price": {"id": "pri_pro"}}],
             "custom_data": {"type": "subscription", "tenant_id": str(tenant_id), "plan_id": str(plan_id)},
         }
 
@@ -370,6 +372,7 @@ class TestTransactionWebhooks:
             "origin": "subscription_update",
             "subscription_id": "sub_9",
             "customer_id": "ctm_9",
+            "items": [{"price_id": "pri_pro"}],
             "custom_data": {"type": "subscription_upgrade", "tenant_id": str(uuid4()), "plan_id": str(plan_id)},
         }
 
@@ -380,6 +383,69 @@ class TestTransactionWebhooks:
         assert existing.cancel_at_period_end is True
         assert existing.current_period_start == "start"
         service.subscription_service.renew_subscription.assert_not_awaited()
+
+    async def test_the_plan_is_the_one_whose_price_was_paid_not_the_one_the_buyer_named(self, service, db):
+        """A checkout opened with the public client token can pay the cheapest price and name the dearest plan."""
+        cheap_plan, dear_plan_id = SimpleNamespace(id=uuid4()), uuid4()
+        db.execute.side_effect = [_result(cheap_plan), _result(None)]
+        data = {
+            "id": "txn",
+            "items": [{"price": {"id": "pri_cheap"}}],
+            "custom_data": {"type": "subscription", "tenant_id": str(uuid4()), "plan_id": str(dear_plan_id)},
+        }
+
+        assert await service._handle_transaction_completed(data) is True
+
+        assert db.add.call_args.args[0].plan_id == cheap_plan.id
+        assert "pri_cheap" in str(db.execute.await_args_list[0].args[0].compile(compile_kwargs={"literal_binds": True}))
+
+    async def test_a_subscription_transaction_without_a_paid_price_grants_nothing(self, service, db):
+        data = {
+            "id": "txn",
+            "custom_data": {"type": "subscription", "tenant_id": str(uuid4()), "plan_id": str(uuid4())},
+        }
+
+        assert await service._handle_transaction_completed(data) is False
+
+        db.execute.assert_not_awaited()
+        service.subscription_service.renew_subscription.assert_not_awaited()
+
+    def _topup_row(self, tenant_id):
+        return SimpleNamespace(tenant_id=tenant_id, credits=500, amount=5, status=TopupStatus.PENDING)
+
+    def _topup_data(self, subtotal, currency="USD", credits_amount=10**9):
+        custom = {"type": "credit_topup", "topup_id": str(uuid4()), "tenant_id": str(uuid4())}
+        custom["credits_amount"] = credits_amount
+        totals = {"subtotal": subtotal, "currency_code": currency}
+        return {"id": "txn", "custom_data": custom, "details": {"totals": totals}}
+
+    async def test_topup_credits_and_tenant_come_from_our_row_not_from_custom_data(self, service, db):
+        tenant_id = uuid4()
+        topup = self._topup_row(tenant_id)
+        db.execute.side_effect = [_result(topup)]
+
+        assert await service._handle_transaction_completed(self._topup_data("500")) is True
+
+        granted = service.credit_service.add_credits.await_args.kwargs
+        assert (granted["tenant_id"], granted["amount"]) == (tenant_id, 500)
+
+    @pytest.mark.parametrize("data_kwargs", [{"subtotal": "499"}, {"subtotal": "500", "currency": "IDR"}])
+    async def test_topup_that_was_not_paid_in_full_grants_nothing(self, service, db, data_kwargs):
+        topup = self._topup_row(uuid4())
+        db.execute.side_effect = [_result(topup)]
+
+        assert await service._handle_transaction_completed(self._topup_data(**data_kwargs)) is False
+
+        assert topup.status == TopupStatus.PENDING
+        service.credit_service.add_credits.assert_not_awaited()
+
+    async def test_topup_without_payment_totals_grants_nothing(self, service, db):
+        db.execute.side_effect = [_result(self._topup_row(uuid4()))]
+        data = self._topup_data("500")
+        del data["details"]
+
+        assert await service._handle_transaction_completed(data) is False
+        service.credit_service.add_credits.assert_not_awaited()
 
     async def test_payment_failed_marks_topup_failed(self, service, db):
         topup = SimpleNamespace(status=TopupStatus.PENDING)

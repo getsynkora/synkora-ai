@@ -73,7 +73,9 @@ class TestDataAnalysisWriteGuard:
 
 
 def _topup(status):
-    return SimpleNamespace(status=status, completed_at=None, paddle_transaction_id=None)
+    return SimpleNamespace(
+        status=status, completed_at=None, paddle_transaction_id=None, tenant_id=uuid.uuid4(), credits=1000, amount=10
+    )
 
 
 def _stripe(db):
@@ -148,7 +150,8 @@ class TestTopupIdempotency:
         db = AsyncMock()
         db.execute = AsyncMock(return_value=_scalar_result(topup))
         svc = _paddle(db)
-        data = {"id": "txn_1", "custom_data": _topup_metadata()}
+        totals = {"subtotal": "100000", "currency_code": "USD"}
+        data = {"id": "txn_1", "custom_data": _topup_metadata(), "details": {"totals": totals}}
 
         await svc._handle_transaction_completed(data)
         await svc._handle_transaction_completed(data)

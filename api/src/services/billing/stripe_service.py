@@ -33,6 +33,16 @@ from src.services.billing.subscription_service import SubscriptionService
 from src.services.integrations.integration_config_service import IntegrationConfigService
 
 
+def _checkout_predates_period(created: int | None, subscription: TenantSubscription) -> bool:
+    """Whether a checkout session (its Stripe `created` timestamp) is older than the subscription's current period."""
+    period_start = subscription.current_period_start
+    if not created or period_start is None:
+        return False
+    if period_start.tzinfo is None:
+        period_start = period_start.replace(tzinfo=UTC)
+    return datetime.fromtimestamp(int(created), UTC) <= period_start
+
+
 class StripeService:
     """Service for handling Stripe payment operations"""
 
@@ -792,9 +802,20 @@ class StripeService:
             if not plan:
                 return False
 
-            # Check if tenant already has a subscription
-            result = await self.db.execute(select(TenantSubscription).filter(TenantSubscription.tenant_id == tenant_id))
+            # Check if tenant already has a subscription. Locked, so two deliveries of one checkout can't both pass
+            # the check below.
+            result = await self.db.execute(
+                select(TenantSubscription).filter(TenantSubscription.tenant_id == tenant_id).with_for_update()
+            )
             tenant_subscription = result.scalar_one_or_none()
+
+            # A checkout is applied once. Applying it starts a new period, so a checkout created before the current
+            # period began was either applied already or is older than what the tenant has now: resubmitting it
+            # (verify-checkout takes the session id from the client) must not grant another month of credits or
+            # bring back a plan that was cancelled or changed since.
+            if tenant_subscription and _checkout_predates_period(session.get("created"), tenant_subscription):
+                logger.info(f"Checkout session {session.get('id')} was already applied or is stale; skipping")
+                return True
 
             if tenant_subscription:
                 # Update existing subscription
@@ -833,7 +854,7 @@ class StripeService:
 
         return True
 
-    async def verify_checkout_session(self, session_id: str) -> bool:
+    async def verify_checkout_session(self, session_id: str, tenant_id: UUID) -> bool:
         """
         Verify and process a Stripe checkout session.
         This can be called when the user returns from Stripe checkout
@@ -841,6 +862,7 @@ class StripeService:
 
         Args:
             session_id: Stripe checkout session ID
+            tenant_id: The caller's tenant; a session bought for another tenant is refused
 
         Returns:
             True if session was processed successfully
@@ -850,6 +872,11 @@ class StripeService:
             session = await asyncio.to_thread(
                 stripe.checkout.Session.retrieve, session_id, expand=["subscription", "customer"]
             )
+
+            # The session id comes from the client: it must be this tenant's own checkout
+            if (session.metadata or {}).get("tenant_id") != str(tenant_id):
+                logger.warning(f"Tenant {tenant_id} tried to verify a checkout session that is not its own")
+                return False
 
             # Only process if the session is completed
             if session.payment_status == "paid" and session.status == "complete":
@@ -877,6 +904,7 @@ class StripeService:
                     "metadata": session.metadata or {},
                     "payment_status": session.payment_status,
                     "status": session.status,
+                    "created": session.created,
                 }
 
                 # Process using the existing handler

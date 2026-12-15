@@ -31,6 +31,25 @@ from src.services.integrations.integration_config_service import IntegrationConf
 logger = logging.getLogger(__name__)
 
 
+def _paid_price_ids(data: dict) -> set[str]:
+    """The Paddle price ids a transaction paid for."""
+    ids: set[str] = set()
+    for item in data.get("items") or []:
+        for price_id in ((item.get("price") or {}).get("id"), item.get("price_id")):
+            if price_id:
+                ids.add(price_id)
+    return ids
+
+
+def _paid_at_least(data: dict, amount) -> bool:
+    """Whether a transaction's subtotal (before tax, in cents) covers an amount in dollars."""
+    totals = (data.get("details") or {}).get("totals") or {}
+    try:
+        return totals.get("currency_code") == "USD" and int(totals["subtotal"]) >= round(float(amount) * 100)
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
 class PaddleService:
     """Service for handling Paddle payment operations"""
 
@@ -773,8 +792,6 @@ class PaddleService:
 
         if event_type == "credit_topup":
             topup_id = custom_data.get("topup_id")
-            credits_amount = int(custom_data.get("credits_amount", 0))
-            tenant_id = UUID(custom_data.get("tenant_id"))
 
             # Update topup status
             # Lock the topup row so concurrent / duplicate deliveries (e.g. checkout.session.completed and
@@ -787,6 +804,15 @@ class PaddleService:
             if topup and topup.status == TopupStatus.COMPLETED:
                 logger.info(f"Credit topup {topup_id} already completed; skipping duplicate webhook")
             elif topup:
+                # custom_data is whatever the buyer's browser sent: a checkout opened with the public client token
+                # can name any top-up and any number of credits. The credits and the tenant come from our own
+                # row, and the payment must cover that row's price.
+                if not _paid_at_least(data, topup.amount):
+                    logger.warning(f"Paddle transaction {transaction_id} does not cover credit topup {topup_id}")
+                    return False
+                tenant_id = topup.tenant_id
+                credits_amount = topup.credits
+
                 # Marked COMPLETED in the same transaction add_credits commits.
                 topup.status = TopupStatus.COMPLETED
                 topup.paddle_transaction_id = transaction_id
@@ -805,18 +831,24 @@ class PaddleService:
         elif event_type in ["subscription", "subscription_upgrade"]:
             # Handle subscription creation/upgrade from transaction
             tenant_id = UUID(custom_data.get("tenant_id"))
-            plan_id = UUID(custom_data.get("plan_id"))
             # subscription_id is directly in data, not nested
             subscription_id = data.get("subscription_id")
             customer_id = data.get("customer_id")
 
-            # Get the plan
-            result = await self.db.execute(select(SubscriptionPlan).filter(SubscriptionPlan.id == plan_id))
-            plan = result.scalar_one_or_none()
+            # The plan is the one whose price was paid. custom_data.plan_id is whatever the buyer's browser sent:
+            # a checkout opened with the public client token could pay the cheapest price and name the dearest plan.
+            paid_price_ids = _paid_price_ids(data)
+            plan = None
+            if paid_price_ids:
+                result = await self.db.execute(
+                    select(SubscriptionPlan).filter(SubscriptionPlan.paddle_price_id.in_(paid_price_ids))
+                )
+                plan = result.scalar_one_or_none()
 
             if not plan:
-                logger.warning(f"Plan {plan_id} not found for transaction {transaction_id}")
+                logger.warning(f"No plan matches the price paid in Paddle transaction {transaction_id}")
                 return False
+            plan_id = plan.id
 
             # Check if tenant already has a subscription
             result = await self.db.execute(select(TenantSubscription).filter(TenantSubscription.tenant_id == tenant_id))

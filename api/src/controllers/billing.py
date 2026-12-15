@@ -867,6 +867,7 @@ async def verify_checkout_session(
     session_id: str = Query(..., description="Stripe checkout session ID"),
     tenant_id: UUID = Depends(get_current_tenant_id),
     db: AsyncSession = Depends(get_async_db),
+    _: None = Depends(require_role(AccountRole.ADMIN)),
 ):
     """
     Verify a Stripe checkout session and create subscription if needed.
@@ -875,7 +876,7 @@ async def verify_checkout_session(
     stripe_service = await StripeService.create(db)
 
     try:
-        success = await stripe_service.verify_checkout_session(session_id)
+        success = await stripe_service.verify_checkout_session(session_id, tenant_id)
         if success:
             return {"status": "success", "message": "Checkout session verified and subscription created"}
         else:

@@ -1089,7 +1089,8 @@ async def get_agent_stats(
             "avatar": avatar_url,
             "status": db_agent.status,
             "llm_config": llm_config_response,
-            "observability_config": db_agent.observability_config or {},
+            # Holds the Langfuse secret key: never for another tenant's public agent (get_agent does the same)
+            "observability_config": (db_agent.observability_config or {}) if is_own_agent else {},
             "suggestion_prompts": db_agent.suggestion_prompts or [],
             "created_at": db_agent.created_at.isoformat(),
             "updated_at": db_agent.updated_at.isoformat(),

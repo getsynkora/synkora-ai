@@ -564,6 +564,7 @@ class TestPaddleTransactionRenewals:
             "origin": origin,
             "subscription_id": "sub_1",
             "customer_id": "ctm_1",
+            "items": [{"price": {"id": "pri_1"}}],
             "custom_data": {"type": "subscription", "tenant_id": str(uuid.uuid4()), "plan_id": str(uuid.uuid4())},
         }
 

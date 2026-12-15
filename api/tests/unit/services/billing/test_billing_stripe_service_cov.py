@@ -1,5 +1,6 @@
 """Additional unit tests for StripeService: config lookups, error wrapping, webhook dedup and event handlers."""
 
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
@@ -99,7 +100,7 @@ class TestStripeErrorsAreWrapped:
             (lambda s: s.cancel_subscription("sub", immediate=True), "Failed to cancel subscription: down"),
             (lambda s: s.create_payment_intent(100, "cus"), "Failed to create payment intent: down"),
             (lambda s: s.create_checkout_session("cus", [], "ok", "no"), "Failed to create checkout session: down"),
-            (lambda s: s.verify_checkout_session("cs_1"), "Failed to verify checkout session: down"),
+            (lambda s: s.verify_checkout_session("cs_1", uuid4()), "Failed to verify checkout session: down"),
             (lambda s: s.create_payout("acct", 100), "Failed to create payout: down"),
             (lambda s: s.create_connected_account("a@b.co"), "Failed to create connected account: down"),
             (lambda s: s.create_account_link("acct", "r", "d"), "Failed to create account link: down"),
@@ -265,6 +266,11 @@ class TestCheckoutSessionCompleted:
         service.credit_service.add_credits.assert_not_awaited()
 
 
+VERIFY_TENANT = uuid4()
+SESSION_METADATA = {"type": "subscription", "tenant_id": str(VERIFY_TENANT)}
+SESSION_CREATED = 1_700_000_000
+
+
 def _session(**overrides):
     values = {
         "id": "cs_1",
@@ -272,7 +278,8 @@ def _session(**overrides):
         "status": "complete",
         "subscription": "sub_1",
         "customer": "cus_1",
-        "metadata": {"type": "subscription"},
+        "metadata": dict(SESSION_METADATA),
+        "created": SESSION_CREATED,
     }
     values.update(overrides)
     return SimpleNamespace(**values)
@@ -282,7 +289,7 @@ class TestVerifyCheckoutSession:
     async def _verify(self, service, session):
         service._handle_checkout_session_completed = AsyncMock(return_value=True)
         with patch.object(mod.asyncio, "to_thread", AsyncMock(return_value=session)) as to_thread:
-            result = await service.verify_checkout_session("cs_1")
+            result = await service.verify_checkout_session("cs_1", VERIFY_TENANT)
         assert to_thread.await_args.args == (mod.stripe.checkout.Session.retrieve, "cs_1")
         assert to_thread.await_args.kwargs == {"expand": ["subscription", "customer"]}
         return result
@@ -294,9 +301,10 @@ class TestVerifyCheckoutSession:
                 "id": "cs_1",
                 "subscription": "sub_1",
                 "customer": "cus_1",
-                "metadata": {"type": "subscription"},
+                "metadata": SESSION_METADATA,
                 "payment_status": "paid",
                 "status": "complete",
+                "created": SESSION_CREATED,
             }
         )
 
@@ -304,11 +312,15 @@ class TestVerifyCheckoutSession:
         session = _session(
             subscription=stripe.Subscription.construct_from({"id": "sub_9"}, "key"),
             customer=stripe.Customer.construct_from({"id": "cus_9"}, "key"),
-            metadata=None,
         )
         assert await self._verify(service, session) is True
         passed = service._handle_checkout_session_completed.await_args.args[0]
-        assert (passed["subscription"], passed["customer"], passed["metadata"]) == ("sub_9", "cus_9", {})
+        assert (passed["subscription"], passed["customer"]) == ("sub_9", "cus_9")
+
+    @pytest.mark.parametrize("metadata", [None, {}, {"type": "subscription", "tenant_id": str(uuid4())}])
+    async def test_a_session_bought_for_another_tenant_is_refused(self, service, metadata):
+        assert await self._verify(service, _session(metadata=metadata)) is False
+        service._handle_checkout_session_completed.assert_not_awaited()
 
     async def test_one_time_payment_has_no_subscription_or_customer(self, service):
         assert await self._verify(service, _session(subscription=None, customer=None)) is True
@@ -331,3 +343,59 @@ class TestSubscriptionCheckoutWithUnknownPlan:
         db.add.assert_not_called()
         db.commit.assert_not_awaited()
         service.subscription_service.renew_subscription.assert_not_awaited()
+
+
+class TestSubscriptionCheckoutIsAppliedOnce:
+    """verify-checkout takes the session id from the client, so an old paid session must not pay out again."""
+
+    def _checkout(self, created):
+        metadata = {"type": "subscription", "tenant_id": str(uuid4()), "plan_id": str(uuid4())}
+        return {"id": "cs_1", "subscription": "sub_1", "customer": "cus_1", "metadata": metadata, "created": created}
+
+    def _subscription(self, period_start):
+        return SimpleNamespace(
+            id=uuid4(),
+            plan_id=uuid4(),
+            status="cancelled",
+            current_period_start=period_start,
+            cancel_at_period_end=True,
+        )
+
+    async def test_a_checkout_older_than_the_current_period_changes_nothing(self, service, db):
+        period_start = datetime(2026, 12, 1, tzinfo=UTC)
+        subscription = self._subscription(period_start)
+        plan_id = subscription.plan_id
+        db.execute = AsyncMock(side_effect=[_result(SimpleNamespace(id=uuid4())), _result(subscription)])
+
+        replayed = self._checkout(int((period_start - timedelta(days=40)).timestamp()))
+        assert await service._handle_checkout_session_completed(replayed) is True
+
+        assert (subscription.plan_id, subscription.status, subscription.cancel_at_period_end) == (
+            plan_id,
+            "cancelled",
+            True,
+        )
+        db.commit.assert_not_awaited()
+        service.subscription_service.renew_subscription.assert_not_awaited()
+
+    async def test_a_naive_period_start_is_read_as_utc(self, service, db):
+        subscription = self._subscription(datetime(2026, 12, 1))
+        db.execute = AsyncMock(side_effect=[_result(SimpleNamespace(id=uuid4())), _result(subscription)])
+
+        await service._handle_checkout_session_completed(
+            self._checkout(int(datetime(2026, 11, 1, tzinfo=UTC).timestamp()))
+        )
+
+        service.subscription_service.renew_subscription.assert_not_awaited()
+
+    async def test_a_new_checkout_starts_the_period_once(self, service, db):
+        period_start = datetime(2026, 11, 1, tzinfo=UTC)
+        subscription = self._subscription(period_start)
+        db.execute = AsyncMock(side_effect=[_result(SimpleNamespace(id=uuid4())), _result(subscription)] * 2)
+        checkout = self._checkout(int((period_start + timedelta(days=20)).timestamp()))
+
+        assert await service._handle_checkout_session_completed(checkout) is True
+        assert await service._handle_checkout_session_completed(checkout) is True  # webhook after verify-checkout
+
+        service.subscription_service.renew_subscription.assert_awaited_once_with(subscription.id)
+        assert subscription.current_period_start > period_start

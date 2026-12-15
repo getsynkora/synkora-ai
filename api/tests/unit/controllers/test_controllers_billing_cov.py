@@ -626,7 +626,7 @@ class TestCancelAndVerify:
         resp = ctx.client.post("/api/v1/billing/subscription/verify-checkout?session_id=cs_1")
         assert resp.status_code == 200
         assert resp.json()["status"] == expected
-        ctx.stripe.verify_checkout_session.assert_awaited_once_with("cs_1")
+        ctx.stripe.verify_checkout_session.assert_awaited_once_with("cs_1", ctx.tenant_id)
 
     def test_verify_checkout_error(self, ctx):
         ctx.stripe.verify_checkout_session.side_effect = RuntimeError("bad session")
