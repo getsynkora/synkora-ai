@@ -24,7 +24,8 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.database import get_async_db
-from src.middleware.auth_middleware import get_current_tenant_id
+from src.middleware.auth_middleware import get_current_tenant_id, require_role
+from src.models import AccountRole
 from src.models.agent import Agent
 from src.models.conversation import Conversation
 from src.models.message import Message
@@ -36,6 +37,11 @@ router = APIRouter()
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
+
+# Changing eval datasets and starting a run (which spends LLM credits) are agent-configuration actions, like the
+# other agent settings: tenant admins only. Reading datasets and results stays open to members.
+_ADMIN_ONLY = Depends(require_role(AccountRole.ADMIN))
 
 
 async def _get_agent(agent_slug: str, tenant_id, db: AsyncSession) -> Agent:
@@ -177,7 +183,7 @@ async def list_datasets(
     return {"datasets": datasets, "total": len(datasets)}
 
 
-@router.post("/{agent_slug}/eval/datasets", status_code=status.HTTP_201_CREATED)
+@router.post("/{agent_slug}/eval/datasets", status_code=status.HTTP_201_CREATED, dependencies=[_ADMIN_ONLY])
 async def create_dataset(
     agent_slug: str,
     body: DatasetCreateRequest,
@@ -206,7 +212,7 @@ async def get_dataset(
     return doc
 
 
-@router.put("/{agent_slug}/eval/datasets/{dataset_id}")
+@router.put("/{agent_slug}/eval/datasets/{dataset_id}", dependencies=[_ADMIN_ONLY])
 async def update_dataset(
     agent_slug: str,
     dataset_id: str,
@@ -223,7 +229,9 @@ async def update_dataset(
     return doc
 
 
-@router.delete("/{agent_slug}/eval/datasets/{dataset_id}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete(
+    "/{agent_slug}/eval/datasets/{dataset_id}", status_code=status.HTTP_204_NO_CONTENT, dependencies=[_ADMIN_ONLY]
+)
 async def delete_dataset(
     agent_slug: str,
     dataset_id: str,
@@ -243,7 +251,9 @@ async def delete_dataset(
 # ---------------------------------------------------------------------------
 
 
-@router.post("/{agent_slug}/eval/datasets/{dataset_id}/cases", status_code=status.HTTP_201_CREATED)
+@router.post(
+    "/{agent_slug}/eval/datasets/{dataset_id}/cases", status_code=status.HTTP_201_CREATED, dependencies=[_ADMIN_ONLY]
+)
 async def create_case(
     agent_slug: str,
     dataset_id: str,
@@ -281,7 +291,11 @@ async def list_cases(
     return {"cases": cases, "total": len(cases)}
 
 
-@router.delete("/{agent_slug}/eval/datasets/{dataset_id}/cases/{case_id}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete(
+    "/{agent_slug}/eval/datasets/{dataset_id}/cases/{case_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    dependencies=[_ADMIN_ONLY],
+)
 async def delete_case(
     agent_slug: str,
     dataset_id: str,
@@ -302,7 +316,9 @@ async def delete_case(
 # ---------------------------------------------------------------------------
 
 
-@router.post("/{agent_slug}/eval/datasets/{dataset_id}/run", status_code=status.HTTP_202_ACCEPTED)
+@router.post(
+    "/{agent_slug}/eval/datasets/{dataset_id}/run", status_code=status.HTTP_202_ACCEPTED, dependencies=[_ADMIN_ONLY]
+)
 async def trigger_eval_run(
     agent_slug: str,
     dataset_id: str,

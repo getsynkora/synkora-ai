@@ -93,7 +93,13 @@ class TestToolExecutor:
 
     def test_build_headers_custom(self, executor_custom):
         with patch("src.services.custom_tools.tool_executor.decrypt_value") as mock_decrypt:
-            mock_decrypt.return_value = "decrypted_key"
+
+            def decrypt(value):
+                if value == "plain_value":
+                    raise ValueError("not a token")  # a row stored before header values were encrypted
+                return "decrypted_key"
+
+            mock_decrypt.side_effect = decrypt
             operation = {"operation_id": "test"}
             headers = executor_custom._build_headers(operation)
 

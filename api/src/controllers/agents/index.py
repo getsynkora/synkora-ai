@@ -67,6 +67,109 @@ def sanitize_agent_metadata(supplied: dict | None, existing: dict | None = None)
     return sanitized
 
 
+# Shown in place of a stored secret. The edit form sends it back unchanged, which means "keep what is stored".
+SECRET_MASK = "********"
+
+
+def mask_agent_llm_config(llm_config: Any) -> Any:
+    """Hide the stored provider key (an encrypted blob) in a response, keeping the fact that one is set."""
+    if not isinstance(llm_config, dict) or not llm_config.get("api_key"):
+        return llm_config
+    return {**llm_config, "api_key": SECRET_MASK}
+
+
+def mask_observability_config(observability_config: Any) -> Any:
+    """Hide the Langfuse secret key in a response: reading an agent needs no role, the key opens the whole project."""
+    if not isinstance(observability_config, dict) or not observability_config.get("langfuse_secret_key"):
+        return observability_config
+    return {**observability_config, "langfuse_secret_key": SECRET_MASK}
+
+
+def _is_masked(value: Any) -> bool:
+    return isinstance(value, str) and value.startswith(SECRET_MASK)
+
+
+def _same_endpoint(new: Any, stored: Any) -> bool:
+    return (new or "").strip().rstrip("/") == (stored or "").strip().rstrip("/")
+
+
+def merge_masked_llm_config(new_config: dict, stored_config: dict | None) -> dict:
+    """Put the stored provider key back where the client returned the mask; never store the mask itself.
+
+    The stored key only follows the provider and endpoint it was saved for, so a masked key cannot be
+    re-pointed at another server.
+    """
+    if not _is_masked(new_config.get("api_key")):
+        return new_config
+    stored = stored_config if isinstance(stored_config, dict) else {}
+    merged = dict(new_config)
+    if (
+        stored.get("api_key")
+        and new_config.get("provider") == stored.get("provider")
+        and _same_endpoint(new_config.get("api_base"), stored.get("api_base"))
+    ):
+        merged["api_key"] = stored["api_key"]
+        return merged
+    raise HTTPException(
+        status_code=status.HTTP_400_BAD_REQUEST,
+        detail="Re-enter the API key to change the provider or API base URL.",
+    )
+
+
+def merge_masked_observability_config(new_config: dict, stored_config: dict | None) -> dict:
+    """Put the stored Langfuse secret back where the client returned the mask; never store the mask itself.
+
+    The stored secret is only kept for the host it was saved for: otherwise an update could send it to a
+    server of the caller's choosing.
+    """
+    if not _is_masked(new_config.get("langfuse_secret_key")):
+        return new_config
+    stored = stored_config if isinstance(stored_config, dict) else {}
+    if stored.get("langfuse_secret_key") and _same_endpoint(
+        new_config.get("langfuse_host"), stored.get("langfuse_host")
+    ):
+        return {**new_config, "langfuse_secret_key": stored["langfuse_secret_key"]}
+    raise HTTPException(
+        status_code=status.HTTP_400_BAD_REQUEST,
+        detail="Re-enter the Langfuse secret key to change the Langfuse host.",
+    )
+
+
+async def _require_tenant_role_and_contact(
+    db: AsyncSession, tenant_id: uuid.UUID, role_id: str | None, human_contact_id: str | None
+) -> tuple[uuid.UUID | None, uuid.UUID | None]:
+    """Resolve the ids an agent may link to: a role template of this tenant (or a system one), a contact of this tenant.
+
+    Without this an agent could be pointed at another tenant's role or contact and read its name back.
+    """
+    from sqlalchemy import or_
+
+    from src.models.agent_role import AgentRole
+    from src.models.human_contact import HumanContact
+
+    role_uuid = contact_uuid = None
+    try:
+        role_uuid = uuid.UUID(role_id) if role_id else None
+        contact_uuid = uuid.UUID(human_contact_id) if human_contact_id else None
+    except (ValueError, AttributeError, TypeError):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid role or contact ID") from None
+    if role_uuid is not None:
+        found = await db.execute(
+            select(AgentRole.id).where(
+                AgentRole.id == role_uuid, or_(AgentRole.tenant_id == tenant_id, AgentRole.is_system_template)
+            )
+        )
+        if found.scalar_one_or_none() is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Role not found")
+    if contact_uuid is not None:
+        found = await db.execute(
+            select(HumanContact.id).where(HumanContact.id == contact_uuid, HumanContact.tenant_id == tenant_id)
+        )
+        if found.scalar_one_or_none() is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Human contact not found")
+    return role_uuid, contact_uuid
+
+
 def validate_avatar_reference(value: str | None, tenant_id: uuid.UUID) -> str | None:
     """Accept external web images or storage objects owned by the agent's tenant."""
     if not value:
@@ -363,6 +466,10 @@ async def create_agent(
             upsert_image_generation_llm_config,
         )
 
+        role_uuid, human_contact_uuid = await _require_tenant_role_and_contact(
+            db, tenant_id, request.role_id, request.human_contact_id
+        )
+
         # Save to database
         db_agent = Agent(
             tenant_id=tenant_id,
@@ -380,8 +487,8 @@ async def create_agent(
             is_public=getattr(request, "is_public", False),
             category=getattr(request, "category", None),
             tags=getattr(request, "tags", []) or [],
-            role_id=uuid.UUID(request.role_id) if request.role_id else None,
-            human_contact_id=uuid.UUID(request.human_contact_id) if request.human_contact_id else None,
+            role_id=role_uuid,
+            human_contact_id=human_contact_uuid,
         )
 
         db.add(db_agent)
@@ -949,10 +1056,11 @@ async def get_agent(
 
         # SECURITY: strip sensitive config fields when serving a cross-tenant public agent
         if is_own_agent:
-            llm_config_out = db_agent.llm_config
+            # Any member can read an agent, so stored secrets are masked even for the owning tenant
+            llm_config_out = mask_agent_llm_config(db_agent.llm_config)
             system_prompt_out = db_agent.system_prompt
             tools_config_out = db_agent.tools_config
-            observability_config_out = db_agent.observability_config or {}
+            observability_config_out = mask_observability_config(db_agent.observability_config or {})
         else:
             raw_llm = db_agent.llm_config or {}
             # SECURITY: hide model/provider info for cross-tenant public agents when
@@ -1074,7 +1182,7 @@ async def get_agent_stats(
 
         # For cross-tenant public agents, strip sensitive configuration fields
         if is_own_agent:
-            llm_config_response = db_agent.llm_config
+            llm_config_response = mask_agent_llm_config(db_agent.llm_config)
         else:
             # Only expose the model name; remove api_key, api_base, and other secrets
             raw_llm = db_agent.llm_config or {}
@@ -1090,7 +1198,10 @@ async def get_agent_stats(
             "status": db_agent.status,
             "llm_config": llm_config_response,
             # Holds the Langfuse secret key: never for another tenant's public agent (get_agent does the same)
-            "observability_config": (db_agent.observability_config or {}) if is_own_agent else {},
+            # and masked for the owning tenant, whose members read this without a role
+            "observability_config": mask_observability_config(db_agent.observability_config or {})
+            if is_own_agent
+            else {},
             "suggestion_prompts": db_agent.suggestion_prompts or [],
             "created_at": db_agent.created_at.isoformat(),
             "updated_at": db_agent.updated_at.isoformat(),
@@ -1194,7 +1305,10 @@ async def update_agent(
             updated_llm_config = (
                 request.llm_config.copy() if isinstance(request.llm_config, dict) else request.llm_config
             )
-            if isinstance(updated_llm_config, dict) and updated_llm_config.get("api_key"):
+            if isinstance(updated_llm_config, dict) and _is_masked(updated_llm_config.get("api_key")):
+                # The read routes return a mask for the key: keep the stored key, do not encrypt and store the mask
+                updated_llm_config = merge_masked_llm_config(updated_llm_config, db_agent.llm_config)
+            elif isinstance(updated_llm_config, dict) and updated_llm_config.get("api_key"):
                 from src.services.agents.security import encrypt_value
 
                 updated_llm_config["api_key"] = encrypt_value(updated_llm_config["api_key"])
@@ -1202,7 +1316,10 @@ async def update_agent(
         if request.tools_config is not None:
             db_agent.tools_config = request.tools_config
         if request.observability_config is not None:
-            db_agent.observability_config = request.observability_config
+            new_observability = request.observability_config
+            if isinstance(new_observability, dict):
+                new_observability = merge_masked_observability_config(new_observability, db_agent.observability_config)
+            db_agent.observability_config = new_observability
         if request.suggestion_prompts is not None:
             # SECURITY: Sanitize suggestion_prompts to prevent stored XSS
             from src.services.security.input_sanitizer import sanitize_suggestion_prompts
@@ -1233,10 +1350,14 @@ async def update_agent(
         if request.workflow_config is not None:
             db_agent.workflow_config = request.workflow_config
         # Role-based agent fields
-        if request.role_id is not None:
-            db_agent.role_id = uuid.UUID(request.role_id) if request.role_id else None
-        if request.human_contact_id is not None:
-            db_agent.human_contact_id = uuid.UUID(request.human_contact_id) if request.human_contact_id else None
+        if request.role_id is not None or request.human_contact_id is not None:
+            role_uuid, human_contact_uuid = await _require_tenant_role_and_contact(
+                db, tenant_id, request.role_id, request.human_contact_id
+            )
+            if request.role_id is not None:
+                db_agent.role_id = role_uuid
+            if request.human_contact_id is not None:
+                db_agent.human_contact_id = human_contact_uuid
         if request.routing_mode is not None:
             valid_modes = {"fixed", "round_robin", "cost_opt", "intent", "latency_opt", "jev"}
             if request.routing_mode not in valid_modes:
@@ -1493,7 +1614,10 @@ async def clone_agent(
     agent_slug: str,
     request: CloneAgentRequest,
     tenant_id: uuid.UUID = Depends(get_current_tenant_id),
+    current_account=Depends(get_current_account),
     db: AsyncSession = Depends(get_async_db),
+    # Cloning makes a new agent, so it needs the same role as creating one
+    _: None = Depends(require_role(AccountRole.ADMIN)),
 ):
     """
     Clone an existing agent with configurable options.
@@ -1545,6 +1669,7 @@ async def clone_agent(
         # Clone the agent with same settings
         cloned_agent = Agent(
             tenant_id=tenant_id,
+            created_by=current_account.id,
             agent_name=request.new_name,
             agent_type=source_agent.agent_type,
             description=source_agent.description,
@@ -1554,7 +1679,8 @@ async def clone_agent(
             tools_config=source_agent.tools_config.copy()
             if (source_agent.tools_config and request.clone_tools)
             else None,
-            agent_metadata=source_agent.agent_metadata.copy() if source_agent.agent_metadata else {},
+            # Server-managed keys (platform tools, a host filesystem path) are not inherited by a copy
+            agent_metadata=sanitize_agent_metadata(source_agent.agent_metadata),
             observability_config=source_agent.observability_config.copy()
             if source_agent.observability_config
             else None,

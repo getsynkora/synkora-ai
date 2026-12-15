@@ -116,7 +116,8 @@ class TestExecuteLoadTest:
         executor = MagicMock()
         executor.execute_docker = AsyncMock(return_value={"error": "k6 crashed"})
         p_session, p_gen, p_exec, p_pub, p_store, p_export, p_loop = self._patches(db, executor)
-        with p_session, p_gen, p_exec, p_pub, p_store, p_export, p_loop:
+        with p_session, p_gen as gen, p_exec, p_pub, p_store, p_export, p_loop:
+            gen.return_value.generate.return_value = "SCRIPT"
             result = _fn(lt.execute_load_test)(MagicMock(), RUN_ID)
         assert result["success"] is True
         assert result["status"] == "failed"

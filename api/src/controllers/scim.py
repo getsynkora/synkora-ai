@@ -255,7 +255,10 @@ async def delete_user(
     db: AsyncSession = Depends(get_async_db),
 ) -> Response:
     """Deactivate (soft-delete) a User."""
-    found = await scim_service.delete_user(db, tenant_id, user_id)
+    try:
+        found = await scim_service.delete_user(db, tenant_id, user_id)
+    except ValueError as exc:
+        return _scim_error(str(exc), 400)
     if not found:
         return _scim_error("User not found", 404)
     return Response(status_code=204)

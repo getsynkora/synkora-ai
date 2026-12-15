@@ -280,13 +280,13 @@ class TestPasswordReset:
         assert await AuthService.request_password_reset(db, "nobody@acme.io") is None
 
     async def test_request_rejects_scim_accounts(self, db):
-        db.execute.return_value = _result(SimpleNamespace(auth_provider="scim"))
+        db.execute.return_value = _result(SimpleNamespace(id=uuid.uuid4(), auth_provider="scim"))
         with pytest.raises(ValueError, match="managed via SSO/SCIM"):
             await AuthService.request_password_reset(db, "ann@acme.io")
         db.commit.assert_not_awaited()
 
     async def test_reset_rejects_scim_accounts(self, db):
-        db.execute.return_value = _result(SimpleNamespace(auth_provider="scim"))
+        db.execute.return_value = _result(SimpleNamespace(id=uuid.uuid4(), auth_provider="scim"))
         with pytest.raises(ValueError, match="managed via SSO/SCIM"):
             await AuthService.reset_password(db, "tok", "NewPassw0rd!")
 
@@ -300,6 +300,7 @@ class TestPasswordReset:
             password_hash="old",
             auth_version=2,
             email_verified_at=None,
+            email="ann@acme.io",
         )
 
     async def test_reset_rejects_reused_password(self, db):

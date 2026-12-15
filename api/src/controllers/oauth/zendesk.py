@@ -21,6 +21,7 @@ from ...middleware.auth_middleware import get_current_account, get_current_tenan
 from ...models.tenant import Account
 from ...models.user_oauth_token import UserOAuthToken
 from ...services.agents.security import decrypt_value, encrypt_value
+from ...services.oauth.endpoint_guard import provider_config
 from ...services.oauth.zendesk_oauth import ZendeskOAuth
 from ...services.security.oauth_state_service import create_oauth_state, get_oauth_state
 from .base import (
@@ -66,7 +67,7 @@ async def zendesk_authorize(
         if oauth_app.auth_method == "api_token":
             return _safe_success_redirect(redirect_url, "/oauth-apps", base_url, "zendesk", method="api_token")
 
-        subdomain = (oauth_app.config or {}).get("subdomain", "").strip()
+        subdomain = str((await provider_config(db, oauth_app)).get("subdomain") or "").strip()
         if not subdomain:
             raise HTTPException(status_code=400, detail="Zendesk subdomain not configured for this OAuth app")
 
@@ -132,7 +133,7 @@ async def zendesk_callback(
         if not oauth_app:
             raise HTTPException(status_code=404, detail="OAuth app not found")
 
-        subdomain = (oauth_app.config or {}).get("subdomain", "").strip()
+        subdomain = str((await provider_config(db, oauth_app)).get("subdomain") or "").strip()
         if not subdomain:
             raise HTTPException(status_code=400, detail="Zendesk subdomain not configured")
 

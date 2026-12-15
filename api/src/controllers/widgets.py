@@ -55,6 +55,9 @@ _VISITOR_CHAT_MIN_PER_HOUR = 20
 # Config / history / sessions / push-register calls per visitor per hour. They are counted apart from chat
 # messages, so loading the widget never eats into the chat limit.
 _VISITOR_READS_PER_HOUR = 600
+# Upper bound for a widget's hourly chat limit. The limit caps what the public widget key can spend, so it
+# cannot be set to a value that switches it off.
+MAX_WIDGET_RATE_LIMIT = 100_000
 
 
 def _widget_client_ip(http_request: Request) -> str:
@@ -182,7 +185,7 @@ class CreateWidgetRequest(BaseModel):
     theme_config: dict[str, Any] | None = Field(
         None, description="JSON configuration for widget appearance and behavior"
     )
-    rate_limit: int = Field(100, description="Maximum requests per hour")
+    rate_limit: int = Field(100, ge=1, le=MAX_WIDGET_RATE_LIMIT, description="Maximum requests per hour")
 
 
 class UpdateWidgetRequest(BaseModel):
@@ -191,7 +194,7 @@ class UpdateWidgetRequest(BaseModel):
     widget_name: str | None = Field(None, description="Human-readable name for the widget")
     allowed_domains: list[str] | None = Field(None, description="List of domains allowed to embed this widget")
     theme_config: dict[str, Any] | None = Field(None, description="JSON configuration for widget appearance")
-    rate_limit: int | None = Field(None, description="Maximum requests per hour")
+    rate_limit: int | None = Field(None, ge=1, le=MAX_WIDGET_RATE_LIMIT, description="Maximum requests per hour")
     is_active: bool | None = Field(None, description="Whether the widget is active")
     identity_verification_required: bool | None = Field(None, description="Require HMAC identity verification")
     enable_agent_routing: bool | None = Field(None, description="Enable org-based agent routing")
@@ -240,6 +243,8 @@ async def create_widget(
     request: CreateWidgetRequest,
     tenant_id: uuid.UUID = Depends(get_current_tenant_id),
     db: AsyncSession = Depends(get_async_db),
+    # Admins only: a new widget hands out a working public key and identity secret for the agent
+    _: None = Depends(require_role(AccountRole.ADMIN)),
 ):
     try:
         try:
@@ -827,6 +832,8 @@ async def close_widget_session(
         widget = await WidgetAuthMiddleware.validate_api_key(api_key, db)
         if not widget:
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or inactive widget API key")
+        # Same domain allow-list and per-visitor limit as the other widget-key routes
+        await _guard_widget_read(widget, http_request)
 
         external_user_id = http_request.headers.get("X-Widget-User-Id")
         from src.services.security.widget_identity import conversation_scope
@@ -926,7 +933,8 @@ async def get_widget(
             data={
                 "widget_id": str(widget.id),
                 "widget_name": widget.widget_name,
-                "api_key": widget.api_key,
+                # Never the stored key value (ciphertext, or the plain key on old rows); the embed code has the key
+                "key_prefix": widget.key_prefix,
                 "agent_id": str(widget.agent_id),
                 "agent_name": widget.agent.agent_name,
                 "allowed_domains": widget.allowed_domains,
@@ -953,6 +961,8 @@ async def update_widget(
     request: UpdateWidgetRequest,
     tenant_id: uuid.UUID = Depends(get_current_tenant_id),
     db: AsyncSession = Depends(get_async_db),
+    # Admins only: these settings decide who may use the public widget key and how much it may spend
+    _: None = Depends(require_role(AccountRole.ADMIN)),
 ):
     try:
         try:
@@ -1018,6 +1028,8 @@ async def delete_widget(
     widget_id: str,
     tenant_id: uuid.UUID = Depends(get_current_tenant_id),
     db: AsyncSession = Depends(get_async_db),
+    # Admins only: deleting takes a live widget (and its key) away from the whole tenant
+    _: None = Depends(require_role(AccountRole.ADMIN)),
 ):
     try:
         try:
@@ -2167,6 +2179,8 @@ async def widget_respond_approval(
     widget = await WidgetAuthMiddleware.validate_api_key(api_key, db)
     if not widget:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid widget API key")
+    # Approving a tool call is at least as sensitive as chatting: same domain allow-list and per-visitor limit
+    await _guard_widget_read(widget, http_request)
 
     try:
         import hashlib

@@ -35,7 +35,7 @@ class FakeDb:
     """Routes SELECT statements to canned results based on the table/filters used."""
 
     def __init__(self):
-        self.agent = SimpleNamespace(id=AGENT_ID)
+        self.agent = SimpleNamespace(id=AGENT_ID, tenant_id=TENANT_ID)
         self.oauth_ids = []
         self.slack_bot_id = None
         self.custom_tool = None

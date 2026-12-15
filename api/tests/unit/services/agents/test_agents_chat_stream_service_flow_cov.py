@@ -195,9 +195,13 @@ class Harness:
             await asyncio.sleep(0)
         return events
 
-    def conversation(self, account_id=None, agent_id=None):
+    def conversation(self, account_id=None, agent_id=AGENT_ID):
+        """A conversation of the agent being run; the same result also answers the agent lookup (``first``)."""
         conv = SimpleNamespace(account_id=account_id, agent_id=agent_id, name="Chat", status="ACTIVE")
-        self.db.execute.return_value = MagicMock(scalar_one_or_none=MagicMock(return_value=conv))
+        self.db.execute.return_value = MagicMock(
+            scalar_one_or_none=MagicMock(return_value=conv),
+            first=MagicMock(return_value=SimpleNamespace(id=AGENT_ID, created_by=None)),
+        )
         return conv
 
 
@@ -436,7 +440,8 @@ class TestRefusals:
         conv = SimpleNamespace(account_id=USER_ID, agent_id=uuid.uuid4(), name="Chat", status="ACTIVE")
         h.db.execute.side_effect = [
             MagicMock(scalar_one_or_none=MagicMock(return_value=conv)),
-            MagicMock(scalar_one_or_none=MagicMock(return_value=None)),
+            # the agent being run is not the conversation's agent
+            MagicMock(first=MagicMock(return_value=SimpleNamespace(id=AGENT_ID, created_by=None))),
         ]
         events = await h.run(conversation_id=str(CONV_ID), user_id=str(USER_ID))
         assert events == [{"type": "error", "error": DENIED}]

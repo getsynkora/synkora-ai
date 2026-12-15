@@ -79,6 +79,7 @@ def ctx():
 
     app.dependency_overrides[get_async_db] = mock_db
     app.dependency_overrides[get_current_tenant_id] = lambda: tenant_id
+    app.dependency_overrides[ds_module._require_admin] = lambda: None  # caller is a workspace admin
     app.dependency_overrides[get_current_account] = lambda: account
     return TestClient(app), tenant_id, db, account
 

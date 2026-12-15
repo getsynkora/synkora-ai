@@ -26,6 +26,14 @@ SCHEMA_INFO = {
 NOW = datetime(2025, 5, 1, tzinfo=UTC)
 
 
+@pytest.fixture(autouse=True)
+def _caller_is_tenant_admin(monkeypatch):
+    """Changing custom tools needs the ADMIN role; these tests call as a tenant admin."""
+    from src.services.auth_service import AuthService
+
+    monkeypatch.setattr(AuthService, "check_permission", AsyncMock(return_value=True))
+
+
 def _result(scalar=None, items=None):
     res = MagicMock()
     res.scalar_one_or_none.return_value = scalar

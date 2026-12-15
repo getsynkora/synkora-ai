@@ -6,6 +6,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src.services.integrations.email_service import EmailService
 
 
+@pytest.fixture(autouse=True)
+def _smtp_target_allowed():
+    """SMTP hosts here are placeholders: skip the DNS-based network-target check (covered by its own tests)."""
+    with patch("src.services.security.url_validator.check_network_target", return_value=None):
+        yield
+
+
 class TestEmailService:
     @pytest.fixture
     def mock_db_session(self):

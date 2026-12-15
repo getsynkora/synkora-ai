@@ -71,7 +71,11 @@ def db():
 
 
 @pytest.fixture
-def client(db):
+def client(db, monkeypatch):
+    from src.services.auth_service import AuthService
+
+    # The settings write needs a workspace admin
+    monkeypatch.setattr(AuthService, "check_permission", AsyncMock(return_value=True))
     app = FastAPI()
     app.include_router(pc.router)
     app.include_router(pc.public_router)

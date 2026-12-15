@@ -27,7 +27,9 @@ class SchedulerService:
         self.task_executor = TaskExecutor(db)
         self.cron_validator = CronValidator()
 
-    async def _validate_references(self, tenant_id: uuid.UUID, task_type: str, config: dict) -> None:
+    async def _validate_references(
+        self, tenant_id: uuid.UUID, task_type: str, config: dict, previous_config: dict | None = None
+    ) -> None:
         """Validate JSON resource references before persisting a task."""
         from pydantic import BaseModel, ConfigDict
 
@@ -69,6 +71,76 @@ class SchedulerService:
             )
             if connection is None:
                 raise ValueError("Database connection is unavailable in this tenant")
+        await self._validate_channel_references(tenant_id, config, previous_config)
+
+    async def _validate_channel_references(
+        self, tenant_id: uuid.UUID, config: dict, previous_config: dict | None = None
+    ) -> None:
+        """Conversation, bot and session ids in a task config must be the caller's own.
+
+        The config is free-form JSON from the tenant. Without this, saving another tenant's
+        conversation id would let the task's memory routes read or wipe that conversation, and
+        another tenant's bot id would send approval messages from their number.
+
+        An id that is already stored for the same agent is not looked up again, so a task whose
+        memory conversation has since been deleted can still be edited.
+        """
+        from src.models.conversation import Conversation
+        from src.models.whatsapp_bot import WhatsAppBot
+
+        channel_config = config.get("approval_channel_config") or {}
+        if not isinstance(channel_config, dict):
+            raise ValueError("approval_channel_config must be an object")
+
+        previous = previous_config if isinstance(previous_config, dict) else {}
+        previous_channel = previous.get("approval_channel_config")
+        previous_channel = previous_channel if isinstance(previous_channel, dict) else {}
+        same_agent = bool(previous) and str(previous.get("agent_id")) == str(config.get("agent_id"))
+        stored_conversations = (
+            {str(previous.get("autonomous_conversation_id")), str(previous_channel.get("conversation_id"))}
+            if same_agent
+            else set()
+        )
+
+        conversation_ids = [
+            value
+            for value in (config.get("autonomous_conversation_id"), channel_config.get("conversation_id"))
+            if value and str(value) not in stored_conversations
+        ]
+        if conversation_ids:
+            try:
+                agent_id = uuid.UUID(str(config.get("agent_id", "")))
+                conversation_uuids = {uuid.UUID(str(value)) for value in conversation_ids}
+            except ValueError as e:
+                raise ValueError("Conversation is unavailable for this agent") from e
+            # agent_id was checked against the tenant above, so this also scopes to the tenant.
+            for conversation_uuid in conversation_uuids:
+                conversation = await self.db.scalar(
+                    select(Conversation.id).where(
+                        Conversation.id == conversation_uuid, Conversation.agent_id == agent_id
+                    )
+                )
+                if conversation is None:
+                    raise ValueError("Conversation is unavailable for this agent")
+
+        bot_id = channel_config.get("bot_id")
+        if bot_id and str(bot_id) != str(previous_channel.get("bot_id")):
+            try:
+                bot_uuid = uuid.UUID(str(bot_id))
+            except ValueError as e:
+                raise ValueError("WhatsApp bot is unavailable in this tenant") from e
+            bot = await self.db.scalar(
+                select(WhatsAppBot.id).where(WhatsAppBot.id == bot_uuid, WhatsAppBot.tenant_id == tenant_id)
+            )
+            if bot is None:
+                raise ValueError("WhatsApp bot is unavailable in this tenant")
+
+        session_id = channel_config.get("session_id")
+        if session_id and str(session_id) != str(previous_channel.get("session_id")):
+            from src.services.whatsapp.whatsapp_web_service import WhatsAppWebService
+
+            if not WhatsAppWebService.session_belongs_to(str(session_id), tenant_id):
+                raise ValueError("WhatsApp session is unavailable in this tenant")
 
     async def create_task(
         self,
@@ -230,7 +302,10 @@ class SchedulerService:
             kwargs["config"] = dict(kwargs.get("config", task.config) or {})
             kwargs["config"]["database_connection_id"] = kwargs.pop("database_connection_id")
         await self._validate_references(
-            task.tenant_id, kwargs.get("task_type", task.task_type), kwargs.get("config", task.config) or {}
+            task.tenant_id,
+            kwargs.get("task_type", task.task_type),
+            kwargs.get("config", task.config) or {},
+            previous_config=task.config,
         )
 
         # Update fields

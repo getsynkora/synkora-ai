@@ -15,7 +15,8 @@ from sqlalchemy import select
 from sqlalchemy.orm.attributes import flag_modified
 
 from src.core.database import get_async_db
-from src.middleware.auth_middleware import get_current_account, get_current_tenant_id
+from src.middleware.auth_middleware import get_current_account, get_current_tenant_id, require_role
+from src.models import AccountRole
 from src.models.agent import Agent
 
 router = APIRouter()
@@ -100,7 +101,7 @@ async def get_voice_meetings_config(
     return VoiceMeetingsConfig(**cfg).model_dump()
 
 
-@router.put("/{agent_id}/voice-meetings")
+@router.put("/{agent_id}/voice-meetings", dependencies=[Depends(require_role(AccountRole.ADMIN))])
 async def update_voice_meetings_config(
     agent_id: str,
     body: VoiceMeetingsConfig,
@@ -116,6 +117,39 @@ async def update_voice_meetings_config(
     flag_modified(agent, "agent_metadata")
     await db.commit()
     return body.model_dump()
+
+
+async def _require_agent_bot(service, bot_id: str, agent: Agent) -> None:
+    """
+    Refuse a Recall.ai bot id that this agent did not dispatch.
+
+    The Recall.ai key can be shared by several agents (and members), so a bot id alone would let a caller stop
+    another agent's bot or read the transcript of a meeting it was never sent to. Every bot Synkora dispatches is
+    tagged with its agent id; anything else, or any failure to check, is answered as not found.
+    """
+    import aiohttp
+
+    not_found = HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Meeting bot not found")
+    try:
+        bot_uuid = UUID(bot_id)
+    except ValueError:
+        raise not_found from None
+    try:
+        async with (
+            aiohttp.ClientSession() as session,
+            session.get(f"{service.base_url}/bot/{bot_uuid}/", headers=service.headers, allow_redirects=False) as resp,
+        ):
+            if resp.status != 200:
+                raise not_found
+            bot = await resp.json()
+    except HTTPException:
+        raise
+    except Exception:
+        logger.warning("Could not verify Recall.ai bot %s for agent %s", bot_uuid, agent.id)
+        raise not_found from None
+    owner = (bot.get("metadata") or {}).get("synkora_agent_id") if isinstance(bot, dict) else None
+    if not owner or str(owner) != str(agent.id):
+        raise not_found
 
 
 # ---------------------------------------------------------------------------
@@ -165,7 +199,8 @@ async def get_web_call_token(
 # ---------------------------------------------------------------------------
 
 
-@router.post("/{agent_id}/meetings/dispatch")
+# Sends a paid bot into a meeting with the tenant's Recall.ai key: an agent-config action, admins only
+@router.post("/{agent_id}/meetings/dispatch", dependencies=[Depends(require_role(AccountRole.ADMIN))])
 async def dispatch_meeting_bot(
     agent_id: str,
     body: DispatchRequest,
@@ -269,7 +304,7 @@ async def list_meetings(
     return result["data"]
 
 
-@router.delete("/{agent_id}/meetings/{bot_id}")
+@router.delete("/{agent_id}/meetings/{bot_id}", dependencies=[Depends(require_role(AccountRole.ADMIN))])
 async def remove_meeting_bot(
     agent_id: str,
     bot_id: str,
@@ -297,6 +332,7 @@ async def remove_meeting_bot(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Recall.ai is not configured.")
 
     service = RecallService(api_key=api_key, region=region, webhook_base_url=get_app_base_url())
+    await _require_agent_bot(service, bot_id, agent)
     result = await service.remove_bot(bot_id)
     if not result.get("success"):
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=result.get("error", "Recall.ai error"))
@@ -304,7 +340,8 @@ async def remove_meeting_bot(
     return {"success": True}
 
 
-@router.get("/{agent_id}/meetings/{bot_id}/transcript")
+# A transcript is everything said in the meeting: admins only
+@router.get("/{agent_id}/meetings/{bot_id}/transcript", dependencies=[Depends(require_role(AccountRole.ADMIN))])
 async def get_meeting_transcript(
     agent_id: str,
     bot_id: str,
@@ -332,6 +369,7 @@ async def get_meeting_transcript(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Recall.ai is not configured.")
 
     service = RecallService(api_key=api_key, region=region, webhook_base_url=get_app_base_url())
+    await _require_agent_bot(service, bot_id, agent)
     result = await service.get_transcript(bot_id)
     if not result.get("success"):
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=result.get("error", "Recall.ai error"))

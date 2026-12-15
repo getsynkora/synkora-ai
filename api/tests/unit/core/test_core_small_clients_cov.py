@@ -221,13 +221,13 @@ class TestTypeSafeClient:
         post.assert_not_awaited()
 
     async def test_success(self):
-        c = TypeSafeClient(api_key="key", base_url="https://ts.test/v1")
+        c = TypeSafeClient(api_key="key")
         post = AsyncMock(return_value=_response({"answers": {"q1": True}}))
         with _patched_async_client(post):
             out = await c.evaluate({"page": 1}, {"q1": {"question": "ok?"}}, model="jev-2")
         assert out == {"answers": {"q1": True}}
         post.assert_awaited_once_with(
-            "https://ts.test/v1/systemone",
+            "https://api.typesafe.ai/v1/systemone",
             json={
                 "state": {"page": 1},
                 "model": "jev-2",

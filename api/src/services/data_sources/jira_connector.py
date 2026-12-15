@@ -26,6 +26,7 @@ from src.models.data_source import DataSource
 from src.services.agents.security import decrypt_value
 
 from .base_connector import BaseConnector
+from .endpoint_guard import guarded_client
 
 logger = logging.getLogger(__name__)
 
@@ -54,7 +55,7 @@ class JiraConnector(BaseConnector):
 
             self._headers = await self._build_headers()
             # Verify connection
-            async with httpx.AsyncClient(headers=self._headers, timeout=15) as client:
+            async with await self._client(timeout=15) as client:
                 resp = await client.get(f"{self._base_url}/rest/api/3/myself")
                 resp.raise_for_status()
                 user = resp.json()
@@ -64,6 +65,10 @@ class JiraConnector(BaseConnector):
             logger.error("Jira connect failed: %s", exc)
             return False
 
+    async def _client(self, timeout: float) -> httpx.AsyncClient:
+        # base_url is tenant-supplied: the client only talks to that checked, pinned host (no SSRF, no redirects).
+        return await guarded_client(self._base_url, headers=self._headers, timeout=timeout)
+
     async def disconnect(self) -> None:
         self._headers = {}
 
@@ -72,7 +77,7 @@ class JiraConnector(BaseConnector):
             connected = await self.connect()
             if not connected:
                 return {"success": False, "message": "Failed to connect", "details": {}}
-            async with httpx.AsyncClient(headers=self._headers, timeout=15) as client:
+            async with await self._client(timeout=15) as client:
                 resp = await client.get(f"{self._base_url}/rest/api/3/serverInfo")
                 info = resp.json()
             await self.disconnect()
@@ -91,7 +96,7 @@ class JiraConnector(BaseConnector):
     async def get_document_count(self) -> int:
         try:
             jql = self._build_jql(since=None)
-            async with httpx.AsyncClient(headers=self._headers, timeout=30) as client:
+            async with await self._client(timeout=30) as client:
                 resp = await client.get(
                     f"{self._base_url}/rest/api/3/search",
                     params={"jql": jql, "maxResults": 0},
@@ -180,7 +185,7 @@ class JiraConnector(BaseConnector):
             "summary,description,status,priority,assignee,reporter,created,updated,labels,comment,issuetype,project"
         )
         try:
-            async with httpx.AsyncClient(headers=self._headers, timeout=30) as client:
+            async with await self._client(timeout=30) as client:
                 resp = await client.get(
                     f"{self._base_url}/rest/api/3/search",
                     params={
@@ -199,7 +204,7 @@ class JiraConnector(BaseConnector):
 
     async def _fetch_comments(self, issue_id: str) -> list[dict[str, Any]]:
         try:
-            async with httpx.AsyncClient(headers=self._headers, timeout=15) as client:
+            async with await self._client(timeout=15) as client:
                 resp = await client.get(f"{self._base_url}/rest/api/3/issue/{issue_id}/comment")
                 resp.raise_for_status()
                 comments = resp.json().get("comments", [])

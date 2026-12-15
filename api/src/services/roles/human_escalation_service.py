@@ -6,6 +6,7 @@ Handles creation, notification, and resolution of escalations
 using Slack, WhatsApp, and Email notification channels.
 """
 
+import html
 import logging
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -286,7 +287,12 @@ class HumanEscalationService:
 
             result = await self.db.execute(
                 select(SlackBot).filter(
-                    and_(SlackBot.workspace_id == human.slack_workspace_id, SlackBot.connection_status == "connected")
+                    and_(
+                        SlackBot.workspace_id == human.slack_workspace_id,
+                        SlackBot.connection_status == "connected",
+                        # The workspace id on a contact is free text: never pick another tenant's bot.
+                        SlackBot.tenant_id == human.tenant_id,
+                    )
                 )
             )
             slack_bot = result.scalar_one_or_none()
@@ -322,6 +328,15 @@ class HumanEscalationService:
 
             email_service = EmailService(self.db)
 
+            # Escalation text comes from agents and users: escape it so it cannot inject markup
+            # (links, images, hidden text) into a mail that looks like it comes from the platform.
+            safe_agent = html.escape(str(agent_name))
+            safe_project = html.escape(str(project_name))
+            safe_priority = html.escape(str(escalation.priority))
+            safe_reason = html.escape(str(escalation.reason).replace("_", " ").title())
+            safe_message = html.escape(str(escalation.message)).replace("\n", "<br>")
+            safe_context = html.escape(str(escalation.context_summary)) if escalation.context_summary else ""
+
             # Create HTML email content
             html_content = f"""
             <!DOCTYPE html>
@@ -343,21 +358,21 @@ class HumanEscalationService:
             </head>
             <body>
                 <div class="container">
-                    <div class="header priority-{escalation.priority}">
+                    <div class="header priority-{safe_priority}">
                         <h2 style="margin: 0;">🤖 Agent Escalation</h2>
-                        <p style="margin: 10px 0 0 0; opacity: 0.9;">From {agent_name} • {project_name}</p>
+                        <p style="margin: 10px 0 0 0; opacity: 0.9;">From {safe_agent} • {safe_project}</p>
                     </div>
                     <div class="content">
                         <div class="meta">
-                            <strong>Reason:</strong> {escalation.reason.replace("_", " ").title()}<br>
-                            <strong>Priority:</strong> {escalation.priority.upper()}<br>
-                            <strong>Project:</strong> {project_name}
+                            <strong>Reason:</strong> {safe_reason}<br>
+                            <strong>Priority:</strong> {safe_priority.upper()}<br>
+                            <strong>Project:</strong> {safe_project}
                         </div>
                         <div class="message-box">
                             <h3 style="margin-top: 0;">Message</h3>
-                            <p>{escalation.message.replace(chr(10), "<br>")}</p>
+                            <p>{safe_message}</p>
                         </div>
-                        {f'<div class="message-box" style="margin-top: 15px; border-left-color: #6b7280;"><h4 style="margin-top: 0;">Context Summary</h4><p>{escalation.context_summary}</p></div>' if escalation.context_summary else ""}
+                        {f'<div class="message-box" style="margin-top: 15px; border-left-color: #6b7280;"><h4 style="margin-top: 0;">Context Summary</h4><p>{safe_context}</p></div>' if safe_context else ""}
                     </div>
                     <div class="footer">
                         <p>This escalation was created automatically by Synkora.</p>

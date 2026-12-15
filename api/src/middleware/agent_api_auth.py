@@ -126,7 +126,17 @@ class AgentApiAuthMiddleware:
     @staticmethod
     async def enforce_request_controls(request: Request, api_key: AgentApiKey) -> None:
         """Apply stored key policy consistently to every API-key entry point."""
-        client_ip = request.client.host if request.client else ""
+        # Behind the ingress the TCP peer is the proxy, not the caller. Resolve the caller the way the rate
+        # limiter does (forwarded headers are read only when the peer is a trusted proxy), otherwise an
+        # allow-list would be compared with the proxy's address: it would block every real caller, or let
+        # everyone in when it happens to contain the proxy's range.
+        from src.utils.ip_utils import get_client_ip
+
+        client_ip = get_client_ip(
+            direct_ip=request.client.host if request.client else "",
+            forwarded_for=request.headers.get("x-forwarded-for"),
+            real_ip=request.headers.get("x-real-ip"),
+        )
         if not AgentApiKeyService.validate_ip_address(api_key, client_ip):
             raise HTTPException(403, "IP address not allowed for this API key")
         if not AgentApiKeyService.validate_origin(api_key, request.headers.get("Origin")):

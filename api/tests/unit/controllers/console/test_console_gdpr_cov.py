@@ -11,7 +11,13 @@ from fastapi.testclient import TestClient
 
 from src.controllers.console.gdpr import router
 from src.core.database import get_async_db
-from src.middleware.auth_middleware import get_current_account, get_current_tenant_id, require_unpinned_session
+from src.middleware.auth_middleware import (
+    get_current_account,
+    get_current_tenant_id,
+    get_token_payload,
+    require_unpinned_session,
+)
+from src.services.auth_service import AuthService
 
 
 def _result(scalar):
@@ -37,7 +43,15 @@ def ctx():
     app.dependency_overrides[get_current_tenant_id] = lambda: tenant_id
     app.dependency_overrides[get_current_account] = lambda: account
     app.dependency_overrides[require_unpinned_session] = lambda: None
-    return SimpleNamespace(client=TestClient(app), tenant_id=tenant_id, account=account, db=db)
+    app.dependency_overrides[get_token_payload] = lambda: {"fid": "family-1"}
+    # Erasure needs re-authentication; these tests are about what happens after it succeeded
+    with (
+        patch.object(AuthService, "register_credential_attempt", new=AsyncMock()),
+        patch.object(AuthService, "clear_credential_attempts", new=AsyncMock()),
+        patch.object(AuthService, "verify_reauthentication", new=AsyncMock(return_value=True)) as reauth,
+        patch("src.services.session_service.SessionService.is_fresh_session", return_value=False),
+    ):
+        yield SimpleNamespace(client=TestClient(app), tenant_id=tenant_id, account=account, db=db, reauth=reauth)
 
 
 def test_export_data_queues_task(ctx):
@@ -48,6 +62,16 @@ def test_export_data_queues_task(ctx):
     assert body["message"].startswith("Export started")
     uuid.UUID(body["request_id"])
     task.delay.assert_called_once_with(str(ctx.account.id), str(ctx.tenant_id), body["request_id"])
+
+
+def test_erase_data_refused_without_reauthentication(ctx):
+    ctx.reauth.return_value = False
+    with patch("src.tasks.gdpr_tasks.erase_account_data") as task:
+        resp = ctx.client.post("/erase-data")
+    assert resp.status_code == 403
+    assert resp.json()["detail"]["code"] == "reauthentication_required"
+    task.delay.assert_not_called()
+    ctx.db.add.assert_not_called()
 
 
 def test_erase_data_rate_limited(ctx):

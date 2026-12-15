@@ -321,7 +321,7 @@ async def test_start_session_publishes_pending_state_and_starts_thread(monkeypat
         "session_db_b64": None,
         "tenant_id": "tenant-1",
     }
-    assert Service._local[SID] == {"client": None, "session_dir": str(clean)}
+    assert Service._local[SID] == {"client": None, "session_dir": str(clean), "tenant_id": "tenant-1"}
     assert thread.started and thread.daemon is True and thread.name == "neonize-session-"
 
 

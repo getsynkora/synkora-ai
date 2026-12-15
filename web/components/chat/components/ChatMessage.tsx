@@ -604,11 +604,12 @@ export const ChatMessage = memo(function ChatMessage({
           const markdownUrls = detectMarkdownUrls(message.content)
           if (markdownUrls.length > 0) {
             return markdownUrls.map((url, index) => (
-              <MarkdownViewer
-                key={`md-${index}`}
-                url={url}
-                primaryColor={primaryColor}
-              />
+              <ClickToLoadImage key={`md-${index}`} src={url} primaryColor={primaryColor} label="Markdown file">
+                <MarkdownViewer
+                  url={url}
+                  primaryColor={primaryColor}
+                />
+              </ClickToLoadImage>
             ))
           }
           return null
@@ -1364,14 +1365,15 @@ function AttachmentPreview({ attachment }: AttachmentPreviewProps) {
  * ClickToLoadImage - Auto-renders images only from trusted hosts (our app, API, storage).
  * Images from any other host show a placeholder and load only after the user clicks,
  * so prompt-injected image URLs can't silently exfiltrate conversation data.
+ * Also wraps other content fetched from a URL in model output (pass `label`).
  */
-function ClickToLoadImage({ src, primaryColor = '#0d9488', children }: { src: string; primaryColor?: string; children: ReactNode }) {
+function ClickToLoadImage({ src, primaryColor = '#0d9488', label = 'Image', children }: { src: string; primaryColor?: string; label?: string; children: ReactNode }) {
   const [revealed, setRevealed] = useState(false)
   if (revealed || isTrustedImageUrl(src)) return <>{children}</>
   return (
     <span className="inline-flex max-w-full items-center gap-2 rounded-lg border border-line bg-cream px-3 py-2 text-xs text-ink-soft">
       <ImageIcon size={14} className="flex-shrink-0 text-ash" />
-      <span className="truncate">Image from {imageHost(src)}</span>
+      <span className="truncate">{label} from {imageHost(src)}</span>
       <button
         type="button"
         onClick={() => setRevealed(true)}

@@ -585,7 +585,11 @@ class TestAcceptInvitation:
         mock_result3 = MagicMock()
         mock_result3.scalar_one_or_none.return_value = None
 
-        mock_db.execute.side_effect = [mock_result1, mock_result2, mock_result3]
+        # Mock the system role lookup that keeps role_id in step with the role
+        mock_result4 = MagicMock()
+        mock_result4.scalar_one_or_none.return_value = None
+
+        mock_db.execute.side_effect = [mock_result1, mock_result2, mock_result3, mock_result4]
 
         result = await team_service.accept_invitation("token123", str(account_id))
 

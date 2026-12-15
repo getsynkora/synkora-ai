@@ -4,12 +4,13 @@ import logging
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.controllers.agents.index import convert_s3_uri_to_presigned_url
 from src.core.database import get_async_db
-from src.middleware.auth_middleware import get_current_account, get_current_tenant_id
+from src.middleware.auth_middleware import get_current_account, get_current_tenant_id, require_role
+from src.models import AccountRole
 from src.models.agent import Agent
 from src.services.agents.agent_public_profile_service import AgentPublicProfileService
 from src.services.billing.agent_user_subscription_service import (
@@ -52,7 +53,7 @@ class SubscribeRequest(BaseModel):
 
 
 class GuestEmailSubscribeRequest(BaseModel):
-    email: str
+    email: EmailStr
 
 
 class CheckoutRequest(BaseModel):
@@ -98,6 +99,9 @@ async def upsert_agent_public_profile(
     db: AsyncSession = Depends(get_async_db),
     account=Depends(get_current_account),
     tenant_id: UUID = Depends(get_current_tenant_id),
+    # Admins only, like the same routes in agent_public_profile (which are registered first and normally
+    # answer); this copy must not become an ungated way in if the registration order changes
+    _: None = Depends(require_role(AccountRole.ADMIN)),
 ):
     """Create or update the public landing page profile for an agent."""
     from sqlalchemy import select
@@ -126,6 +130,9 @@ async def publish_agent_public_profile(
     db: AsyncSession = Depends(get_async_db),
     account=Depends(get_current_account),
     tenant_id: UUID = Depends(get_current_tenant_id),
+    # Admins only, like the same routes in agent_public_profile (which are registered first and normally
+    # answer); this copy must not become an ungated way in if the registration order changes
+    _: None = Depends(require_role(AccountRole.ADMIN)),
 ):
     """Publish the agent landing page."""
     from sqlalchemy import select
@@ -146,6 +153,32 @@ async def publish_agent_public_profile(
 # --- Public endpoints ---
 
 
+def _agent_is_public(agent) -> bool:
+    return agent is not None and bool(agent.is_public)
+
+
+async def _agent_with_public_page(slug: str, db: AsyncSession) -> Agent | None:
+    """The agent whose landing page is served at this slug right now, or None.
+
+    Same rule as the landing page itself: a published profile of a public agent, else a public agent with
+    that slug. Drafts and agents made private are not reachable.
+    """
+    from sqlalchemy import select as sa_select
+
+    from src.models.agent_public_profile import AgentPublicProfile
+
+    r = await db.execute(
+        sa_select(AgentPublicProfile).where(AgentPublicProfile.slug == slug, AgentPublicProfile.is_published.is_(True))
+    )
+    profile = r.scalar_one_or_none()
+    if profile is not None:
+        agent_result = await db.execute(sa_select(Agent).where(Agent.id == profile.agent_id))
+        agent = agent_result.scalar_one_or_none()
+        return agent if _agent_is_public(agent) else None
+    agent_result = await db.execute(sa_select(Agent).where(Agent.is_public.is_(True), Agent.slug == slug))
+    return agent_result.scalar_one_or_none()
+
+
 @public_router.get("/api/public/agents/{slug}")
 async def get_public_agent_landing(slug: str, db: AsyncSession = Depends(get_async_db)):
     """Get full public landing page data for an agent by slug.
@@ -158,6 +191,11 @@ async def get_public_agent_landing(slug: str, db: AsyncSession = Depends(get_asy
     from src.models.agent_pricing import AgentPricing
 
     data = await AgentPublicProfileService.get_public_profile_full(slug, db)
+
+    # Publishing requires a public agent, but the agent can be made private afterwards. A page published
+    # earlier must then stop being served, or it keeps showing an agent its owner has taken offline.
+    if data is not None and not _agent_is_public(data["agent"]):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Agent not found")
 
     if data is not None:
         profile = data["profile"]
@@ -267,43 +305,18 @@ async def get_public_agent_landing(slug: str, db: AsyncSession = Depends(get_asy
 async def email_subscribe_to_agent(
     slug: str,
     body: GuestEmailSubscribeRequest,
+    http_request: Request,
     db: AsyncSession = Depends(get_async_db),
 ):
-    """Free email subscription to agent outputs — no payment required."""
-    from sqlalchemy import select as sa_select
+    """Ask to receive an agent's reports by email. The address is only mailed reports after it confirms."""
+    from src.controllers.agent_subscriptions import request_subscription
 
-    from src.models.agent_public_profile import AgentPublicProfile
-    from src.models.agent_subscription import AgentSubscription
-
-    r = await db.execute(sa_select(AgentPublicProfile).where(AgentPublicProfile.slug == slug))
-    profile = r.scalar_one_or_none()
-    if profile is None:
+    # Only where a landing page is actually served: not for drafts or agents that were made private
+    agent = await _agent_with_public_page(slug, db)
+    if agent is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Agent not found")
 
-    agent_result = await db.execute(sa_select(Agent).where(Agent.id == profile.agent_id))
-    agent = agent_result.scalar_one_or_none()
-    if agent is None or not agent.allow_subscriptions:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Subscriptions are disabled for this agent")
-
-    result = await db.execute(
-        sa_select(AgentSubscription).where(
-            AgentSubscription.agent_id == profile.agent_id,
-            AgentSubscription.email == body.email,
-        )
-    )
-    existing = result.scalar_one_or_none()
-    if existing:
-        if existing.is_active:
-            return {"message": "Already subscribed"}
-        existing.is_active = True
-        await db.commit()
-        return {"message": "Subscription reactivated"}
-
-    sub = AgentSubscription(agent_id=profile.agent_id, email=body.email)
-    db.add(sub)
-    await db.commit()
-    logger.info(f"Email subscription: {body.email} -> slug {slug}")
-    return {"message": "Subscribed successfully"}
+    return await request_subscription(agent, str(body.email), http_request, db)
 
 
 @public_router.post("/api/public/agents/{slug}/view")

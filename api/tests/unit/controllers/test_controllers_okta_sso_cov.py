@@ -1,8 +1,10 @@
 """Unit tests for the Okta SSO controller (login/callback flow and tenant config CRUD)."""
 
+import hashlib
 import json
 import uuid
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -183,6 +185,7 @@ class TestLogin:
 
         assert response.headers["location"] == "https://acme.okta.com/authorize?state=x"
         state, data = store.await_args.args
+        nonce_hash = data.pop("nonce_hash")
         assert data == {
             "tenant_id": str(tenant_id),
             # Foreign redirect was replaced with the safe default.
@@ -190,6 +193,10 @@ class TestLogin:
             "flow_type": "okta_sso",
             "config_fingerprint": _config_fingerprint(tenant),
         }
+        # The state is bound to this browser by an HttpOnly nonce cookie
+        cookie = response.headers["set-cookie"]
+        nonce = cookie.split("sso_login_nonce_okta=")[1].split(";")[0]
+        assert hashlib.sha256(nonce.encode()).hexdigest() == nonce_hash and "HttpOnly" in cookie
         sso.get_oidc_authorization_url.assert_called_once_with(state=state)
         sso.cls.assert_called_once_with(
             domain=DOMAIN,
@@ -226,19 +233,35 @@ class TestLogin:
 # ---------------------------------------------------------------------------
 
 
+# The browser that started the sign-in: it holds the nonce cookie whose hash is in the state
+_NONCE = "nonce-1"
+_BROWSER = SimpleNamespace(cookies={"sso_login_nonce_okta": _NONCE})
+
+
 class TestCallback:
     def _state(self, tenant_id, tenant):
         return {
             "tenant_id": str(tenant_id),
             "redirect_url": f"{BASE_URL}/dashboard",
             "config_fingerprint": _config_fingerprint(tenant),
+            "nonce_hash": hashlib.sha256(_NONCE.encode()).hexdigest(),
         }
+
+    async def test_callback_from_another_browser_is_refused(self, sso, tenant_id, monkeypatch):
+        tenant = _okta_tenant()
+        monkeypatch.setattr(okta_sso, "_consume_okta_state", AsyncMock(return_value=self._state(tenant_id, tenant)))
+
+        with pytest.raises(HTTPException) as exc:
+            await okta_callback(request=SimpleNamespace(cookies={}), code="c", state="s", db=_db(tenant))
+
+        assert exc.value.status_code == 400
+        sso.get_oidc_access_token.assert_not_awaited()
 
     async def test_success_redirects_without_leaking_email(self, sso, tenant_id, monkeypatch):
         tenant = _okta_tenant()
         monkeypatch.setattr(okta_sso, "_consume_okta_state", AsyncMock(return_value=self._state(tenant_id, tenant)))
 
-        response = await okta_callback(code="code-1", state="state-1", db=_db(tenant))
+        response = await okta_callback(request=_BROWSER, code="code-1", state="state-1", db=_db(tenant))
 
         assert response.headers["location"] == f"{BASE_URL}/dashboard?login=success&provider=okta"
         sso.get_oidc_access_token.assert_awaited_once_with("code-1")
@@ -248,7 +271,7 @@ class TestCallback:
         monkeypatch.setattr(okta_sso, "_consume_okta_state", AsyncMock(return_value=None))
 
         with pytest.raises(HTTPException) as exc:
-            await okta_callback(code="c", state="s", db=_db(None))
+            await okta_callback(request=_BROWSER, code="c", state="s", db=_db(None))
 
         assert exc.value.status_code == 400
 
@@ -257,7 +280,7 @@ class TestCallback:
         monkeypatch.setattr(okta_sso, "_consume_okta_state", AsyncMock(return_value=state))
 
         with pytest.raises(HTTPException) as exc:
-            await okta_callback(code="c", state="s", db=_db(None))
+            await okta_callback(request=_BROWSER, code="c", state="s", db=_db(None))
 
         assert exc.value.status_code == 404
 
@@ -266,7 +289,7 @@ class TestCallback:
         monkeypatch.setattr(okta_sso, "_consume_okta_state", AsyncMock(return_value=state))
 
         with pytest.raises(HTTPException) as exc:
-            await okta_callback(code="c", state="s", db=_db(_okta_tenant(client_secret="rotated")))
+            await okta_callback(request=_BROWSER, code="c", state="s", db=_db(_okta_tenant(client_secret="rotated")))
 
         assert exc.value.status_code == 400
         assert "configuration changed" in exc.value.detail
@@ -278,7 +301,7 @@ class TestCallback:
         monkeypatch.setattr(okta_sso, "decrypt_value", MagicMock(side_effect=ValueError("bad")))
 
         with pytest.raises(HTTPException) as exc:
-            await okta_callback(code="c", state="s", db=_db(tenant))
+            await okta_callback(request=_BROWSER, code="c", state="s", db=_db(tenant))
 
         assert exc.value.status_code == 500
         assert exc.value.detail == "SSO configuration error"
@@ -289,7 +312,7 @@ class TestCallback:
         sso.get_oidc_access_token.return_value = {}
 
         with pytest.raises(HTTPException) as exc:
-            await okta_callback(code="c", state="s", db=_db(tenant))
+            await okta_callback(request=_BROWSER, code="c", state="s", db=_db(tenant))
 
         assert exc.value.status_code == 400
         assert exc.value.detail == "Failed to get access token"
@@ -300,7 +323,7 @@ class TestCallback:
         sso.get_oidc_user_info.return_value = {"sub": "123"}
 
         with pytest.raises(HTTPException) as exc:
-            await okta_callback(code="c", state="s", db=_db(tenant))
+            await okta_callback(request=_BROWSER, code="c", state="s", db=_db(tenant))
 
         assert exc.value.status_code == 400
         assert "user information" in exc.value.detail
@@ -310,7 +333,7 @@ class TestCallback:
         monkeypatch.setattr(okta_sso, "_consume_okta_state", AsyncMock(return_value=self._state(tenant_id, tenant)))
         sso.get_oidc_access_token.side_effect = RuntimeError("secret internal detail")
 
-        response = await okta_callback(code="c", state="s", db=_db(tenant))
+        response = await okta_callback(request=_BROWSER, code="c", state="s", db=_db(tenant))
 
         location = response.headers["location"]
         assert location.startswith(f"{BASE_URL}/dashboard?login=error&message=SSO%20sign-in%20failed")

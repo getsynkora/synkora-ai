@@ -83,6 +83,13 @@ class GitLabOAuth:
         from src.services.security.public_http import request_checked_url
         from src.services.security.url_validator import private_network_targets_allowed, validate_url
 
+        from .endpoint_guard import endpoint_url_error
+
+        # A base_url with a query or fragment would swallow the API path and choose the whole request.
+        shape_error = endpoint_url_error(self.base_url)
+        if shape_error:
+            raise ValueError(f"GitLab instance URL {shape_error}")
+
         # Self-hosted GitLab on a private network works only where the operator allows private targets
         # (ALLOW_PRIVATE_NETWORK_TARGETS, on by default in development).
         allow_private = private_network_targets_allowed()

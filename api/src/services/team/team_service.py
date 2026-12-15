@@ -5,11 +5,12 @@ import secrets
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
-from sqlalchemy import and_, select
+from sqlalchemy import and_, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from ...models import Account, TeamInvitation, Tenant, TenantAccountJoin
+from ...models.role import Role
 from ...models.team_invitation import InvitationStatus
 
 logger = logging.getLogger(__name__)
@@ -26,6 +27,34 @@ def _normalize_role_for_response(role) -> str:
     if role_upper == "NORMAL":
         return "member"
     return role_upper.lower()
+
+
+# System role (roles table) that carries the permissions of each membership role
+_SYSTEM_ROLE_NAMES = {"OWNER": "owner", "ADMIN": "admin", "EDITOR": "editor", "NORMAL": "member"}
+
+
+async def system_role_id_for(db: AsyncSession, role) -> UUID | None:
+    """
+    The id of the system role matching a membership role (owner/admin/editor/member).
+
+    Permission checks decide on ``TenantAccountJoin.role_id`` while everything else reads
+    ``role``; whoever writes ``role`` must write this next to it, or a demoted member keeps
+    the permissions of the old role. None (no role-based permissions) when no such system
+    role is seeded.
+    """
+    key = (role.value if hasattr(role, "value") else str(role or "")).upper()
+    if key == "MEMBER":
+        key = "NORMAL"
+    name = _SYSTEM_ROLE_NAMES.get(key)
+    if name is None:
+        return None
+    result = await db.execute(
+        select(Role.id)
+        .where(func.lower(Role.name) == name, Role.tenant_id.is_(None), Role.is_system.is_(True))
+        .order_by(Role.created_at)
+        .limit(1)
+    )
+    return result.scalar_one_or_none()
 
 
 class TeamService:
@@ -177,6 +206,8 @@ class TeamService:
 
         if role is not None:
             member.role = role
+            # Keep the permission role in step, so a demotion also removes the old role's permissions
+            member.role_id = await system_role_id_for(self.db, role)
         if custom_permissions is not None:
             member.custom_permissions = custom_permissions
 
@@ -524,6 +555,7 @@ class TeamService:
             tenant_id=invitation.tenant_id,
             account_id=account_uuid,
             role=invitation.role,
+            role_id=await system_role_id_for(self.db, invitation.role),
             invited_by=invitation.invited_by,
             joined_at=joined_at.isoformat(),
         )
@@ -600,6 +632,7 @@ class TeamService:
             return None
 
         membership.role = new_role
+        membership.role_id = await system_role_id_for(self.db, new_role)
         await self.db.commit()
         await self.db.refresh(membership)
 

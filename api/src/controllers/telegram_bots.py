@@ -361,7 +361,11 @@ async def delete_telegram_bot(
 
 @router.post("/{bot_id}/start")
 async def start_telegram_bot(
-    bot_id: str, db: AsyncSession = Depends(get_async_db), tenant_id: UUID = Depends(get_current_tenant_id)
+    bot_id: str,
+    db: AsyncSession = Depends(get_async_db),
+    tenant_id: UUID = Depends(get_current_tenant_id),
+    # Taking a production bot offline is an admin action, like editing or deleting it.
+    _: None = Depends(require_role(AccountRole.ADMIN)),
 ):
     """
     Start a Telegram bot.
@@ -404,7 +408,11 @@ async def start_telegram_bot(
 
 @router.post("/{bot_id}/stop")
 async def stop_telegram_bot(
-    bot_id: str, db: AsyncSession = Depends(get_async_db), tenant_id: UUID = Depends(get_current_tenant_id)
+    bot_id: str,
+    db: AsyncSession = Depends(get_async_db),
+    tenant_id: UUID = Depends(get_current_tenant_id),
+    # Taking a production bot offline is an admin action, like editing or deleting it.
+    _: None = Depends(require_role(AccountRole.ADMIN)),
 ):
     """Stop a running Telegram bot."""
     try:
@@ -431,7 +439,11 @@ async def stop_telegram_bot(
 
 @router.post("/{bot_id}/restart")
 async def restart_telegram_bot(
-    bot_id: str, db: AsyncSession = Depends(get_async_db), tenant_id: UUID = Depends(get_current_tenant_id)
+    bot_id: str,
+    db: AsyncSession = Depends(get_async_db),
+    tenant_id: UUID = Depends(get_current_tenant_id),
+    # Taking a production bot offline is an admin action, like editing or deleting it.
+    _: None = Depends(require_role(AccountRole.ADMIN)),
 ):
     """Restart a Telegram bot."""
     try:

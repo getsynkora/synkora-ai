@@ -70,6 +70,7 @@ def ctx():
 
     app.dependency_overrides[get_async_db] = mock_db
     app.dependency_overrides[get_current_tenant_id] = lambda: tenant_id
+    app.dependency_overrides[dc_module._require_admin] = lambda: None  # caller is a workspace admin
     app.dependency_overrides[get_current_account] = lambda: account
     with patch(f"{MOD}.check_database_target", return_value=None), patch(f"{MOD}._audit_log", new=AsyncMock()):
         yield TestClient(app), tenant_id, db
@@ -286,7 +287,7 @@ class TestListGetUpdateDelete:
         db.execute.return_value = _res(conn)
 
         with patch(f"{MOD}.check_database_target", return_value=None) as check:
-            response = client.put(f"{BASE}/{conn.id}", json={"port": 6543})
+            response = client.put(f"{BASE}/{conn.id}", json={"port": 6543, "password": "pw"})
 
         assert response.status_code == 200
         check.assert_called_once_with(DatabaseConnectionType.POSTGRESQL, "db.example.com", 6543)
@@ -308,7 +309,7 @@ class TestListGetUpdateDelete:
         db.execute.return_value = _res(conn)
 
         with patch(f"{MOD}.check_database_target", return_value="blocked target"):
-            response = client.put(f"{BASE}/{conn.id}", json={"host": "169.254.169.254"})
+            response = client.put(f"{BASE}/{conn.id}", json={"host": "169.254.169.254", "password": "pw"})
 
         assert response.status_code == 400
         assert response.json()["detail"] == "blocked target"

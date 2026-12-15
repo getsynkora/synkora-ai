@@ -25,13 +25,18 @@ async def _load_shared_conversation_payload(db: AsyncSession, token: str) -> tup
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Share link not found or expired")
 
     from src.models.agent import Agent
-    from src.models.conversation import Conversation
+    from src.models.conversation import Conversation, ConversationStatus
     from src.models.message import Message
 
     conv_result = await db.execute(select(Conversation).filter(Conversation.id == share.conversation_id))
     conversation = conv_result.scalar_one_or_none()
     if not conversation:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Conversation not found")
+    # Deleting a conversation keeps its rows and its share links: the link must stop working anyway, the owner
+    # can no longer open the conversation to revoke it.
+    conversation_status = getattr(conversation.status, "value", conversation.status)
+    if conversation_status == ConversationStatus.DELETED.value or getattr(conversation, "deleted_at", None) is not None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Share link not found or expired")
 
     msg_result = await db.execute(
         select(Message)

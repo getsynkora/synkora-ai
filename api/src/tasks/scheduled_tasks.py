@@ -379,17 +379,20 @@ This is an automated scheduled task. Complete it thoroughly and provide your fin
                 callback_data = task.config.get("callback_data", {})
                 if callback_url:
                     try:
-                        import httpx
-
                         from src.services.agents.internal_tools.web_tools import _is_url_safe
+                        from src.services.security.public_http import request_checked_url
 
                         is_safe, ssrf_error = asyncio.run(_is_url_safe(callback_url))
                         if not is_safe:
                             logger.warning(f"Callback URL blocked for task {task_id}: {ssrf_error}")
                             result["callback_error"] = f"Callback URL blocked: {ssrf_error}"
                         else:
-                            with httpx.Client(timeout=30.0, follow_redirects=False) as client:
-                                response = client.post(
+                            # The request connects to the address that was checked (a hostname that
+                            # re-resolves to an internal address gets nothing), and the reply body
+                            # is not kept: the caller chose the URL and could read it back.
+                            response = asyncio.run(
+                                request_checked_url(
+                                    "POST",
                                     callback_url,
                                     json={
                                         "task_id": str(task.id),
@@ -399,9 +402,10 @@ This is an automated scheduled task. Complete it thoroughly and provide your fin
                                         "agent_response": response_text,
                                         **callback_data,
                                     },
+                                    timeout=30,
                                 )
-                                result["callback_status"] = response.status_code
-                                result["callback_response"] = response.text[:500] if response.text else None
+                            )
+                            result["callback_status"] = response.status_code
                     except Exception as callback_error:
                         logger.warning(f"Callback failed for task {task_id}: {str(callback_error)}")
                         result["callback_error"] = str(callback_error)

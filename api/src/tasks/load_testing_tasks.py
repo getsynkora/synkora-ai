@@ -12,6 +12,7 @@ from celery.exceptions import MaxRetriesExceededError
 
 from src.celery_app import celery_app
 from src.core.database import SessionLocal
+from src.services.load_testing.k6_generator import redact_k6_script
 
 logger = logging.getLogger(__name__)
 
@@ -70,8 +71,8 @@ def execute_load_test(self, test_run_id: str) -> dict[str, Any]:
         generator = K6ScriptGenerator(load_test, scenarios)
         k6_script = generator.generate()
 
-        # Store script in test run
-        test_run.k6_script = k6_script
+        # Keep a copy for display with the target's credentials masked; the real script only runs
+        test_run.k6_script = redact_k6_script(k6_script)
         db.commit()
 
         # Create executor
@@ -395,7 +396,7 @@ def generate_test_report(
         }
 
         if include_k6_script:
-            report["k6_script"] = test_run.k6_script
+            report["k6_script"] = redact_k6_script(test_run.k6_script)  # rows from before the masking
 
         if include_time_series:
             results = (

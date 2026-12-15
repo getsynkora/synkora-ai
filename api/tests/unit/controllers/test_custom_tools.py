@@ -19,6 +19,14 @@ def mock_openapi_parser():
         yield mock
 
 
+@pytest.fixture(autouse=True)
+def _caller_is_tenant_admin(monkeypatch):
+    """Changing custom tools needs the ADMIN role; these tests call as a tenant admin."""
+    from src.services.auth_service import AuthService
+
+    monkeypatch.setattr(AuthService, "check_permission", AsyncMock(return_value=True))
+
+
 @pytest.fixture
 def mock_tool_executor():
     with patch("src.controllers.custom_tools.ToolExecutor") as mock:

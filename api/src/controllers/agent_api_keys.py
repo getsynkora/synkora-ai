@@ -26,8 +26,33 @@ from src.schemas.agent_api import (
     UsageStatsResponse,
 )
 from src.services.agent_api.api_key_service import AgentApiKeyService, holds_operator_permissions
+from src.services.tenant_provisioning_service import BROWSER_KEY_PERMISSIONS
 
 router = APIRouter(prefix="/api/v1/agent-api-keys", tags=["Agent API Keys"])
+
+# What a key restricted to browser origins may hold here: chat, in either spelling. "conversations" is a label
+# the dashboard form always sends; no route accepts it, so it grants nothing.
+_BROWSER_KEY_PERMISSIONS = BROWSER_KEY_PERMISSIONS | {"agent:chat", "conversations"}
+
+
+def _refuse_broad_browser_key(permissions: list[str] | None, allowed_origins: list[str] | None) -> None:
+    """A key with allowed_origins is meant to be shipped to browsers, where every end user can read it.
+
+    The Origin header only binds browsers: anyone holding the key can call the API directly and forge it. So
+    such a key may only chat. With read or write it would let any visitor list, read and delete every
+    conversation of the agent.
+    """
+    if not allowed_origins:
+        return
+    too_broad = sorted(set(permissions or []) - _BROWSER_KEY_PERMISSIONS)
+    if too_broad:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"A key for browsers (allowed_origins) can only chat; {too_broad} must stay on your server. "
+                "Create a separate server-side key for those."
+            ),
+        )
 
 
 @router.post("", response_model=CreateApiKeyResponse)
@@ -46,6 +71,8 @@ async def create_api_key(
     # agent_id is required — the DB model has agent_id NOT NULL with FK to agents
     if not request.agent_id:
         raise HTTPException(status_code=422, detail="agent_id is required")
+
+    _refuse_broad_browser_key(request.permissions, request.allowed_origins)
 
     # Verify the agent exists and belongs to this tenant
     result = await db.execute(
@@ -187,6 +214,14 @@ async def update_api_key(
     # operator. Regenerating or re-enabling one here would hand its powers to any member of the tenant.
     if holds_operator_permissions(api_key.permissions):
         raise HTTPException(status_code=403, detail="This key is managed by the platform operator")
+
+    # Checked on the combination the key would end up with, so adding origins to a broad key, or permissions to
+    # a browser key, is refused too. Other edits (rename, switch off, limits) stay possible on any key.
+    if request.permissions is not None or request.allowed_origins is not None:
+        _refuse_broad_browser_key(
+            api_key.permissions if request.permissions is None else request.permissions,
+            api_key.allowed_origins if request.allowed_origins is None else request.allowed_origins,
+        )
 
     # Update fields
     if request.key_name is not None:

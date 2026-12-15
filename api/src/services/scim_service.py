@@ -13,6 +13,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src.models.scim_membership import SCIMMembership
 from src.models.scim_token import SCIMToken
 from src.models.tenant import Account, AccountRole, AccountStatus, TenantAccountJoin
+from src.services.sso.provisioning import UNPROVEN_DOMAIN_MESSAGE, enforce_seat_limit, tenant_vouches_for_email
+from src.services.team.team_service import system_role_id_for
 
 logger = logging.getLogger(__name__)
 
@@ -230,6 +232,11 @@ async def create_user(db, tenant_id, scim_data):
         raise ValueError(
             "User cannot be provisioned; use the verified membership/invitation flow for existing accounts"
         )
+    # A workspace may only create accounts for addresses on a domain it has proven (see helper)
+    if not await tenant_vouches_for_email(db, tenant_id, email):
+        raise ValueError(UNPROVEN_DOMAIN_MESSAGE)
+    if active:
+        await enforce_seat_limit(db, tenant_id)
     name = _parse_name(scim_data) or email.split("@")[0]
     account = Account(name=name, email=email, status=AccountStatus.ACTIVE, auth_provider="scim")
     db.add(account)
@@ -240,11 +247,28 @@ async def create_user(db, tenant_id, scim_data):
     db.add(profile)
     membership = None
     if active:
-        membership = TenantAccountJoin(tenant_id=tenant_id, account_id=account.id, role=AccountRole.NORMAL)
+        membership = TenantAccountJoin(
+            tenant_id=tenant_id,
+            account_id=account.id,
+            role=AccountRole.NORMAL,
+            role_id=await system_role_id_for(db, AccountRole.NORMAL),
+        )
         db.add(membership)
     await db.commit()
     await db.refresh(account)
     return _resource(account, profile, membership, tenant_id)
+
+
+def _refuse_owner_deprovisioning(membership) -> None:
+    """
+    SECURITY: a SCIM token can be created by an ADMIN, who may not remove or suspend an OWNER
+    anywhere else. Without this check the token would let an admin drop the owner (even the
+    last one) and become the highest role, with nobody left who can undo it.
+    """
+    if membership is not None and membership.role == AccountRole.OWNER:
+        raise ValueError(
+            "Workspace owners cannot be deactivated or removed through SCIM; transfer ownership in the team settings first"
+        )
 
 
 def _validate_fields(account, values):
@@ -287,6 +311,7 @@ async def _apply_local(db, tenant_id, row, active, name):
     if name is not None:
         profile.display_name = name
     if active is False and membership is not None:
+        _refuse_owner_deprovisioning(membership)
         profile.role = membership.role.value
         profile.membership_attributes = {
             "role_id": str(membership.role_id) if membership.role_id else None,
@@ -297,12 +322,14 @@ async def _apply_local(db, tenant_id, row, active, name):
         await db.delete(membership)
         membership = None
     elif active is True and membership is None:
+        await enforce_seat_limit(db, tenant_id)
         saved = profile.membership_attributes or {}
         membership = TenantAccountJoin(
             tenant_id=tenant_id,
             account_id=account.id,
             role=AccountRole(profile.role),
-            role_id=uuid.UUID(saved["role_id"]) if saved.get("role_id") else None,
+            # The saved role_id was recorded together with the role (it may be a custom role)
+            role_id=uuid.UUID(saved["role_id"]) if saved.get("role_id") else await system_role_id_for(db, profile.role),
             custom_permissions=saved.get("custom_permissions"),
             invited_by=uuid.UUID(saved["invited_by"]) if saved.get("invited_by") else None,
             joined_at=saved.get("joined_at"),
@@ -354,6 +381,7 @@ async def delete_user(db, tenant_id, scim_user_id):
     if row is None:
         return False
     _, profile, membership = row
+    _refuse_owner_deprovisioning(membership)
     if membership is not None:
         await db.delete(membership)
     if profile is not None:

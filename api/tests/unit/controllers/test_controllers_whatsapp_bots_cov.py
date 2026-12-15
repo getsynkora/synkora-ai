@@ -337,6 +337,8 @@ class TestStreamQrSession:
     def no_sleep(self, monkeypatch):
         sleep = AsyncMock()
         monkeypatch.setattr(wa_mod.asyncio, "sleep", sleep)
+        # These tests cover the event generator; the open-once claim has its own tests.
+        monkeypatch.setattr(wa_mod, "_claim_qr_stream", lambda _session_id: True)
         return sleep
 
     async def test_unknown_session(self, web, no_sleep):

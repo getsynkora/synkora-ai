@@ -24,6 +24,13 @@ def mock_db_session():
     return AsyncMock()
 
 
+@pytest.fixture(autouse=True)
+def _caller_is_tenant_admin():
+    """Managing shared OAuth apps needs the ADMIN role; these tests exercise the handlers as an admin."""
+    with patch("src.middleware.auth_middleware.AuthService.check_permission", new=AsyncMock(return_value=True)):
+        yield
+
+
 @pytest.fixture
 def mock_tenant_id():
     return uuid.UUID("11111111-1111-1111-1111-111111111111")

@@ -195,18 +195,27 @@ class SlackSocketService:
         async def handle_assistant_thread_context_changed(event, client):
             """Acknowledge context changes from the assistant panel (no action needed)."""
 
+        # Read once, while the bot row is loaded: the button handlers below must know whose
+        # bot received the click, and they run long after this session's objects may have expired.
+        bot_tenant_id = slack_bot.tenant_id
+        bot_agent_id = slack_bot.agent_id
+
         @app.action("hitl_approve")
         async def handle_hitl_approve(ack, body, client):
             await ack()
-            await self._handle_hitl_button(body, decision="approved")
+            await self._handle_hitl_button(body, decision="approved", tenant_id=bot_tenant_id, agent_id=bot_agent_id)
 
         @app.action("hitl_reject")
         async def handle_hitl_reject(ack, body, client):
             await ack()
-            await self._handle_hitl_button(body, decision="rejected")
+            await self._handle_hitl_button(body, decision="rejected", tenant_id=bot_tenant_id, agent_id=bot_agent_id)
 
-    async def _handle_hitl_button(self, body: dict, decision: str) -> None:
-        """Handle an Approve/Reject button click on a HITL approval message."""
+    async def _handle_hitl_button(self, body: dict, decision: str, *, tenant_id: UUID, agent_id: UUID) -> None:
+        """Handle an Approve/Reject button click on a HITL approval message.
+
+        A bot owner can post a button carrying any approval id, so the click only counts for
+        an approval sent to Slack for this bot's own agent and tenant.
+        """
         from ...core.database import get_async_session_factory
         from ...services.human_approval_service import HumanApprovalService
 
@@ -220,9 +229,20 @@ class SlackSocketService:
 
         async with get_async_session_factory()() as db:
             service = HumanApprovalService(db)
-            result = await service.respond_to_approval(
-                approval_id, decision, feedback_text=None, db=db, responded_by=slack_user_id
-            )
+            try:
+                result = await service.respond_to_approval(
+                    approval_id,
+                    decision,
+                    feedback_text=None,
+                    db=db,
+                    responded_by=slack_user_id,
+                    tenant_id=tenant_id,
+                    agent_id=agent_id,
+                    channel="slack",
+                )
+            except ValueError:
+                logger.warning("Slack approval button for an unknown approval ignored")
+                return
 
         if result.get("already_handled") and response_url:
             responded_by = result.get("responded_by")

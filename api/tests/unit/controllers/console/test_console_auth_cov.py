@@ -81,6 +81,9 @@ def ctx():
         auth_service.get_account_tenants = AsyncMock(return_value=[])
         auth_service.generate_2fa_temp_token = AsyncMock(return_value="temp-123")
         auth_service.consume_backup_code = AsyncMock(return_value=False)
+        auth_service.register_credential_attempt = AsyncMock()
+        auth_service.clear_credential_attempts = AsyncMock()
+        auth_service.verify_totp = MagicMock(return_value=False)
         auth_service.register = AsyncMock()
         auth_service.request_password_reset = AsyncMock(return_value=None)
         auth_service.reset_password = AsyncMock()
@@ -274,50 +277,47 @@ class TestLoginTwoFactor:
         assert resp.json()["detail"] == "Invalid two-factor session."
 
     def test_too_many_attempts(self, ctx):
-        ctx.redis.incr.return_value = 6
+        # The limit is counted per account (not per single-use challenge token)
+        ctx.auth.register_credential_attempt.side_effect = HTTPException(status_code=429, detail="Too many attempts")
         resp = _login(ctx, two_factor_token="123456", temp_token="t")
         assert resp.status_code == 429
-        ctx.redis.delete.assert_awaited_once_with("2fa_attempts:t")
+        ctx.auth.register_credential_attempt.assert_awaited_once_with(ctx.account.id, "2fa")
+        ctx.auth.verify_totp.assert_not_called()
         ctx.session.create_session.assert_not_called()
 
     def test_valid_totp(self, ctx):
-        with patch("pyotp.TOTP") as totp_cls:
-            totp_cls.return_value.verify.return_value = True
-            resp = _login(ctx, two_factor_token="123456", temp_token="t")
+        ctx.auth.verify_totp.return_value = True
+        resp = _login(ctx, two_factor_token="123456", temp_token="t")
         assert resp.status_code == 200
         assert resp.json()["success"] is True
-        totp_cls.assert_called_once_with("JBSWY3DPEHPK3PXP")
-        totp_cls.return_value.verify.assert_called_once_with("123456", valid_window=1)
-        ctx.redis.expire.assert_awaited_once_with("2fa_attempts:t", 300)
-        ctx.redis.delete.assert_awaited_once_with("2fa_attempts:t")
+        # The account (whose stored secret is encrypted) is handed to the verifier, not the raw column
+        ctx.auth.verify_totp.assert_called_once_with(ctx.account, "123456")
+        ctx.auth.register_credential_attempt.assert_awaited_once_with(ctx.account.id, "2fa")
+        ctx.auth.clear_credential_attempts.assert_awaited_once_with(ctx.account.id, "2fa")
         ctx.auth.consume_backup_code.assert_not_called()
 
     def test_backup_code_fallback(self, ctx):
         ctx.auth.consume_backup_code.return_value = True
-        with patch("pyotp.TOTP") as totp_cls:
-            totp_cls.return_value.verify.return_value = False
-            resp = _login(ctx, two_factor_token="123456", temp_token="t")
+        resp = _login(ctx, two_factor_token="AB12CD34EF", temp_token="t")
         assert resp.status_code == 200
-        ctx.auth.consume_backup_code.assert_awaited_once_with(ctx.account.id, "123456", ctx.db)
+        ctx.auth.consume_backup_code.assert_awaited_once_with(ctx.account.id, "AB12CD34EF", ctx.db)
 
     def test_invalid_code_is_audited(self, ctx):
         membership = SimpleNamespace(tenant_id=uuid.uuid4())
         ctx.db.execute.return_value = _result(membership)
-        with patch("pyotp.TOTP") as totp_cls:
-            totp_cls.return_value.verify.return_value = False
-            resp = _login(ctx, two_factor_token="123456", temp_token="t")
+        resp = _login(ctx, two_factor_token="123456", temp_token="t")
         assert resp.status_code == 401
         assert resp.json()["detail"] == "Invalid two-factor authentication code"
         kwargs = ctx.queue_activity.call_args.kwargs
         assert kwargs["action"] == "mfa_failed"
         assert kwargs["tenant_id"] == membership.tenant_id
+        # A failed guess stays counted against the account
+        ctx.auth.clear_credential_attempts.assert_not_called()
         ctx.session.create_session.assert_not_called()
 
     def test_invalid_code_audit_failure_still_rejects(self, ctx):
         ctx.db.execute.side_effect = RuntimeError("db down")
-        with patch("pyotp.TOTP") as totp_cls:
-            totp_cls.return_value.verify.return_value = False
-            resp = _login(ctx, two_factor_token="123456", temp_token="t")
+        resp = _login(ctx, two_factor_token="123456", temp_token="t")
         assert resp.status_code == 401
         ctx.queue_activity.assert_not_called()
 

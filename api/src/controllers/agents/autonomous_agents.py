@@ -71,6 +71,31 @@ async def _get_task(agent_id: UUID, tenant_id: UUID, db: AsyncSession) -> Schedu
     return result.scalar_one_or_none()
 
 
+async def _memory_conversation(task: ScheduledTask, agent: Agent, db: AsyncSession) -> Conversation | None:
+    """
+    The task's memory conversation, only if it really is this agent's.
+
+    The id sits in the task's JSON config, which a tenant admin can rewrite through the scheduled-task API. Left
+    unchecked, the memory routes would read or wipe any conversation id put there, of any agent or tenant. The
+    scheduler applies the same agent check before a run; a memory conversation also never belongs to a user.
+    """
+    conv_id = (task.config or {}).get("autonomous_conversation_id")
+    if not conv_id:
+        return None
+    try:
+        conv_uuid = uuid.UUID(str(conv_id))
+    except ValueError:
+        return None
+    result = await db.execute(
+        select(Conversation).filter(
+            Conversation.id == conv_uuid,
+            Conversation.agent_id == agent.id,
+            Conversation.account_id.is_(None),
+        )
+    )
+    return result.scalar_one_or_none()
+
+
 def _task_to_status(task: ScheduledTask | None, agent: Agent, runs: list) -> AutonomousStatusSchema:
     if task is None:
         return AutonomousStatusSchema(enabled=agent.autonomous_enabled)
@@ -342,14 +367,13 @@ async def get_autonomous_memory(
     if not task:
         return []
 
-    conv_id = (task.config or {}).get("autonomous_conversation_id")
-    if not conv_id:
+    conv = await _memory_conversation(task, agent, db)
+    if conv is None:
         return []
 
-    conv_uuid = uuid.UUID(conv_id)
     result = await db.execute(
         select(Message)
-        .filter(Message.conversation_id == conv_uuid)
+        .filter(Message.conversation_id == conv.id)
         .order_by(Message.created_at.desc())
         .limit(_MAX_MEMORY_MESSAGES)
     )
@@ -471,19 +495,15 @@ async def clear_autonomous_memory(
     if not task:
         return
 
-    conv_id = (task.config or {}).get("autonomous_conversation_id")
-    if not conv_id:
+    conv = await _memory_conversation(task, agent, db)
+    if conv is None:
         return
 
-    conv_uuid = uuid.UUID(conv_id)
-    result = await db.execute(select(Conversation).filter(Conversation.id == conv_uuid))
-    conv = result.scalar_one_or_none()
-    if conv:
-        await db.execute(delete(Message).where(Message.conversation_id == conv_uuid))
-        conv.context_summary = None
-        conv.summary_updated_at = None
-        conv.summary_message_count = 0
-        conv.total_tokens_estimated = 0
-        conv.message_count = 0
+    await db.execute(delete(Message).where(Message.conversation_id == conv.id))
+    conv.context_summary = None
+    conv.summary_updated_at = None
+    conv.summary_message_count = 0
+    conv.total_tokens_estimated = 0
+    conv.message_count = 0
 
     await db.commit()

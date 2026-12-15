@@ -78,7 +78,7 @@ class EmailService:
                 tenant_id=tenant_id, integration_type="email", provider=provider
             )
 
-            logger.info(f"Retrieved email config_data: {config_data}")
+            # config_data is decrypted (SMTP password, provider API keys): never log it.
 
             if not config_data:
                 logger.error("No email configuration found")
@@ -156,6 +156,9 @@ class EmailService:
                     config=config_data,
                 )
             else:  # smtp
+                if await self._smtp_target_error(config_data, tenant_id, provider):
+                    logger.warning("SMTP send refused: the configured server address is not allowed")
+                    return {"success": False, "message": "SMTP server address is not allowed", "provider": "smtp"}
                 return await asyncio.to_thread(
                     self._send_via_smtp,
                     to_email=to_email,
@@ -170,6 +173,44 @@ class EmailService:
         except Exception as e:
             logger.error(f"Failed to send email: {str(e)}")
             return {"success": False, "message": f"Failed to send email: {str(e)}"}
+
+    async def _smtp_target_error(
+        self,
+        config_data: dict[str, Any],
+        tenant_id: UUID | None,
+        provider: str | None = None,
+        config_id: str | None = None,
+    ) -> str | None:
+        """Why this SMTP host/port must not be dialled, or None.
+
+        A tenant chooses its own SMTP host and port, so without this check "send" and "test connection"
+        open TCP connections to internal services and cloud metadata on the tenant's behalf. The
+        platform's own config is operator-managed (it may be an internal relay) and is not restricted.
+        """
+        try:
+            if config_id:
+                row = await self.config_service.get_config(config_id)
+            else:
+                row = await self.config_service.get_active_config(tenant_id, "email", provider)
+            operator_managed = row is not None and (row.is_platform_config is True or row.tenant_id is None)
+        except Exception:
+            operator_managed = False
+        if operator_managed:
+            return None
+        settings = config_data.get("settings") or {}
+        host = config_data.get("smtp_host") or settings.get("host")
+        port = config_data.get("smtp_port") or settings.get("port", 587)
+        if not host:
+            return None  # reported as an incomplete configuration by the caller
+        try:
+            port = int(port)
+        except (TypeError, ValueError):
+            return "Invalid SMTP port"
+        from src.services.security.url_validator import check_network_target, is_valid_hostname
+
+        if not is_valid_hostname(str(host)):
+            return "Invalid SMTP host"
+        return await asyncio.to_thread(check_network_target, str(host), port)
 
     def _send_via_smtp(
         self,
@@ -1912,21 +1953,34 @@ class EmailService:
                     )
                     return {"success": False, "message": "SMTP configuration is incomplete", "provider": "smtp"}
 
-                # Try to connect — port 465 implies implicit SSL
-                use_ssl = not use_tls and smtp_port == 465
-                if use_tls:
-                    server = smtplib.SMTP(smtp_host, smtp_port, timeout=10)
-                    server.starttls()
-                elif use_ssl:
-                    server = smtplib.SMTP_SSL(smtp_host, smtp_port, timeout=10)
-                else:
-                    server = smtplib.SMTP(smtp_host, smtp_port, timeout=10)
+                if await self._smtp_target_error(config_data, tenant_id, provider, config_id):
+                    logger.warning("SMTP connection test refused: the server address is not allowed")
+                    return {"success": False, "message": "SMTP server address is not allowed", "provider": "smtp"}
 
-                server.login(smtp_username, smtp_password)
-                server.quit()
+                def _connect() -> None:
+                    # Try to connect — port 465 implies implicit SSL
+                    use_ssl = not use_tls and smtp_port == 465
+                    if use_tls:
+                        server = smtplib.SMTP(smtp_host, smtp_port, timeout=10)
+                        server.starttls()
+                    elif use_ssl:
+                        server = smtplib.SMTP_SSL(smtp_host, smtp_port, timeout=10)
+                    else:
+                        server = smtplib.SMTP(smtp_host, smtp_port, timeout=10)
+
+                    server.login(smtp_username, smtp_password)
+                    server.quit()
+
+                await asyncio.to_thread(_connect)
 
                 return {"success": True, "message": "SMTP connection successful", "provider": "smtp"}
 
         except Exception as e:
-            logger.error(f"Email connection test failed: {str(e)}")
-            return {"success": False, "message": f"Connection test failed: {str(e)}", "provider": provider_name}
+            # The peer's reply (banner, error text) is not returned: it would let the caller read
+            # whatever answers on the host and port it chose.
+            logger.error(f"Email connection test failed ({provider_name}): {type(e).__name__}")
+            return {
+                "success": False,
+                "message": "Connection test failed. Check the server address, port and credentials.",
+                "provider": provider_name,
+            }

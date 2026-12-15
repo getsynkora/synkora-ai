@@ -282,6 +282,107 @@ class AuthService:
         return temp_token
 
     @staticmethod
+    def verify_totp(account: Account, code: str | None) -> bool:
+        """
+        Check a 6-digit TOTP code against the account's authenticator secret.
+
+        The secret is stored encrypted, so it is decrypted here; a secret that cannot be
+        decrypted never verifies (fail closed).
+        """
+        stored = getattr(account, "two_factor_secret", None)
+        code = (code or "").strip()
+        if not stored or len(code) != 6 or not code.isdigit():
+            return False
+        try:
+            import pyotp
+
+            from src.services.agents.security import decrypt_value
+
+            return bool(pyotp.TOTP(decrypt_value(stored)).verify(code, valid_window=1))
+        except Exception:
+            logger.error("Could not verify the TOTP code of account %s", getattr(account, "id", None))
+            return False
+
+    # Guesses of a second factor / current password allowed per account before a lock-out
+    CREDENTIAL_MAX_ATTEMPTS = 5
+    CREDENTIAL_ATTEMPT_WINDOW = 900  # seconds
+
+    @staticmethod
+    async def register_credential_attempt(account_id: uuid.UUID | str, scope: str) -> None:
+        """
+        Count one attempt to prove a credential (TOTP / backup code, or the current password
+        on a sensitive action) for this ACCOUNT, and refuse once the limit is reached.
+
+        The counter is keyed on the account, not on a session or challenge token, so starting
+        a new sign-in does not hand out fresh guesses. Fails closed without Redis.
+
+        Raises:
+            HTTPException: 429 when locked out, 503 when the counter is unavailable.
+        """
+        from fastapi import HTTPException, status
+
+        from src.config.redis import get_redis_async
+
+        key = f"credential_attempts:{scope}:{account_id}"
+        try:
+            redis_client = get_redis_async()
+            if not redis_client:
+                raise RuntimeError("Redis unavailable")
+            attempts = int(await redis_client.incr(key))
+            if attempts == 1:
+                await redis_client.expire(key, AuthService.CREDENTIAL_ATTEMPT_WINDOW)
+        except Exception:
+            logger.warning("SECURITY: attempt counter unavailable for account %s (%s)", account_id, scope)
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Authentication service temporarily unavailable. Please try again later.",
+            ) from None
+        if attempts > AuthService.CREDENTIAL_MAX_ATTEMPTS:
+            logger.warning("SECURITY: too many %s attempts for account %s", scope, account_id)
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Too many attempts. Please wait 15 minutes before trying again.",
+            )
+
+    @staticmethod
+    async def clear_credential_attempts(account_id: uuid.UUID | str, scope: str) -> None:
+        """Forget the counted attempts after the credential was proven."""
+        from src.config.redis import get_redis_async
+
+        try:
+            redis_client = get_redis_async()
+            if redis_client:
+                await redis_client.delete(f"credential_attempts:{scope}:{account_id}")
+        except Exception:
+            logger.debug("Could not clear credential attempts", exc_info=True)
+
+    @staticmethod
+    async def verify_reauthentication(
+        db: AsyncSession,
+        account: Account,
+        *,
+        password: str | None = None,
+        code: str | None = None,
+        session_is_fresh: bool = False,
+    ) -> bool:
+        """
+        Re-authenticate the signed-in user before a sensitive action, so a stolen access
+        token alone is not enough: the current password, or a TOTP / backup code. An account
+        that has neither (social sign-in without 2FA) must have signed in very recently.
+        """
+        if password and account.password_hash and AuthService.verify_password(password, account.password_hash):
+            return True
+        code = (code or "").strip()
+        if code and _has_totp(account):
+            if AuthService.verify_totp(account, code):
+                return True
+            if await AuthService.consume_backup_code(account.id, code, db):
+                return True
+        if not account.password_hash and not _has_totp(account):
+            return session_is_fresh
+        return False
+
+    @staticmethod
     def decode_token(token: str, verify_audience: bool = True) -> dict:
         """
         Decode and validate a JWT token.
@@ -900,7 +1001,7 @@ class AuthService:
 
         # SECURITY: SCIM-provisioned accounts use SSO exclusively and must not
         # be able to set a local password via the reset flow.
-        if getattr(account, "auth_provider", None) == "scim":
+        if await AuthService._is_scim_managed(db, account):
             raise ValueError("This account is managed via SSO/SCIM and cannot reset its password directly.")
 
         # Generate reset token
@@ -917,6 +1018,48 @@ class AuthService:
         await db.refresh(account)
 
         return account, reset_token
+
+    @staticmethod
+    async def _is_scim_managed(db: AsyncSession, account: Account) -> bool:
+        """
+        True while a workspace still provisions this account through SCIM.
+
+        Once every workspace has removed it (no membership, no suspended SCIM profile) the
+        address must not stay unusable for its real owner, so the reset flow opens again.
+        """
+        if getattr(account, "auth_provider", None) != "scim":
+            return False
+        from src.models.scim_membership import SCIMMembership
+
+        result = await db.execute(select(TenantAccountJoin.id).filter_by(account_id=account.id).limit(1))
+        if result.scalar_one_or_none() is not None:
+            return True
+        result = await db.execute(select(SCIMMembership.id).filter_by(account_id=account.id).limit(1))
+        return result.scalar_one_or_none() is not None
+
+    @staticmethod
+    async def _drop_unproven_provider_links(db: AsyncSession, account: Account) -> int:
+        """Remove social sign-in links whose provider never verified the account's email address."""
+        from src.models.social_auth_provider import AccountProvider
+        from src.services.social_auth.account_linking_service import AccountLinkingService
+
+        email = (account.email or "").strip().lower()
+        result = await db.execute(select(AccountProvider).filter_by(account_id=account.id))
+        dropped = 0
+        for link in result.scalars().all():
+            metadata = link.provider_metadata if isinstance(link.provider_metadata, dict) else {}
+            proven = (
+                AccountLinkingService._is_email_verified(metadata)
+                and (link.provider_email or "").strip().lower() == email
+            )
+            if not proven:
+                await db.delete(link)
+                dropped += 1
+        if dropped:
+            logger.warning(
+                "Password reset removed %d unverified social sign-in link(s) of account %s", dropped, account.id
+            )
+        return dropped
 
     @staticmethod
     async def reset_password(db: AsyncSession, token: str, new_password: str) -> Account | None:
@@ -941,7 +1084,7 @@ class AuthService:
 
         # SECURITY: SCIM-provisioned accounts use SSO exclusively and must not
         # be able to set a local password via the reset flow.
-        if getattr(account, "auth_provider", None) == "scim":
+        if await AuthService._is_scim_managed(db, account):
             raise ValueError("This account is managed via SSO/SCIM and cannot reset its password directly.")
 
         # Check if token is expired
@@ -969,6 +1112,14 @@ class AuthService:
         account.reset_token_expires_at = None
         # The reset link is only ever emailed to the account's address, so using it proves ownership
         account.email_verified_at = datetime.now(UTC).isoformat()
+        if getattr(account, "auth_provider", None) == "scim":
+            # Only reachable once no workspace provisions this account any more: it is now
+            # an ordinary account of the person who owns the mailbox.
+            account.auth_provider = "local"
+        # Whoever holds the mailbox now owns the account. A social sign-in that was attached
+        # without the provider proving this address may belong to someone who registered the
+        # address first, so it must not survive the owner's recovery.
+        await AuthService._drop_unproven_provider_links(db, account)
 
         # Prepend new hash to history, keep only 12 most recent
         updated_history = [new_hash] + history

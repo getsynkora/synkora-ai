@@ -50,6 +50,10 @@ async def _get_zoho_crm_credentials(runtime_context: Any, tool_name: str) -> dic
     return credentials
 
 
+# Top-level domains of Zoho's regional data centers (https://www.zohoapis.<dc>).
+_ZOHO_DATA_CENTERS = frozenset({"com", "eu", "in", "com.au", "jp", "ca", "sa", "uk", "com.cn"})
+
+
 async def _make_zoho_request(
     method: str,
     endpoint: str,
@@ -58,7 +62,11 @@ async def _make_zoho_request(
     json_data: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Make an authenticated request to the Zoho CRM API."""
-    dc = zoho_config.get("data_center", "com")
+    # The data center is tenant configuration placed in the host name, so only Zoho's own
+    # regional domains are accepted; any other value could redirect the access token.
+    dc = str(zoho_config.get("data_center") or "com").strip().lower().lstrip(".")
+    if dc not in _ZOHO_DATA_CENTERS:
+        raise ValueError(f"Unsupported Zoho data center '{dc}'. Use one of: {', '.join(sorted(_ZOHO_DATA_CENTERS))}")
     base_url = f"https://www.zohoapis.{dc}/crm/v3"
     access_token = zoho_config["access_token"]
 

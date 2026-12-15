@@ -33,6 +33,7 @@ from ...models.tenant import Account
 from ...services.agents.security import decrypt_value
 from ...services.oauth import GitHubOAuth
 from ...services.oauth.clickup_oauth import ClickUpOAuth
+from ...services.oauth.endpoint_guard import provider_config
 from ...services.oauth.gmail_oauth import GmailOAuth
 from ...services.oauth.jira_oauth import JiraOAuth
 from ...services.oauth.slack_oauth import SlackOAuth
@@ -619,6 +620,9 @@ async def initiate_oauth(
         if oauth_app.auth_method in ("api_token", "basic_auth", "github_app"):
             # For platform GitHub App, create the tenant clone immediately — no callback will do it
             if oauth_app.is_platform_app and oauth_app.auth_method == "github_app":
+                # The clone is a shared, tenant-wide connection (it becomes the default app and agent
+                # tools are remapped to it), so a personal-connection request is not enough to create it.
+                await _authorize_oauth_connection(db, current_account, tenant_id, False)
                 await _get_or_create_tenant_clone(db, oauth_app, tenant_id)
                 await db.commit()
             return {
@@ -635,6 +639,8 @@ async def initiate_oauth(
             raise HTTPException(status_code=500, detail="Failed to decrypt OAuth credentials")
 
         redirect_uri = oauth_app.redirect_uri
+        # Host settings of a platform clone come from the platform app, not the tenant's row.
+        app_config = await provider_config(db, oauth_app)
 
         # SECURITY: Generate state for CSRF protection with user context (Redis-backed),
         # bound to this browser via an HttpOnly cookie nonce.
@@ -684,9 +690,7 @@ async def initiate_oauth(
             oauth = GmailOAuth(client_id=client_id, client_secret=client_secret, redirect_uri=redirect_uri)
             auth_url = oauth.get_authorization_url(state=state)
         elif provider == "gitlab":
-            gitlab_base_url = (
-                oauth_app.config.get("base_url", "https://gitlab.com") if oauth_app.config else "https://gitlab.com"
-            )
+            gitlab_base_url = app_config.get("base_url") or "https://gitlab.com"
             from ...services.oauth.gitlab_oauth import GitLabOAuth
 
             oauth = GitLabOAuth(
@@ -730,7 +734,7 @@ async def initiate_oauth(
         elif provider == "zendesk":
             from ...services.oauth.zendesk_oauth import ZendeskOAuth
 
-            subdomain = (oauth_app.config or {}).get("subdomain", "").strip()
+            subdomain = str(app_config.get("subdomain") or "").strip()
             if not subdomain:
                 raise HTTPException(status_code=400, detail="Zendesk subdomain not configured for this OAuth app")
             oauth = ZendeskOAuth(
@@ -741,7 +745,7 @@ async def initiate_oauth(
         elif provider == "zoho_crm":
             from ...services.oauth.zoho_crm_oauth import ZohoCRMOAuth
 
-            dc = (oauth_app.config or {}).get("data_center", "com")
+            dc = app_config.get("data_center", "com")
             oauth = ZohoCRMOAuth(
                 client_id=client_id, client_secret=client_secret, redirect_uri=redirect_uri, data_center=dc
             )

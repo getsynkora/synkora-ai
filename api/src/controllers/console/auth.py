@@ -43,7 +43,8 @@ class LoginRequest(BaseModel):
 
     email: EmailStr
     password: str = Field(min_length=6)
-    two_factor_token: str | None = Field(default=None, min_length=6, max_length=6)  # TOTP code
+    # 6-digit TOTP code, or one of the 10-character backup codes
+    two_factor_token: str | None = Field(default=None, min_length=6, max_length=10)
     temp_token: str | None = None  # Required when submitting two_factor_token
 
 
@@ -185,8 +186,6 @@ async def login(request: Request, data: LoginRequest, db: AsyncSession = Depends
             # Verify 2FA token — requires the temp_token issued in the first step
             import json
 
-            import pyotp
-
             from src.config.redis import get_redis_async
 
             redis_client = get_redis_async()
@@ -220,20 +219,12 @@ async def login(request: Request, data: LoginRequest, db: AsyncSession = Depends
                     detail="Invalid two-factor session.",
                 )
 
-            # Rate-limit TOTP attempts per temp_token (max 5)
-            attempts_key = f"2fa_attempts:{data.temp_token}"
-            attempt_count = await redis_client.incr(attempts_key)
-            await redis_client.expire(attempts_key, 300)  # Expire with the session
+            # SECURITY: second-factor guesses are counted per ACCOUNT. The challenge token is
+            # single use, so a counter keyed on it would restart with every new password login
+            # and someone holding the password could guess the 6-digit code without limit.
+            await AuthService.register_credential_attempt(account.id, "2fa")
 
-            if attempt_count > 5:
-                await redis_client.delete(attempts_key)
-                raise HTTPException(
-                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                    detail="Too many two-factor attempts. Please log in again.",
-                )
-
-            totp = pyotp.TOTP(two_factor_secret)
-            if not totp.verify(data.two_factor_token, valid_window=1):
+            if not AuthService.verify_totp(account, data.two_factor_token):
                 # TOTP failed — try backup codes as fallback
                 backup_valid = await AuthService.consume_backup_code(account.id, data.two_factor_token, db)
                 if not backup_valid:
@@ -266,7 +257,7 @@ async def login(request: Request, data: LoginRequest, db: AsyncSession = Depends
                     )
 
             # TOTP or backup code verified — pending token already consumed atomically by getdel above
-            await redis_client.delete(attempts_key)
+            await AuthService.clear_credential_attempts(account.id, "2fa")
 
     # Get user's tenants
     try:

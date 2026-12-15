@@ -16,6 +16,13 @@ from src.middleware.auth_middleware import get_current_account, get_current_tena
 TENANT_ID = uuid.uuid4()
 
 
+@pytest.fixture(autouse=True)
+def _caller_is_tenant_admin():
+    """Managing shared OAuth apps needs the ADMIN role; these tests exercise the handlers as an admin."""
+    with patch("src.middleware.auth_middleware.AuthService.check_permission", new=AsyncMock(return_value=True)):
+        yield
+
+
 def _one(value):
     result = MagicMock()
     result.scalar_one_or_none.return_value = value

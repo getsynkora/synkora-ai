@@ -323,20 +323,17 @@ async def get_current_tenant_id_optional(
 
     Use this for endpoints that serve both public and authenticated callers
     (e.g., chat-config GET: public agents need no auth, tenant agents do).
+
+    SECURITY: a token that IS presented gets the same checks as on a required route
+    (access token, not revoked, active account, live membership of an active workspace),
+    so a logged-out session or a removed member is treated as unauthenticated.
     """
     token = extract_token(authorization)
     if not token:
         return None
     try:
-        payload = AuthService.decode_token(token)
-        if payload.get("type") != "access" or type(payload.get("ver", 0)) is not int:
-            return None
-        if payload.get(MFA_SETUP_CLAIM):
-            return None
-        tid = payload.get("tenant_id")
-        if not tid:
-            return None
-        return uuid.UUID(tid)
+        _, tenant_id = await authenticate_tenant_token(token, db)
+        return tenant_id
     except Exception:
         return None
 
@@ -479,6 +476,9 @@ async def get_optional_account(
 
     try:
         payload = AuthService.decode_token(token)
+        # SECURITY: only an access token signs a request in — never a (long-lived) refresh token
+        if payload.get("type") != "access" or type(payload.get("ver", 0)) is not int:
+            return None
         if payload.get(MFA_SETUP_CLAIM):
             return None  # a 2FA-setup session is not signed in anywhere else
         account_id = uuid.UUID(payload["sub"])

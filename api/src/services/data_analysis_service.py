@@ -118,7 +118,12 @@ class DataAnalysisService:
                 return {"success": False, "message": f"Unsupported file type: {file_type}"}
 
             # Store file in storage
-            file_path = f"data-analysis/{self.tenant_id}/{datetime.now(UTC).strftime('%Y/%m/%d')}/{file.filename}"
+            # The upload's filename is caller-controlled: only its sanitised base name goes into the storage
+            # key, so "../" cannot place the object outside this tenant's prefix.
+            from src.services.security.file_security import FileSecurityService
+
+            safe_name = FileSecurityService().sanitize_filename((file.filename or "").replace("\\", "/"))
+            file_path = f"data-analysis/{self.tenant_id}/{datetime.now(UTC).strftime('%Y/%m/%d')}/{safe_name}"
             await file.seek(0)
             stored_path = await self.storage.upload_file(file.file, file_path)
 

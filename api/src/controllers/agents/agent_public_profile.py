@@ -149,10 +149,11 @@ async def get_published_agent_profile(
     db: AsyncSession = Depends(get_async_db),
 ):
     """Get a published agent public profile (no auth required)."""
-    await AgentPublicProfileService.increment_view_count(slug, db)
     data = await AgentPublicProfileService.get_public_profile_full(slug, db)
-    if data is None:
+    # A page published earlier is not served once its agent has been made private
+    if data is None or data["agent"] is None or not data["agent"].is_public:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Agent profile not found")
+    await AgentPublicProfileService.increment_view_count(slug, db)
 
     profile = data["profile"]
     agent = data["agent"]

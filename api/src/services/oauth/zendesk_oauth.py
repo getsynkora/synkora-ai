@@ -9,6 +9,7 @@ import logging
 import urllib.parse
 from typing import Any
 
+from .endpoint_guard import is_valid_subdomain
 from .http_client import get_httpx_client
 
 logger = logging.getLogger(__name__)
@@ -27,7 +28,11 @@ class ZendeskOAuth:
         self.subdomain = subdomain.strip().rstrip("/")
 
     def _base_url(self) -> str:
-        return f"https://{self.subdomain}.zendesk.com"
+        # The subdomain is tenant-supplied. Anything but a plain DNS label ("evil.example/x?") would
+        # move the host away from zendesk.com and send the client secret and code there.
+        if not is_valid_subdomain(self.subdomain):
+            raise ValueError("Zendesk subdomain is invalid")
+        return f"https://{self.subdomain.lower()}.zendesk.com"
 
     def get_authorization_url(self, state: str | None = None, scopes: list[str] | None = None) -> str:
         if not self.subdomain:

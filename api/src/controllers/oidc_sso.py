@@ -13,6 +13,7 @@ Public SSO flow endpoints:
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import secrets
@@ -100,6 +101,45 @@ def _validate_redirect_url(url: str | None, base_url: str) -> str:
         logger.warning("OIDC SSO: rejected open redirect attempt to: %s", url)
         return f"{base_url}/dashboard"
     return url
+
+
+# ---------------------------------------------------------------------------
+# Browser binding of the SSO state (login CSRF)
+# ---------------------------------------------------------------------------
+# SECURITY: the state alone only proves that SOMEONE started this sign-in. Without tying it to
+# the browser, a person can sign in at the IdP themselves and send the final callback link to
+# a victim, whose browser is then signed in to the sender's account. The login step therefore
+# sets an HttpOnly nonce cookie and keeps its hash in the state; the callback must present it.
+SSO_NONCE_COOKIE = "sso_login_nonce"
+_SSO_NONCE_PATH = "/api/v1/sso"
+
+
+def new_login_nonce() -> tuple[str, str]:
+    """Return (nonce for the browser cookie, its hash for the stored state)."""
+    nonce = secrets.token_urlsafe(32)
+    return nonce, hashlib.sha256(nonce.encode()).hexdigest()
+
+
+def set_login_nonce_cookie(response: RedirectResponse, provider: str, nonce: str) -> None:
+    response.set_cookie(
+        key=f"{SSO_NONCE_COOKIE}_{provider}",
+        value=nonce,
+        httponly=True,
+        secure=_COOKIE_SECURE,
+        samesite="lax",  # sent on the IdP's top-level redirect back to the callback
+        max_age=_STATE_TTL,
+        path=_SSO_NONCE_PATH,
+        domain=_COOKIE_DOMAIN,
+    )
+
+
+def login_started_in_this_browser(request: Request, state_data: dict, provider: str) -> bool:
+    """True only when the callback arrives with the nonce cookie set by the login step."""
+    expected = state_data.get("nonce_hash")
+    nonce = request.cookies.get(f"{SSO_NONCE_COOKIE}_{provider}") or ""
+    if not expected or not nonce:
+        return False
+    return secrets.compare_digest(hashlib.sha256(nonce.encode()).hexdigest(), expected)
 
 
 # ---------------------------------------------------------------------------
@@ -344,7 +384,8 @@ async def oidc_login(
     callback_uri = f"{api_base}/api/v1/sso/oidc/callback"
 
     state = secrets.token_urlsafe(32)
-    await _store_oidc_state(state, {"tenant_id": tenant_id, "redirect_url": safe_redirect})
+    nonce, nonce_hash = new_login_nonce()
+    await _store_oidc_state(state, {"tenant_id": tenant_id, "redirect_url": safe_redirect, "nonce_hash": nonce_hash})
 
     svc = OIDCSSOService(cfg)
     try:
@@ -357,7 +398,9 @@ async def oidc_login(
         ) from exc
 
     logger.info("OIDC SSO: initiating login for tenant %s", tenant_id)
-    return RedirectResponse(url=auth_url, status_code=status.HTTP_302_FOUND)
+    response = RedirectResponse(url=auth_url, status_code=status.HTTP_302_FOUND)
+    set_login_nonce_cookie(response, "oidc", nonce)
+    return response
 
 
 # ---------------------------------------------------------------------------
@@ -394,6 +437,14 @@ async def oidc_callback(
 
         tenant_uuid = uuid.UUID(state_data["tenant_id"])
         redirect_url = state_data["redirect_url"]
+
+        # Refuse before the code is exchanged: this browser did not start the sign-in
+        if not login_started_in_this_browser(request, state_data, "oidc"):
+            logger.warning("OIDC SSO callback refused: state is not bound to this browser (tenant %s)", tenant_uuid)
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="This sign-in was not started in this browser. Please try again.",
+            )
 
         cfg = await _get_oidc_config(db, tenant_uuid)
         if not cfg or not cfg.is_enabled:

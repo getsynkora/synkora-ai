@@ -407,27 +407,27 @@ class TestAgentTask:
         task = self._callback_task()
         db = _make_db({ScheduledTask: task, Agent: _make_agent()})
         agent_env.events.append(_sse({"type": "chunk", "content": "done"}))
-        client = MagicMock()
-        client.__enter__.return_value = client
-        client.post.return_value = SimpleNamespace(status_code=202, text="accepted")
+        # The callback goes through the pinned request (connects to the checked address).
+        pinned = AsyncMock(return_value=SimpleNamespace(status_code=202, text="accepted"))
 
         with (
             patch(
                 "src.services.agents.internal_tools.web_tools._is_url_safe", new=AsyncMock(return_value=(True, None))
             ),
-            patch("httpx.Client", return_value=client) as client_cls,
+            patch("src.services.security.public_http.request_checked_url", new=pinned),
+            patch("httpx.Client") as plain_client,
         ):
             result = _run(db)
 
-        client_cls.assert_called_once_with(timeout=30.0, follow_redirects=False)
-        url = client.post.call_args.args[0]
-        body = client.post.call_args.kwargs["json"]
-        assert url == "https://cb.example.com/hook"
+        plain_client.assert_not_called()
+        assert pinned.await_args.args == ("POST", "https://cb.example.com/hook")
+        body = pinned.await_args.kwargs["json"]
         assert body["agent_response"] == "done"
         assert body["extra"] == 1
         assert body["task_id"] == str(task.id)
         assert result["callback_status"] == 202
-        assert result["callback_response"] == "accepted"
+        # The reply body is not stored: the caller chose the URL and can read executions back.
+        assert "callback_response" not in result
 
     def test_callback_blocked_by_ssrf_guard(self, agent_env):
         db = _make_db({ScheduledTask: self._callback_task(), Agent: _make_agent()})
@@ -449,7 +449,10 @@ class TestAgentTask:
             patch(
                 "src.services.agents.internal_tools.web_tools._is_url_safe", new=AsyncMock(return_value=(True, None))
             ),
-            patch("httpx.Client", side_effect=RuntimeError("connect refused")),
+            patch(
+                "src.services.security.public_http.request_checked_url",
+                new=AsyncMock(side_effect=RuntimeError("connect refused")),
+            ),
         ):
             result = _run(db)
         assert result["callback_error"] == "connect refused"

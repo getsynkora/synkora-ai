@@ -12,6 +12,16 @@ from src.models.tenant import Account, AccountRole, AccountStatus, TenantAccount
 from src.services import scim_service as service
 
 
+@pytest.fixture(autouse=True)
+def provisioning_gates(monkeypatch):
+    """These tests are about the tenant boundary: the workspace owns the domain and has free seats."""
+    from unittest.mock import AsyncMock
+
+    monkeypatch.setattr(service, "tenant_vouches_for_email", AsyncMock(return_value=True))
+    monkeypatch.setattr(service, "enforce_seat_limit", AsyncMock())
+    monkeypatch.setattr(service, "system_role_id_for", AsyncMock(return_value=None))
+
+
 @pytest.fixture
 def database():
     engine = sa.create_engine("sqlite://")

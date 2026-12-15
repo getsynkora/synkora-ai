@@ -10,6 +10,8 @@ from typing import Any
 
 import httpx
 
+from .outbound_http import checked_base_url, guarded_request
+
 logger = logging.getLogger(__name__)
 
 _SF_API_VERSION = "v59.0"
@@ -55,7 +57,7 @@ async def _make_salesforce_request(
     json_data: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Make an authenticated request to the Salesforce REST API."""
-    instance_url = creds["instance_url"].rstrip("/")
+    instance_url = checked_base_url(creds["instance_url"], "Salesforce instance URL")
     access_token = creds["access_token"]
     url = f"{instance_url}/services/data/{_SF_API_VERSION}{path}"
 
@@ -64,19 +66,13 @@ async def _make_salesforce_request(
         "Content-Type": "application/json",
         "Accept": "application/json",
     }
-    async with httpx.AsyncClient() as client:
-        response = await client.request(
-            method=method,
-            url=url,
-            headers=headers,
-            params=params,
-            json=json_data,
-            timeout=30.0,
-        )
-        response.raise_for_status()
-        if response.status_code in (204, 201) and not response.content:
-            return {}
-        return response.json()
+    # The instance URL comes from the tenant's connection, not from a fixed vendor host, so the
+    # request (which carries the access token) must not be able to reach internal services.
+    response = await guarded_request(method, url, headers=headers, params=params, json=json_data)
+    response.raise_for_status()
+    if response.status_code in (204, 201) and not response.content:
+        return {}
+    return response.json()
 
 
 async def _soql(creds: dict[str, Any], query: str) -> list[dict[str, Any]]:

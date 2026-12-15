@@ -332,6 +332,12 @@ async def test_email_config(
     # Check permission
     await check_integration_permission("read", current_account, tenant_id, db)
 
+    # With no email config of its own a tenant falls back to the platform's. Exercising the platform's
+    # mail credentials (and learning its provider/account) is for platform owners, as on the by-id route.
+    active = await IntegrationConfigService(db).get_active_config(tenant_id, "email")
+    if active is not None and _is_platform(active):
+        await check_integration_permission("read", current_account, tenant_id, db, is_platform_config=True)
+
     email_service = EmailService(db)
 
     # Get test email address

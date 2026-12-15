@@ -103,8 +103,9 @@ class TestEndpoints:
         assert resp.json()["detail"] == "Invalid JSON body"
 
     def test_post_disabled(self, client, db):
+        # Without a key the answer does not say whether the agent exists or has MCP switched off
         _set_agent(db, _agent(enabled=False))
-        assert client.post(f"/mcp/{AGENT_ID}", json={}).status_code == 403
+        assert client.post(f"/mcp/{AGENT_ID}", json={}).status_code == 401
 
     def test_post_streams_tools_call(self, client, db):
         agent = _agent()

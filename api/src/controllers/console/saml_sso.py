@@ -286,8 +286,8 @@ async def saml_slo(
       - IdP-initiated logout request: IdP POSTs a SAMLRequest asking the SP to
         log out the named user.
 
-    In both cases we revoke all active sessions for users of the given tenant and
-    redirect to the frontend login page.
+    A logout response has no effect here. A logout request ends the named member's
+    sessions, and only when it is signed by this tenant's configured IdP.
     """
     tid = await _resolve_tenant_id(tenant_id, db)
 
@@ -297,61 +297,42 @@ async def saml_slo(
             detail="SAMLResponse or SAMLRequest form field is required",
         )
 
-    # Attempt to extract the email from the SAMLRequest (IdP logout request) so we can
-    # target the specific account.  This is best-effort; on failure we fall through to
-    # the generic tenant-wide session revocation path.
-    account_to_revoke = None
-    if SAMLRequest:
-        try:
-            import base64
-            import zlib
-
-            decoded = base64.b64decode(SAMLRequest)
-            # SAMLRequests sent via HTTP-POST are not deflated, but try deflate first.
-            try:
-                xml_bytes = zlib.decompress(decoded, -15)
-            except zlib.error:
-                xml_bytes = decoded
-
-            import re as _re
-
-            from sqlalchemy import select as _select
-
-            from src.models.tenant import Account as _Account
-            from src.models.tenant import TenantAccountJoin as _TAJ
-
-            email_match = _re.search(
-                rb"<(?:[^:>]+:)?NameID[^>]*>([^<]+)</",
-                xml_bytes,
-                _re.IGNORECASE,
-            )
-            if email_match:
-                email_str = email_match.group(1).decode(errors="replace").strip()
-                result = await db.execute(
-                    _select(_Account)
-                    .join(_TAJ, _TAJ.account_id == _Account.id)
-                    .filter(_Account.email == email_str, _TAJ.tenant_id == tid)
-                )
-                account_to_revoke = result.scalar_one_or_none()
-        except Exception:
-            logger.warning("SAML SLO: could not parse SAMLRequest to extract NameID", exc_info=True)
-
-    if account_to_revoke is not None:
-        try:
-            await SessionService.revoke_session(db, account_id=account_to_revoke.id)
-            await db.commit()
-            logger.info("SAML SLO: revoked sessions for account %s (tenant %s)", account_to_revoke.id, tid)
-        except Exception:
-            logger.warning("SAML SLO: failed to revoke sessions for account %s", account_to_revoke.id, exc_info=True)
-    else:
-        # Could not identify a specific account — log a warning.
-        # Deliberately avoid revoking ALL tenant sessions on an unauthenticated POST
-        # to prevent a DoS attack that logs out all users.
-        logger.warning(
-            "SAML SLO: could not identify account for tenant %s from SLO request; "
-            "no sessions revoked (provide a valid SAMLRequest with NameID to revoke a specific session)",
-            tid,
+    # SECURITY: this endpoint is unauthenticated. Without a SAML config the tenant has no IdP
+    # that could ask for anything, and an unsigned NameID is just a claim: acting on it would
+    # let anyone who knows a member's email sign that member out everywhere, over and over.
+    if not await SAMLService.get_saml_config(db, tid):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="SAML SSO is not configured for this tenant",
         )
+
+    if SAMLRequest:
+        name_id = await SAMLService.verify_logout_request(db, tid, SAMLRequest)
+
+        from sqlalchemy import func as _func
+        from sqlalchemy import select as _select
+
+        from src.models.tenant import Account as _Account
+        from src.models.tenant import TenantAccountJoin as _TAJ
+
+        result = await db.execute(
+            _select(_Account)
+            .join(_TAJ, _TAJ.account_id == _Account.id)
+            .filter(_func.lower(_Account.email) == name_id.lower(), _TAJ.tenant_id == tid)
+            .limit(1)
+        )
+        account_to_revoke = result.scalar_one_or_none()
+        if account_to_revoke is not None:
+            try:
+                await SessionService.revoke_session(db, account_id=account_to_revoke.id)
+                await db.commit()
+                logger.info("SAML SLO: revoked sessions for account %s (tenant %s)", account_to_revoke.id, tid)
+            except Exception:
+                logger.warning(
+                    "SAML SLO: failed to revoke sessions for account %s", account_to_revoke.id, exc_info=True
+                )
+        else:
+            logger.info("SAML SLO: signed LogoutRequest for tenant %s names no member; nothing revoked", tid)
 
     try:
         from src.config import settings as app_settings

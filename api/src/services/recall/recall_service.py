@@ -19,6 +19,11 @@ import aiohttp
 
 logger = logging.getLogger(__name__)
 
+# Recall.ai API regions. The region is tenant-supplied and becomes part of the API host, so anything
+# else ("evil.example/x?") would send the API key to another server.
+RECALL_REGIONS = frozenset({"us-east-1", "us-west-2", "eu-central-1", "ap-northeast-1"})
+_MAX_TRANSCRIPT_BYTES = 50 * 1024 * 1024
+
 
 class RecallService:
     """
@@ -37,17 +42,22 @@ class RecallService:
 
         Args:
             api_key: Recall.ai API key
-            region: API region (us-east-1 or eu-west-1)
+            region: API region (one of RECALL_REGIONS)
             webhook_base_url: Base URL for webhooks (e.g., https://api.synkora.ai)
         """
         self.api_key = api_key
         self.region = region
-        self.base_url = f"https://{region}.recall.ai/api/v1"
         self.webhook_base_url = webhook_base_url
         self.headers = {
             "Authorization": f"Token {api_key}",
             "Content-Type": "application/json",
         }
+
+    @property
+    def base_url(self) -> str:
+        if self.region not in RECALL_REGIONS:
+            raise ValueError("Unsupported Recall.ai region")
+        return f"https://{self.region}.recall.ai/api/v1"
 
     async def send_bot_to_meeting(
         self,
@@ -134,6 +144,7 @@ class RecallService:
                     f"{self.base_url}/bot/",
                     headers=self.headers,
                     json=payload,
+                    allow_redirects=False,  # never carry the API key to another host
                 ) as response,
             ):
                 if response.status in [200, 201]:
@@ -178,6 +189,7 @@ class RecallService:
                 session.get(
                     f"{self.base_url}/bot/{bot_id}/",
                     headers=self.headers,
+                    allow_redirects=False,
                 ) as response,
             ):
                 if response.status == 200:
@@ -243,6 +255,7 @@ class RecallService:
                     f"{self.base_url}/bot/",
                     headers=self.headers,
                     params=params,
+                    allow_redirects=False,
                 ) as response,
             ):
                 if response.status == 200:
@@ -293,6 +306,7 @@ class RecallService:
                 session.post(
                     f"{self.base_url}/bot/{bot_id}/leave_call/",
                     headers=self.headers,
+                    allow_redirects=False,
                 ) as response,
             ):
                 if response.status in [200, 204]:
@@ -343,41 +357,51 @@ class RecallService:
                     "error": "No transcript available for this meeting",
                 }
 
-            # Fetch the transcript
-            async with aiohttp.ClientSession() as session, session.get(transcript_url) as response:
-                if response.status == 200:
-                    transcript_data = await response.json()
+            # Fetch the transcript. The URL comes from a response body, so it is fetched as an untrusted
+            # public URL: HTTPS only, no internal addresses, pinned DNS, redirects re-checked.
+            from src.services.security.public_http import fetch_public_url
 
-                    # Format transcript with speaker labels
-                    formatted_transcript = []
-                    for segment in transcript_data:
-                        speaker = segment.get("speaker", "Unknown")
-                        words = segment.get("words", [])
-                        text = " ".join([w.get("text", "") for w in words])
-                        start_time = words[0].get("start_timestamp") if words else None
+            try:
+                response = await fetch_public_url(
+                    transcript_url, timeout=60, max_bytes=_MAX_TRANSCRIPT_BYTES, https_only=True
+                )
+            except Exception as e:
+                logger.warning(f"Transcript download for bot {bot_id} refused or failed: {type(e).__name__}")
+                return {"success": False, "error": "Failed to fetch transcript"}
 
-                        formatted_transcript.append(
-                            {
-                                "speaker": speaker,
-                                "text": text,
-                                "start_time": start_time,
-                            }
-                        )
+            if response.status_code == 200:
+                transcript_data = response.json()
 
-                    # Create full text version
-                    full_text = "\n\n".join([f"**{seg['speaker']}**: {seg['text']}" for seg in formatted_transcript])
+                # Format transcript with speaker labels
+                formatted_transcript = []
+                for segment in transcript_data:
+                    speaker = segment.get("speaker", "Unknown")
+                    words = segment.get("words", [])
+                    text = " ".join([w.get("text", "") for w in words])
+                    start_time = words[0].get("start_timestamp") if words else None
 
-                    return {
-                        "success": True,
-                        "data": {
-                            "bot_id": bot_id,
-                            "segments": formatted_transcript,
-                            "full_text": full_text,
-                            "segment_count": len(formatted_transcript),
-                        },
-                    }
-                else:
-                    return {"success": False, "error": "Failed to fetch transcript"}
+                    formatted_transcript.append(
+                        {
+                            "speaker": speaker,
+                            "text": text,
+                            "start_time": start_time,
+                        }
+                    )
+
+                # Create full text version
+                full_text = "\n\n".join([f"**{seg['speaker']}**: {seg['text']}" for seg in formatted_transcript])
+
+                return {
+                    "success": True,
+                    "data": {
+                        "bot_id": bot_id,
+                        "segments": formatted_transcript,
+                        "full_text": full_text,
+                        "segment_count": len(formatted_transcript),
+                    },
+                }
+            else:
+                return {"success": False, "error": "Failed to fetch transcript"}
 
         except Exception as e:
             logger.error(f"Failed to get transcript for bot {bot_id}: {e}", exc_info=True)

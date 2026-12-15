@@ -3,7 +3,8 @@ Tool Configuration Controller.
 
 Handles API endpoints for managing tool configurations (API keys, settings, etc.)
 
-SECURITY: All endpoints require authentication and admin role.
+SECURITY: These settings live in the process environment and api/.env, which every tenant
+shares, so all endpoints require a platform administrator (a tenant admin is not enough).
 """
 
 import logging
@@ -16,8 +17,8 @@ from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..core.database import get_async_db
-from ..middleware.auth_middleware import get_current_account, get_current_tenant_id, require_role
-from ..models import Account, AccountRole
+from ..middleware.auth_middleware import get_current_account, get_current_tenant_id, require_platform_admin
+from ..models import Account
 from ..services.agents.adk_tools import tool_registry
 
 logger = logging.getLogger(__name__)
@@ -32,6 +33,29 @@ class ToolConfigRequest(BaseModel):
     config: dict[str, str]
 
 
+# The only environment variables these routes may read or set.
+ALLOWED_CONFIG_KEYS = frozenset({"SERPAPI_KEY", "GITHUB_TOKEN", "GMAIL_CREDENTIALS_PATH", "YOUTUBE_API_KEY"})
+
+
+def _validate_config(config: dict[str, str], current_account: Account, tenant_id: UUID) -> None:
+    """Refuse keys outside the allow-list and values that could not be one line of a .env file."""
+    for key, value in config.items():
+        if key not in ALLOWED_CONFIG_KEYS:
+            logger.warning(
+                f"SECURITY: Rejected config key '{key}' from account={current_account.id} tenant={tenant_id}"
+            )
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Configuration key '{key}' is not allowed",
+            )
+        # A line break in a value would add extra settings to .env; NUL cannot be put in the environment.
+        if any(ch in value for ch in ("\n", "\r", "\x00")):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Configuration value for '{key}' contains invalid characters",
+            )
+
+
 class ToolTestRequest(BaseModel):
     """Request model for testing tool configuration."""
 
@@ -42,7 +66,7 @@ class ToolTestRequest(BaseModel):
 async def get_tool_configurations(
     current_account: Account = Depends(get_current_account),
     tenant_id: UUID = Depends(get_current_tenant_id),
-    _: None = Depends(require_role(AccountRole.ADMIN)),
+    _: None = Depends(require_platform_admin),
     db: AsyncSession = Depends(get_async_db),
 ) -> dict[str, dict[str, str]]:
     """
@@ -50,7 +74,7 @@ async def get_tool_configurations(
 
     Returns configurations with masked sensitive values.
 
-    SECURITY: Requires ADMIN role.
+    SECURITY: Requires a platform administrator.
     """
     logger.info(f"Tool config read by account={current_account.id} tenant={tenant_id}")
     try:
@@ -79,7 +103,7 @@ async def save_tool_configuration(
     request: ToolConfigRequest,
     current_account: Account = Depends(get_current_account),
     tenant_id: UUID = Depends(get_current_tenant_id),
-    _: None = Depends(require_role(AccountRole.ADMIN)),
+    _: None = Depends(require_platform_admin),
     db: AsyncSession = Depends(get_async_db),
 ) -> dict[str, Any]:
     """
@@ -87,29 +111,12 @@ async def save_tool_configuration(
 
     Updates environment variables and .env file.
 
-    SECURITY: Requires ADMIN role. Only allows specific whitelisted config keys.
+    SECURITY: Requires a platform administrator. Only allows specific whitelisted config keys.
     """
     tool_name = request.tool
     config = request.config
 
-    # SECURITY: Whitelist of allowed configuration keys
-    allowed_keys = {
-        "SERPAPI_KEY",
-        "GITHUB_TOKEN",
-        "GMAIL_CREDENTIALS_PATH",
-        "YOUTUBE_API_KEY",
-    }
-
-    # Validate all keys are in whitelist
-    for key in config.keys():
-        if key not in allowed_keys:
-            logger.warning(
-                f"SECURITY: Rejected config key '{key}' from account={current_account.id} tenant={tenant_id}"
-            )
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Configuration key '{key}' is not allowed",
-            )
+    _validate_config(config, current_account, tenant_id)
 
     logger.info(f"Tool config update by account={current_account.id} tenant={tenant_id} tool={tool_name}")
 
@@ -138,24 +145,26 @@ async def test_tool_configuration(
     config: dict[str, str],
     current_account: Account = Depends(get_current_account),
     tenant_id: UUID = Depends(get_current_tenant_id),
-    _: None = Depends(require_role(AccountRole.ADMIN)),
+    _: None = Depends(require_platform_admin),
     db: AsyncSession = Depends(get_async_db),
 ) -> dict[str, Any]:
     """
     Test tool configuration by making a test API call.
 
-    SECURITY: Requires ADMIN role.
+    SECURITY: Requires a platform administrator.
     """
+    # Without this the route would set any process variable (proxy, PATH, app URLs) for the test call.
+    _validate_config(config, current_account, tenant_id)
     logger.info(f"Tool test by account={current_account.id} tenant={tenant_id} tool={tool_name}")
     try:
         # Temporarily set environment variables for testing
-        original_values = {}
-        for key, value in config.items():
-            original_values[key] = os.getenv(key)
-            if value:
-                os.environ[key] = value
+        original_values = {key: os.getenv(key) for key in config}
 
         try:
+            for key, value in config.items():
+                if value:
+                    os.environ[key] = value
+
             # Test based on tool type
             if tool_name == "web_search":
                 result = await _test_web_search()
@@ -280,7 +289,7 @@ async def _test_gmail() -> dict[str, Any]:
             return {"success": False, "error": "GMAIL_CREDENTIALS_PATH not set"}
 
         if not os.path.exists(creds_path):
-            return {"success": False, "error": f"Credentials file not found: {creds_path}"}
+            return {"success": False, "error": "Credentials file not found"}
 
         return {"success": True, "message": "Gmail credentials file found"}
     except Exception as e:

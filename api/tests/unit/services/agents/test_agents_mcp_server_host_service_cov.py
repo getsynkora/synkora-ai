@@ -35,7 +35,12 @@ SCRIPT = [
 @pytest.fixture
 def agent():
     return SimpleNamespace(
-        id=uuid4(), agent_name="Helper", slug="helper-slug", description="Helps out", agent_metadata=None
+        id=uuid4(),
+        tenant_id=uuid4(),
+        agent_name="Helper",
+        slug="helper-slug",
+        description="Helps out",
+        agent_metadata=None,
     )
 
 
@@ -98,6 +103,7 @@ class TestCollectAgentResponse:
                 "attachments": None,
                 "llm_config_id": None,
                 "db": db,
+                "tenant_id": agent.tenant_id,
             }
         ]
 

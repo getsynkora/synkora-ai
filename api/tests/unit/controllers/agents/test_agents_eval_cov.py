@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 
 from src.controllers.agents.eval import router
 from src.core.database import get_async_db
-from src.middleware.auth_middleware import get_current_tenant_id
+from src.middleware.auth_middleware import get_current_account, get_current_tenant_id
 
 DATASETS = "src.services.eval.dataset_service"
 JUDGE = "src.services.eval.judge_service"
@@ -41,7 +41,10 @@ def client(db):
 
     app.dependency_overrides[get_async_db] = _db
     app.dependency_overrides[get_current_tenant_id] = lambda: TENANT_ID
-    return TestClient(app)
+    app.dependency_overrides[get_current_account] = lambda: SimpleNamespace(id=uuid.uuid4())
+    # Dataset writes and run triggers are admin-only: the caller here is an admin
+    with patch("src.middleware.auth_middleware.AuthService.check_permission", new=AsyncMock(return_value=True)):
+        yield TestClient(app)
 
 
 class TestFeedbackAndOutcome:

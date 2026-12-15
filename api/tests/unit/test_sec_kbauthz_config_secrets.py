@@ -8,7 +8,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from src.controllers.data_sources import build_data_source_response, router
+from src.controllers.data_sources import _require_admin, build_data_source_response, router
 from src.core.database import get_async_db
 from src.middleware.auth_middleware import get_current_account, get_current_tenant_id
 from src.models.data_source import DataSourceStatus, DataSourceType
@@ -119,6 +119,7 @@ def client():
     app.dependency_overrides[get_async_db] = _db
     app.dependency_overrides[get_current_tenant_id] = lambda: tenant_id
     app.dependency_overrides[get_current_account] = lambda: MagicMock(id=uuid.uuid4())
+    app.dependency_overrides[_require_admin] = lambda: None  # caller is a workspace admin
     return TestClient(app), tenant_id, db
 
 

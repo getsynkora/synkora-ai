@@ -12,7 +12,7 @@ import uuid
 from typing import Any
 from urllib.parse import quote, urlparse
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, ConfigDict, field_validator
 from sqlalchemy import select
@@ -27,6 +27,7 @@ from ..models.okta_tenant import OktaTenant
 from ..services.agents.security import decrypt_value, encrypt_value
 from ..services.sso import OktaSSOService
 from ..services.sso.okta_sso import validate_okta_domain
+from .oidc_sso import login_started_in_this_browser, new_login_nonce, set_login_nonce_cookie
 
 logger = logging.getLogger(__name__)
 
@@ -174,8 +175,10 @@ async def okta_login(
 
         base_url = await get_app_base_url(db, tenant_uuid)
 
-        # Validate redirect_url to prevent open redirect
-        safe_redirect_url = _validate_redirect_url(redirect_url, base_url)
+        # Validate redirect_url to prevent open redirect.
+        # SECURITY: checked against the PLATFORM's base URL. The tenant-scoped value can be set
+        # by the tenant itself, which would turn this Synkora link into a redirect to any site.
+        safe_redirect_url = _validate_redirect_url(redirect_url, (await get_app_base_url(db)).rstrip("/"))
 
         # Derive the OIDC callback URI from app base URL
         callback_uri = f"{base_url}/api/v1/sso/okta/callback"
@@ -195,8 +198,9 @@ async def okta_login(
             redirect_uri=callback_uri,
         )
 
-        # Generate state for CSRF protection
+        # Generate state for CSRF protection, bound to this browser by a nonce cookie
         state = secrets.token_urlsafe(32)
+        nonce, nonce_hash = new_login_nonce()
 
         # Store state in Redis
         await _store_okta_state(
@@ -206,6 +210,7 @@ async def okta_login(
                 "redirect_url": safe_redirect_url,
                 "flow_type": "okta_sso",
                 "config_fingerprint": _config_fingerprint(okta_tenant),
+                "nonce_hash": nonce_hash,
             },
         )
 
@@ -214,7 +219,9 @@ async def okta_login(
 
         logger.info(f"Initiating Okta SSO for tenant {tenant_id}")
 
-        return RedirectResponse(url=auth_url)
+        response = RedirectResponse(url=auth_url)
+        set_login_nonce_cookie(response, "okta", nonce)
+        return response
 
     except HTTPException:
         raise
@@ -225,6 +232,7 @@ async def okta_login(
 
 @router.get("/callback")
 async def okta_callback(
+    request: Request,
     code: str = Query(..., description="Authorization code from Okta"),
     state: str = Query(..., description="State parameter for CSRF protection"),
     db: AsyncSession = Depends(get_async_db),
@@ -242,6 +250,10 @@ async def okta_callback(
 
         tenant_id = uuid.UUID(state_data["tenant_id"])
         redirect_url = state_data["redirect_url"]
+
+        # SECURITY: a callback link passed to another browser must not complete the sign-in there
+        if not login_started_in_this_browser(request, state_data, "okta"):
+            raise HTTPException(status_code=400, detail="This sign-in was not started in this browser")
 
         # Get Okta tenant configuration
         result = await db.execute(

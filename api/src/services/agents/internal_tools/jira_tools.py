@@ -12,6 +12,8 @@ from typing import Any
 
 import httpx
 
+from .outbound_http import dns_label
+
 logger = logging.getLogger(__name__)
 
 
@@ -50,6 +52,19 @@ def _get_jira_browse_url(jira_config: dict[str, Any], issue_key: str) -> str:
     return f"https://jira.atlassian.com/browse/{issue_key}"
 
 
+def _jira_site_name(domain: Any) -> str:
+    """Site name for https://<site>.atlassian.net from the configured domain.
+
+    The value is tenant configuration placed in the host name: anything but a plain label could
+    send the request, and the API token with it, to a different host.
+    """
+    site = str(domain or "").strip().lower()
+    if not site:
+        return ""
+    site = site.removeprefix("https://").removeprefix("http://").rstrip("/").removesuffix(".atlassian.net")
+    return dns_label(site, "Jira domain")
+
+
 async def _make_jira_request(
     method: str,
     endpoint: str,
@@ -82,7 +97,7 @@ async def _make_jira_request(
         url = f"https://api.atlassian.com/ex/jira/{cloud_id}/rest/api/3{endpoint}"
     else:
         # Basic Auth with API token
-        domain = jira_config.get("domain")
+        domain = _jira_site_name(jira_config.get("domain"))
         email = jira_config.get("email")
         api_token = jira_config.get("api_token")
 
@@ -517,7 +532,7 @@ async def _make_jira_agile_request(
 
         url = f"https://api.atlassian.com/ex/jira/{cloud_id}/rest/agile/1.0{endpoint}"
     else:
-        domain = jira_config.get("domain")
+        domain = _jira_site_name(jira_config.get("domain"))
         email = jira_config.get("email")
         api_token = jira_config.get("api_token")
 

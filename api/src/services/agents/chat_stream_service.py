@@ -239,6 +239,85 @@ _CLAUDE_CODE_HOST_TOOLS = frozenset({"Bash", "Write", "Edit", "NotebookEdit", "W
 # trigger_source values of external messaging channels that reach the agent without a controller-side prompt scan.
 _CHANNEL_TRIGGER_SOURCES = frozenset({"slack", "telegram", "whatsapp", "teams", "email", "phone"})
 
+_PLATFORM_TENANT_UUID = uuid.UUID("00000000-0000-0000-0000-000000000000")
+_CONVERSATION_DENIED = "Conversation not found or access denied"
+
+
+async def _run_agent_row(db: AsyncSession, agent_name: str, tenant_id: Any | None):
+    """The (id, created_by) of the agent a run will load, found the way the agent loader finds it.
+
+    By slug, inside the caller's tenant when one is given; otherwise the platform-shared agent by name.
+    """
+    from src.models.agent import Agent
+
+    tid = None
+    if tenant_id:
+        try:
+            tid = tenant_id if isinstance(tenant_id, uuid.UUID) else uuid.UUID(str(tenant_id))
+        except ValueError:
+            return None
+    filters = [Agent.slug == agent_name]
+    if tid is not None:
+        filters.append(Agent.tenant_id == tid)
+    row = (await db.execute(select(Agent.id, Agent.created_by).filter(*filters))).first()
+    if row is None and tid is not None and tid != _PLATFORM_TENANT_UUID:
+        row = (
+            await db.execute(
+                select(Agent.id, Agent.created_by).filter(
+                    Agent.agent_name == agent_name, Agent.tenant_id == _PLATFORM_TENANT_UUID
+                )
+            )
+        ).first()
+    return row
+
+
+async def _conversation_usable_for_run(
+    db: AsyncSession,
+    conversation: Any,
+    agent_name: str,
+    tenant_id: Any | None,
+    user_id: Any | None,
+    trigger_source: str,
+) -> bool:
+    """
+    Whether a run of ``agent_name`` may read and write ``conversation``.
+
+    Every caller (dashboard, widget, public API, MCP host, A2A, channels, scheduler) hands in a conversation id,
+    and its history becomes the prompt while the new turn is saved into it. So the conversation has to be one of
+    the agent being run: otherwise a caller could name any conversation id, of another agent or another tenant,
+    and have its transcript read back or written to.
+    """
+    if conversation.agent_id is None:
+        # No agent to bind to: only its owning user (checked by the caller) may use it
+        return bool(conversation.account_id)
+
+    agent_row = await _run_agent_row(db, agent_name, tenant_id)
+    if agent_row is None or agent_row.id != conversation.agent_id:
+        return False
+
+    # Customers' conversations (widget, WhatsApp, Slack, ...) have no account. A dashboard user reaches them
+    # only as a tenant owner/admin or the agent's creator, the same rule as reading their messages.
+    if not conversation.account_id and user_id and trigger_source == "chat":
+        from src.models.tenant import TenantAccountJoin
+
+        try:
+            user_uuid = user_id if isinstance(user_id, uuid.UUID) else uuid.UUID(str(user_id))
+        except ValueError:
+            return False
+        if agent_row.created_by == user_uuid:
+            return True
+        if not tenant_id:
+            return False
+        membership = await db.execute(
+            select(TenantAccountJoin).filter(
+                TenantAccountJoin.tenant_id == tenant_id, TenantAccountJoin.account_id == user_uuid
+            )
+        )
+        join = membership.scalar_one_or_none()
+        return bool(join and join.is_admin)
+
+    return True
+
 
 async def _billing_refusal(tenant_id, model_name: str, quota_pool: str | None):
     """
@@ -469,6 +548,7 @@ class ChatStreamService:
         retrieved_sources: list[dict[str, Any]] = []
         state = StreamState(assistant_chunks=[], chart_data=[])
         conversation_uuid = validate_conversation_id(conversation_id)
+        conversation_agent_id = None
         # PERF NOTE: When no external db session is provided, a managed session is
         # created here for the initial security checks, conversation loading, and
         # message persistence. It is closed before LLM streaming begins (see the
@@ -515,9 +595,6 @@ class ChatStreamService:
             if conversation_uuid:
                 from uuid import UUID as UUIDType
 
-                from sqlalchemy import or_
-
-                from src.models.agent import Agent
                 from src.models.conversation import Conversation
 
                 result = await db.execute(select(Conversation).filter(Conversation.id == conversation_uuid))
@@ -547,26 +624,17 @@ class ChatStreamService:
                             yield await generate_error_event("Conversation not found or access denied")
                             return
 
-                    # Check 2: Verify agent access (tenant-level isolation OR public agent OR platform agent)
-                    if conversation.agent_id and tenant_id:
-                        agent_result = await db.execute(
-                            select(Agent).filter(
-                                Agent.id == conversation.agent_id,
-                                or_(
-                                    Agent.tenant_id == tenant_id,
-                                    Agent.is_public.is_(True),
-                                    Agent.agent_metadata["is_platform_agent"].as_boolean().is_(True),
-                                ),
-                            )
+                    # Check 2: the conversation belongs to the agent being run (and so to its tenant)
+                    if not await _conversation_usable_for_run(
+                        db, conversation, agent_name, tenant_id, user_id, trigger_source
+                    ):
+                        logger.warning(
+                            f"SECURITY: conversation {conversation_uuid} refused for a run of agent '{agent_name}' "
+                            f"(tenant {tenant_id}, user {user_id}, source {trigger_source})"
                         )
-                        agent_check = agent_result.scalar_one_or_none()
-
-                        if not agent_check:
-                            logger.warning(
-                                f"SECURITY: Tenant {tenant_id} attempted to access conversation for agent they don't own and is not public"
-                            )
-                            yield await generate_error_event("Conversation not found or access denied")
-                            return
+                        yield await generate_error_event(_CONVERSATION_DENIED)
+                        return
+                    conversation_agent_id = conversation.agent_id
 
             # Load conversation history from cache/DB when a conversation_id is present.
             # This is the authoritative source — do not rely on the frontend to send it back.
@@ -648,6 +716,19 @@ class ChatStreamService:
             db_agent = load_result.db_agent
             agent = load_result.agent
             is_workflow_agent = load_result.is_workflow
+
+            # The agent that was actually loaded has to be the conversation's agent (checked above against the
+            # database; this covers a loader answer that came from a cache).
+            if conversation_agent_id is not None and str(db_agent.id) != str(conversation_agent_id):
+                logger.warning(
+                    f"SECURITY: conversation {conversation_uuid} is not a conversation of loaded agent {db_agent.id}"
+                )
+                if user_message_saved:
+                    await self.chat_service.mark_message_failed(
+                        message=user_message_saved, error="conversation_agent_mismatch", db=db
+                    )
+                yield await generate_error_event(_CONVERSATION_DENIED)
+                return
 
             # The integrating platform switched AI off for this workspace: refuse before any work or quota.
             if await _chat_paused(tenant_id or db_agent.tenant_id):

@@ -9,7 +9,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from src.controllers.brain_domains import router
+from src.controllers.brain_domains import _require_admin, router
 from src.core.database import get_async_db
 from src.middleware.auth_middleware import get_current_account, get_current_tenant_id
 
@@ -52,6 +52,7 @@ def ctx():
 
     app.dependency_overrides[get_async_db] = _db
     app.dependency_overrides[get_current_tenant_id] = lambda: tenant_id
+    app.dependency_overrides[_require_admin] = lambda: None  # caller is a workspace admin
     app.dependency_overrides[get_current_account] = lambda: MagicMock()
     return SimpleNamespace(client=TestClient(app), tenant_id=tenant_id, db=db)
 

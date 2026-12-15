@@ -38,6 +38,7 @@ from ..services.oauth.google_oauth import GoogleOAuth
 from ..services.oauth.microsoft_oauth import MicrosoftOAuth
 from ..services.session_service import SessionService
 from ..services.social_auth import AccountLinkingService
+from ..services.social_auth.account_linking_service import UnverifiedProviderEmailError
 
 COOKIE_SECURE = settings.is_production
 COOKIE_DOMAIN = settings.cookie_domain if hasattr(settings, "cookie_domain") else None
@@ -236,6 +237,20 @@ def _browser_binding_error(request: Request, state_data: dict[str, Any], provide
         ),
         status_code=302,
     )
+
+
+def _linking_refused(redirect_url: str, error: ValueError) -> RedirectResponse:
+    """Back to the sign-in page when the provider identity may not open or create an account."""
+    if isinstance(error, UnverifiedProviderEmailError):
+        # SECURITY: no account under an address the provider did not verify
+        logger.warning("Social sign-up refused: provider email is not verified")
+        return RedirectResponse(
+            url=_with_query(redirect_url, login="error", code="email_not_verified", message=str(error)),
+            status_code=302,
+        )
+    # SECURITY: Account exists but cannot be auto-linked (e.g., password-based account)
+    logger.warning("OAuth linking rejected: %s", error)
+    return RedirectResponse(url=_with_query(redirect_url, login="account_exists", message=str(error)), status_code=302)
 
 
 def _validate_redirect_url(redirect_url: str, allowed_base_url: str) -> str:
@@ -652,16 +667,17 @@ async def google_callback(
                 provider_name=provider_name,
                 provider_data={
                     "picture": user_info.get("picture"),
-                    "email_verified": user_info.get("email_verified"),
+                    # Google's userinfo endpoint reports this as `verified_email`
+                    "email_verified": (
+                        user_info.get("email_verified")
+                        if user_info.get("email_verified") is not None
+                        else user_info.get("verified_email")
+                    ),
                     "locale": user_info.get("locale"),
                 },
             )
         except ValueError as e:
-            # SECURITY: Account exists but cannot be auto-linked (e.g., password-based account)
-            logger.warning(f"OAuth linking rejected for {provider_email}: {e}")
-            return RedirectResponse(
-                url=_with_query(redirect_url, login="account_exists", message=str(e)), status_code=302
-            )
+            return _linking_refused(redirect_url, e)
 
         logger.info(f"Google social login successful for user {provider_email} (new_account={is_new})")
 
@@ -791,18 +807,14 @@ async def microsoft_callback(
                     "office_location": user_info.get("officeLocation"),
                     # SECURITY: Graph `mail`/`userPrincipalName` are tenant-admin controlled and
                     # not proven to belong to the user (multi-tenant /common endpoint), so the
-                    # address is treated as unverified: no auto-linking to an existing account
-                    # and no domain-based workspace auto-join. Returning users sign in via
-                    # their stored Microsoft object id (provider_user_id).
+                    # address is treated as unverified: no new account under it, no auto-linking
+                    # to an existing account and no domain-based workspace auto-join. Returning
+                    # users sign in via their stored Microsoft object id (provider_user_id).
                     "email_verified": False,
                 },
             )
         except ValueError as e:
-            # SECURITY: Account exists but cannot be auto-linked (e.g., password-based account)
-            logger.warning(f"OAuth linking rejected for {provider_email}: {e}")
-            return RedirectResponse(
-                url=_with_query(redirect_url, login="account_exists", message=str(e)), status_code=302
-            )
+            return _linking_refused(redirect_url, e)
 
         logger.info(f"Microsoft social login successful for user {provider_email} (new_account={is_new})")
 
@@ -936,11 +948,7 @@ async def apple_callback(request: Request, db: AsyncSession = Depends(get_async_
                 provider_data={"email_verified": user_info.get("email_verified", "true")},
             )
         except ValueError as e:
-            # SECURITY: Account exists but cannot be auto-linked (e.g., password-based account)
-            logger.warning(f"OAuth linking rejected for {provider_email}: {e}")
-            return RedirectResponse(
-                url=_with_query(redirect_url, login="account_exists", message=str(e)), status_code=302
-            )
+            return _linking_refused(redirect_url, e)
 
         logger.info(f"Apple social login successful for user {provider_email} (new_account={is_new})")
 

@@ -2,6 +2,17 @@
 
 import { useState } from 'react'
 import { FileText, Download, ExternalLink, Maximize2, Minimize2, X } from 'lucide-react'
+import { imageHost, isTrustedImageUrl } from '@/lib/utils/safe-url'
+
+/** True only for absolute http(s) URLs: nothing else is ever framed or linked. */
+function isHttpUrl(url: string): boolean {
+  try {
+    const protocol = new URL(url).protocol
+    return protocol === 'http:' || protocol === 'https:'
+  } catch {
+    return false
+  }
+}
 
 interface DocumentViewerProps {
   url: string
@@ -22,6 +33,7 @@ export function DocumentViewer({
 }: DocumentViewerProps) {
   const [isFullscreen, setIsFullscreen] = useState(false)
   const [viewerError, setViewerError] = useState(false)
+  const [revealed, setRevealed] = useState(false)
 
   // Auto-detect document type from URL if not specified
   const detectType = (): 'pdf' | 'powerpoint' | 'google_doc' | 'google_sheet' | 'unknown' => {
@@ -101,6 +113,31 @@ export function DocumentViewer({
       default:
         return url
     }
+  }
+
+  // The URL comes from model output, which a web page, file or tool result can steer.
+  if (!isHttpUrl(url)) return null
+
+  // Loading the frame sends the URL (and whatever was packed into its query string) to that
+  // host, or to the Office viewer that fetches it. Only our own app, API and storage load
+  // without a click; anything else waits for the reader to ask for it.
+  if (!revealed && !isTrustedImageUrl(url)) {
+    return (
+      <div className="my-4 flex max-w-full items-center gap-2 rounded-lg border border-line bg-cream px-3 py-2 text-xs text-ink-soft">
+        {getIcon()}
+        <span className="truncate">
+          {getTypeName()} from {imageHost(url)}
+        </span>
+        <button
+          type="button"
+          onClick={() => setRevealed(true)}
+          className="flex-shrink-0 font-medium underline"
+          style={{ color: primaryColor }}
+        >
+          Show
+        </button>
+      </div>
+    )
   }
 
   // If type is unknown or error occurred, show download link

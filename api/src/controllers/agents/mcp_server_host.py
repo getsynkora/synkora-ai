@@ -74,6 +74,38 @@ async def _authenticate(request: Request, agent: Agent, db: AsyncSession) -> Non
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="API key not authorized for this agent")
 
 
+def _is_public_mcp(agent: Agent | None) -> bool:
+    integrations = ((agent.agent_metadata or {}) if agent else {}).get("integrations_config", {})
+    return bool(integrations.get("mcp_server_enabled", False) and integrations.get("mcp_server_public", False))
+
+
+async def _authorized_agent(agent_id: str, request: Request, db: AsyncSession) -> Agent:
+    """
+    The agent this MCP request may use.
+
+    A caller without a valid key learns nothing about an agent id: unless the agent serves MCP publicly the
+    request is authenticated first, so the answer is the same 401 whether the agent exists, is disabled or is
+    private. A caller with a key gets 404 for any agent the key cannot reach (another tenant's, or not the one
+    an agent-scoped key was issued for), the same as for an id that does not exist.
+    """
+    try:
+        agent_uuid = uuid.UUID(agent_id)
+    except ValueError:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid agent ID")
+
+    result = await db.execute(select(Agent).where(Agent.id == agent_uuid))
+    agent = result.scalar_one_or_none()
+    if _is_public_mcp(agent):
+        return agent
+
+    api_key = await AgentApiAuthMiddleware.authenticate_request(request, required_permission="mcp_server")
+    if agent is None or api_key.tenant_id != agent.tenant_id or (api_key.agent_id and api_key.agent_id != agent.id):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Agent not found")
+    # Only the agent's own key holder is told that MCP is switched off
+    await _check_mcp_enabled(agent)
+    return agent
+
+
 @mcp_host_router.post("/{agent_id}")
 async def mcp_post(
     agent_id: str,
@@ -88,9 +120,7 @@ async def mcp_post(
     If the client sends Accept: text/event-stream for tools/call,
     responses are streamed as SSE.
     """
-    agent = await _get_agent(agent_id, db)
-    await _check_mcp_enabled(agent)
-    await _authenticate(request, agent, db)
+    agent = await _authorized_agent(agent_id, request, db)
 
     try:
         payload = await request.json()
@@ -136,9 +166,7 @@ async def mcp_get(
     connection that immediately sends a capabilities ping. Clients that need
     live server-push can keep this open; we do not currently use it for push.
     """
-    agent = await _get_agent(agent_id, db)
-    await _check_mcp_enabled(agent)
-    await _authenticate(request, agent, db)
+    await _authorized_agent(agent_id, request, db)
 
     import json
 
@@ -174,7 +202,5 @@ async def mcp_delete(
     db: AsyncSession = Depends(get_async_db),
 ) -> Response:
     """Terminate an MCP session (stateless — just 204)."""
-    agent = await _get_agent(agent_id, db)
-    await _check_mcp_enabled(agent)
-    await _authenticate(request, agent, db)
+    await _authorized_agent(agent_id, request, db)
     return Response(status_code=status.HTTP_204_NO_CONTENT)

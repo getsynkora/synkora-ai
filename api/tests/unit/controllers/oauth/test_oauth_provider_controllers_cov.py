@@ -759,6 +759,15 @@ def _patch_aiohttp(response):
     return session, patch("aiohttp.ClientSession", return_value=session)
 
 
+def _gitlab_request(h, status, payload, base_url="https://gitlab.com"):
+    """The GitLab listing goes through the guarded GitLab client (the harness's fake), not raw aiohttp."""
+    import httpx
+
+    h.oauth.base_url = base_url
+    h.oauth._request = AsyncMock(return_value=httpx.Response(status, json=payload))
+    return h.oauth._request
+
+
 class TestGitHubDisconnect:
     def _tool(self, config):
         tool = MagicMock()
@@ -926,10 +935,9 @@ class TestRepositoryListings:
         h = _harness("gitlab", monkeypatch)
         h.oauth_app.config = {"base_url": "https://git.acme.io/"}
         h.db.execute.return_value.scalar_one_or_none.return_value = h.oauth_app
-        session, aiohttp_patch = _patch_aiohttp(_FakeResponse(200, [PROJECT, {**PROJECT, "namespace": None}]))
+        request = _gitlab_request(h, 200, [PROJECT, {**PROJECT, "namespace": None}], "https://git.acme.io")
 
-        with aiohttp_patch:
-            response = h.client.get("/gitlab/projects", params={"oauth_app_id": APP_ID})
+        response = h.client.get("/gitlab/projects", params={"oauth_app_id": APP_ID})
 
         assert response.status_code == 200
         body = response.json()
@@ -947,8 +955,10 @@ class TestRepositoryListings:
             "updated_at": "2024-01-01T00:00:00Z",
         }
         assert body["projects"][1]["owner"] is None
-        url, kwargs = session.calls[0]
-        assert url == "https://git.acme.io/api/v4/projects"
+        (method, url), kwargs = request.await_args
+        assert method == "GET"
+        assert url.startswith("https://git.acme.io/api/v4/projects?")
+        assert h.oauth_cls.call_args.kwargs["base_url"] == "https://git.acme.io/"
         assert kwargs["headers"] == {"Authorization": "Bearer plain-secret"}
 
     def test_gitlab_uses_private_token_header_for_api_token_apps(self, monkeypatch):
@@ -957,26 +967,25 @@ class TestRepositoryListings:
         h.oauth_app.api_token = "enc-pat"
         h.oauth_app.config = None
         h.db.execute.return_value.scalar_one_or_none.return_value = h.oauth_app
-        session, aiohttp_patch = _patch_aiohttp(_FakeResponse(200, []))
+        request = _gitlab_request(h, 200, [])
 
-        with aiohttp_patch:
-            response = h.client.get("/gitlab/projects", params={"oauth_app_id": APP_ID})
+        response = h.client.get("/gitlab/projects", params={"oauth_app_id": APP_ID})
 
         assert response.json() == {"projects": [], "count": 0}
-        url, kwargs = session.calls[0]
-        assert url == "https://gitlab.com/api/v4/projects"
+        (_, url), kwargs = request.await_args
+        assert url.startswith("https://gitlab.com/api/v4/projects?")
+        assert h.oauth_cls.call_args.kwargs["base_url"] == "https://gitlab.com"
         assert kwargs["headers"] == {"PRIVATE-TOKEN": "plain-secret"}
 
-    def test_gitlab_api_error_is_propagated(self, monkeypatch):
+    def test_gitlab_api_error_reports_status_without_upstream_body(self, monkeypatch):
         h = _harness("gitlab", monkeypatch)
         h.db.execute.return_value.scalar_one_or_none.return_value = h.oauth_app
-        _, aiohttp_patch = _patch_aiohttp(_FakeResponse(401, None, text="unauthorized"))
+        _gitlab_request(h, 401, {"message": "unauthorized"})
 
-        with aiohttp_patch:
-            response = h.client.get("/gitlab/projects", params={"oauth_app_id": APP_ID})
+        response = h.client.get("/gitlab/projects", params={"oauth_app_id": APP_ID})
 
-        assert response.status_code == 401
-        assert response.json()["detail"] == "GitLab API error: unauthorized"
+        assert response.status_code == 502
+        assert response.json()["detail"] == "GitLab API returned status 401"
 
     @pytest.mark.parametrize(("name", "path"), LISTINGS)
     def test_app_not_found_returns_404(self, name, path, monkeypatch):

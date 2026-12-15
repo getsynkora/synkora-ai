@@ -22,7 +22,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.database import get_async_db
 from src.middleware import get_current_account, get_current_tenant_id
-from src.middleware.auth_middleware import authenticate_tenant_token
+from src.middleware.auth_middleware import authenticate_tenant_token, require_role
+from src.models import AccountRole
 from src.models.agent import Agent
 from src.models.tenant import Account, Tenant, TenantAccountJoin
 from src.models.tenant_portal import TenantPortal
@@ -277,6 +278,8 @@ async def update_portal_settings(
     current_account: Account = Depends(get_current_account),
     tenant_id: str = Depends(get_current_tenant_id),
     db: AsyncSession = Depends(get_async_db),
+    # Admins only: this switches the tenant's public portal on and rewrites its public branding and links
+    _: None = Depends(require_role(AccountRole.ADMIN)),
 ) -> dict:
     """Create or update the portal settings for the current tenant."""
     result = await db.execute(select(TenantPortal).where(TenantPortal.tenant_id == tenant_id))

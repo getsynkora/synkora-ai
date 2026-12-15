@@ -32,7 +32,16 @@ def _session(*results):
 
 
 def _cfg(**kwargs):
-    defaults = {"id": uuid4(), "agent_id": uuid4(), "is_default": False, "display_order": 0, "enabled": False}
+    defaults = {
+        "id": uuid4(),
+        "agent_id": uuid4(),
+        "is_default": False,
+        "display_order": 0,
+        "enabled": False,
+        "api_key": "",
+        "provider": "openai",
+        "api_base": None,
+    }
     defaults.update(kwargs)
     return SimpleNamespace(**defaults)
 

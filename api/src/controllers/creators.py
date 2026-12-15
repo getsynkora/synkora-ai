@@ -8,7 +8,8 @@ from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.database import get_async_db
-from src.middleware.auth_middleware import get_current_account, get_current_tenant_id
+from src.middleware.auth_middleware import get_current_account, get_current_tenant_id, require_role
+from src.models import AccountRole
 from src.services.agents.creator_profile_service import CreatorProfileService
 
 logger = logging.getLogger(__name__)
@@ -54,6 +55,8 @@ async def upsert_my_creator_profile(
     db: AsyncSession = Depends(get_async_db),
     account=Depends(get_current_account),
     tenant_id: UUID = Depends(get_current_tenant_id),
+    # Admins only: this is the tenant's public creator identity, and the record payouts are tied to
+    _: None = Depends(require_role(AccountRole.ADMIN)),
 ):
     """Create or update the current tenant's creator profile."""
     try:
@@ -73,6 +76,8 @@ async def initiate_stripe_onboarding(
     db: AsyncSession = Depends(get_async_db),
     account=Depends(get_current_account),
     tenant_id: UUID = Depends(get_current_tenant_id),
+    # Admins only: whoever completes this onboarding enters the bank details the tenant's revenue is paid to
+    _: None = Depends(require_role(AccountRole.ADMIN)),
 ):
     """Start Stripe Connect onboarding. Returns redirect URL."""
     import stripe
@@ -163,8 +168,10 @@ async def get_creator_public_page(username: str, db: AsyncSession = Depends(get_
                 "tagline": p.tagline,
                 "hero_image_url": p.hero_image_url,
                 "cta_label": p.cta_label,
-                "agent_name": agents[p.agent_id].agent_name if p.agent_id in agents else None,
+                "agent_name": agents[p.agent_id].agent_name,
             }
             for p in profiles
+            # A page published earlier is not listed once its agent has been made private (or is gone)
+            if p.agent_id in agents and agents[p.agent_id].is_public
         ],
     }

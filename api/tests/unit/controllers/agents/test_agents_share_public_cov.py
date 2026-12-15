@@ -80,7 +80,7 @@ class TestGetSharedConversation:
     def test_success_filters_messages(self, client, db, validate):
         share = _share()
         validate.return_value = share
-        conversation = SimpleNamespace(agent_id=uuid.uuid4(), name="My chat", created_at=NOW)
+        conversation = SimpleNamespace(agent_id=uuid.uuid4(), name="My chat", created_at=NOW, status="ACTIVE")
         messages = [
             _msg("user"),
             _msg("assistant", "answer", {"mindset_result": {"score": 3}, "tool": "secret"}),
@@ -102,7 +102,7 @@ class TestGetSharedConversation:
 
     def test_agent_from_other_tenant_is_hidden(self, client, db, validate):
         validate.return_value = _share()
-        conversation = SimpleNamespace(agent_id=uuid.uuid4(), name="n", created_at=None)
+        conversation = SimpleNamespace(agent_id=uuid.uuid4(), name="n", created_at=None, status="ACTIVE")
         agent_row = SimpleNamespace(agent_name="Bot", avatar=None, description=None, tenant_id=uuid.uuid4())
         _wire(db, conversation, [], agent_row)
         assert client.get("/api/v1/public/share/tok").status_code == 404
@@ -117,7 +117,7 @@ class TestGetSharedConversation:
 class TestSharedImage:
     def test_renders_png(self, client, db, validate):
         validate.return_value = _share()
-        conversation = SimpleNamespace(agent_id=None, name="Chat", created_at=NOW)
+        conversation = SimpleNamespace(agent_id=None, name="Chat", created_at=NOW, status="ACTIVE")
         _wire(db, conversation, [_msg("user", "q")])
         with (
             patch.object(mod, "extract_share_card_data", return_value={"card": 1}) as extract,
@@ -139,7 +139,7 @@ class TestSharedImage:
 
     def test_render_failure_is_500(self, client, db, validate):
         validate.return_value = _share()
-        _wire(db, SimpleNamespace(agent_id=None, name="Chat", created_at=NOW), [])
+        _wire(db, SimpleNamespace(agent_id=None, name="Chat", created_at=NOW, status="ACTIVE"), [])
         with patch.object(mod, "extract_share_card_data", side_effect=RuntimeError("font missing")):
             resp = client.get("/api/v1/public/share/tok/image")
         assert resp.status_code == 500

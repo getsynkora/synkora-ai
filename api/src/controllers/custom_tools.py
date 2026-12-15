@@ -17,8 +17,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.database import get_async_db
 from src.core.errors import safe_error_message
-from src.middleware.auth_middleware import get_current_account, get_current_tenant_id
-from src.models import Account
+from src.middleware.auth_middleware import get_current_account, get_current_tenant_id, require_role
+from src.models import Account, AccountRole
 from src.models.custom_tool import CustomTool
 from src.services.agents.security import encrypt_value
 from src.services.custom_tools import OpenAPIParser, ToolExecutor
@@ -151,6 +151,38 @@ class OperationResponse(BaseModel):
     tags: list[str]
 
 
+def _destination_origin(openapi_schema: dict[str, Any] | None, server_url: str | None) -> tuple | None:
+    """(scheme, host, port) the tool's requests go to: the server URL, else the schema's server."""
+    try:
+        url = httpx.URL(OpenAPIParser(openapi_schema or {}, server_url).server_url or "")
+        return url.scheme, url.host, url.port
+    except Exception:
+        return None
+
+
+def _encrypt_auth_config(auth_config: dict[str, Any]) -> dict[str, Any]:
+    """Encrypt every credential in an auth config, including each custom header value."""
+    encrypted: dict[str, Any] = {}
+    for key, value in auth_config.items():
+        if isinstance(value, str) and value:
+            encrypted[key] = encrypt_value(value)
+        elif key == "headers" and isinstance(value, dict):
+            encrypted[key] = {
+                name: encrypt_value(header) if isinstance(header, str) and header else header
+                for name, header in value.items()
+            }
+        else:
+            encrypted[key] = value
+    return encrypted
+
+
+def _has_secret(auth_config: Any) -> bool:
+    """True if an auth config (top-level values or the custom-headers dict) holds any value."""
+    if not isinstance(auth_config, dict):
+        return False
+    return any(_has_secret(value) if isinstance(value, dict) else bool(value) for value in auth_config.values())
+
+
 # Endpoints
 @router.post("", response_model=CustomToolResponse, status_code=201)
 async def create_custom_tool(
@@ -158,6 +190,7 @@ async def create_custom_tool(
     tenant_id: UUID = Depends(get_current_tenant_id),
     current_account: Account = Depends(get_current_account),
     db: AsyncSession = Depends(get_async_db),
+    _: None = Depends(require_role(AccountRole.ADMIN)),
 ):
     """Create a new custom tool."""
     try:
@@ -183,12 +216,7 @@ async def create_custom_tool(
             )
 
         # Encrypt auth config
-        encrypted_auth_config = {}
-        for key, value in request.auth_config.items():
-            if isinstance(value, str) and value:
-                encrypted_auth_config[key] = encrypt_value(value)
-            else:
-                encrypted_auth_config[key] = value
+        encrypted_auth_config = _encrypt_auth_config(request.auth_config)
 
         # Create custom tool
         tool = CustomTool(
@@ -247,6 +275,7 @@ async def import_from_url(
     request: ImportFromURLRequest,
     tenant_id: UUID = Depends(get_current_tenant_id),
     db: AsyncSession = Depends(get_async_db),
+    _: None = Depends(require_role(AccountRole.ADMIN)),
 ):
     """Import a custom tool from a URL pointing to an OpenAPI schema."""
     try:
@@ -289,12 +318,7 @@ async def import_from_url(
             )
 
         # Encrypt auth config
-        encrypted_auth_config = {}
-        for key, value in request.auth_config.items():
-            if isinstance(value, str) and value:
-                encrypted_auth_config[key] = encrypt_value(value)
-            else:
-                encrypted_auth_config[key] = value
+        encrypted_auth_config = _encrypt_auth_config(request.auth_config)
 
         # Create custom tool
         tool = CustomTool(
@@ -435,6 +459,7 @@ async def update_custom_tool(
     request: UpdateCustomToolRequest,
     tenant_id: UUID = Depends(get_current_tenant_id),
     db: AsyncSession = Depends(get_async_db),
+    _: None = Depends(require_role(AccountRole.ADMIN)),
 ):
     """Update a custom tool."""
     try:
@@ -445,6 +470,8 @@ async def update_custom_tool(
 
         if not tool:
             raise HTTPException(status_code=404, detail="Custom tool not found")
+
+        previous_origin = _destination_origin(tool.openapi_schema, tool.server_url)
 
         # Update fields
         if request.name is not None:
@@ -484,13 +511,22 @@ async def update_custom_tool(
 
         if request.auth_config is not None:
             # Encrypt auth config
-            encrypted_auth_config = {}
-            for key, value in request.auth_config.items():
-                if isinstance(value, str) and value:
-                    encrypted_auth_config[key] = encrypt_value(value)
-                else:
-                    encrypted_auth_config[key] = value
+            encrypted_auth_config = _encrypt_auth_config(request.auth_config)
             tool.auth_config = encrypted_auth_config
+
+        # The stored secret is attached to every call to the tool's host. Pointing the tool at a
+        # different host while keeping that secret would hand it to whoever runs the new host, so
+        # a change of destination needs the credentials entered again.
+        if _destination_origin(tool.openapi_schema, tool.server_url) != previous_origin and not _has_secret(
+            request.auth_config
+        ):
+            if (tool.auth_type or "none").lower() == "none":
+                tool.auth_config = {}
+            elif _has_secret(tool.auth_config):
+                raise HTTPException(
+                    status_code=400,
+                    detail="Re-enter the tool's credentials to change its server URL.",
+                )
 
         if request.icon is not None:
             tool.icon = request.icon
@@ -539,6 +575,7 @@ async def delete_custom_tool(
     tenant_id: UUID = Depends(get_current_tenant_id),
     current_account: Account = Depends(get_current_account),
     db: AsyncSession = Depends(get_async_db),
+    _: None = Depends(require_role(AccountRole.ADMIN)),
 ):
     """Delete a custom tool."""
     try:

@@ -64,6 +64,18 @@ def _version_to_summary(v: AgentVersion) -> AgentVersionSummary:
     )
 
 
+def _masked_snapshot(snapshot: dict[str, Any] | None) -> dict[str, Any]:
+    """Old versions keep the secrets that were stored at the time: mask them, as the agent read routes do."""
+    from src.controllers.agents.index import mask_agent_llm_config, mask_observability_config
+
+    masked = dict(snapshot or {})
+    if "llm_config" in masked:
+        masked["llm_config"] = mask_agent_llm_config(masked["llm_config"])
+    if "observability_config" in masked:
+        masked["observability_config"] = mask_observability_config(masked["observability_config"])
+    return masked
+
+
 def _version_to_detail(v: AgentVersion) -> AgentVersionDetail:
     return AgentVersionDetail(
         id=str(v.id),
@@ -72,7 +84,7 @@ def _version_to_detail(v: AgentVersion) -> AgentVersionDetail:
         created_by=str(v.created_by) if v.created_by else None,
         created_at=v.created_at.isoformat(),
         changed_fields=v.changed_fields if isinstance(v.changed_fields, list) else None,
-        snapshot=v.snapshot or {},
+        snapshot=_masked_snapshot(v.snapshot),
     )
 
 

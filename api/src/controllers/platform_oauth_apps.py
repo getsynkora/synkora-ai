@@ -14,8 +14,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.database import get_async_db
 from src.middleware.auth_middleware import require_platform_admin
-from src.models.oauth_app import OAuthApp
+from src.models.oauth_app import OAuthApp, mask_config, merge_masked_config
 from src.services.agents.security import encrypt_value
+from src.services.oauth.endpoint_guard import PLATFORM_HOST_KEYS
 
 logger = logging.getLogger(__name__)
 
@@ -56,10 +57,14 @@ def _serialize(app: OAuthApp) -> dict:
         "scopes": app.scopes or [],
         "is_active": app.is_active,
         "description": app.description,
-        "config": app.config,
+        "config": mask_config(app.config),
         "created_at": app.created_at.isoformat() if app.created_at else None,
         "updated_at": app.updated_at.isoformat() if app.updated_at else None,
     }
+
+
+def _host_settings(config) -> dict:
+    return {k: config[k] for k in PLATFORM_HOST_KEYS if k in config} if isinstance(config, dict) else {}
 
 
 async def _get_platform_app(app_id: int, db: AsyncSession) -> OAuthApp:
@@ -155,8 +160,10 @@ async def update_platform_app(
             app.scopes = data.scopes
         if data.description is not None:
             app.description = data.description
+        old_hosts = _host_settings(app.config)
         if data.config is not None:
-            app.config = data.config
+            # The form sends back the config it was shown, with secrets as placeholders.
+            app.config = merge_masked_config(data.config, app.config)
 
         # Cascade credential changes to all tenant clones of this platform app.
         # Clones are identified by config->>'platform_app_id' == str(app_id).
@@ -168,23 +175,32 @@ async def update_platform_app(
                 data.scopes is not None,
             ]
         )
-        if credential_changed:
+        if credential_changed or _host_settings(app.config) != old_hosts:
             clones_result = await db.execute(
                 select(OAuthApp).where(
                     OAuthApp.is_platform_app.is_(False),
                     OAuthApp.config["platform_app_id"].as_string() == str(app_id),
                 )
             )
-            clones = clones_result.scalars().all()
+            # The marker sits in a tenant row's config, so it is not proof on its own: a row for another
+            # provider is not a clone of this app and must not receive its secret.
+            clones = [c for c in clones_result.scalars().all() if str(c.provider).lower() == str(app.provider).lower()]
+            platform_config = app.config if isinstance(app.config, dict) else {}
             for clone in clones:
                 if data.client_id is not None:
                     clone.client_id = data.client_id
                 if data.client_secret is not None and data.client_secret.strip():
-                    clone.client_secret = encrypt_value(data.client_secret)
+                    clone.client_secret = app.client_secret  # same ciphertext as the platform app
                 if data.redirect_uri is not None:
                     clone.redirect_uri = data.redirect_uri
                 if data.scopes is not None:
                     clone.scopes = data.scopes
+                # The secret is sent to the host the clone's settings name: keep those the platform's own.
+                current = clone.config if isinstance(clone.config, dict) else {}
+                clone_config = {k: v for k, v in current.items() if k not in PLATFORM_HOST_KEYS}
+                clone_config.update({k: platform_config[k] for k in PLATFORM_HOST_KEYS if k in platform_config})
+                if clone_config != current:
+                    clone.config = clone_config
             if clones:
                 logger.info(
                     "Cascaded credential update to %d clone(s) of platform app id=%s",

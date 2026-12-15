@@ -201,10 +201,10 @@ class TestMakeRequest:
         return patch.object(mod.httpx, "AsyncClient", return_value=cm), client
 
     async def test_put_sends_json(self):
+        # A self-hosted instance goes through the guarded request, not a plain client.
         response = MagicMock(status_code=200, content=b"{}")
         response.json.return_value = {"ok": 1}
-        patcher, client = self._client(response)
-        with patcher:
+        with patch.object(mod, "guarded_request", AsyncMock(return_value=response)) as guarded:
             result = await mod._make_gitlab_request(
                 "/x",
                 method="PUT",
@@ -212,7 +212,23 @@ class TestMakeRequest:
                 json_data={"a": 1},
             )
         assert result == {"ok": 1}
-        assert client.put.await_args.args[0] == "https://gl.corp/api/v4/x"
+        assert guarded.await_args.args == ("PUT", "https://gl.corp/api/v4/x")
+        assert guarded.await_args.kwargs["json"] == {"a": 1}
+        assert guarded.await_args.kwargs["headers"]["Authorization"] == "Bearer t"
+
+    async def test_put_to_gitlab_com_sends_json(self):
+        response = MagicMock(status_code=200, content=b"{}")
+        response.json.return_value = {"ok": 1}
+        patcher, client = self._client(response)
+        with patcher:
+            result = await mod._make_gitlab_request(
+                "/x",
+                method="PUT",
+                credentials={"access_token": "t", "base_url": "https://gitlab.com/"},
+                json_data={"a": 1},
+            )
+        assert result == {"ok": 1}
+        assert client.put.await_args.args[0] == "https://gitlab.com/api/v4/x"
         assert client.put.await_args.kwargs["json"] == {"a": 1}
         assert client.put.await_args.kwargs["headers"]["Authorization"] == "Bearer t"
 

@@ -41,10 +41,18 @@ async def test_existing_member_signs_in():
 
 @pytest.mark.asyncio
 async def test_jit_creates_new_account_and_membership():
+    from unittest.mock import patch
+
     tenant_id = uuid.uuid4()
     db = _db(None)
 
-    account = await resolve_sso_account(db, tenant_id, "New@Corp.com", "New", jit=True, provider="SAML")
+    # The workspace has proven the address's domain and has a free seat
+    with (
+        patch("src.services.sso.provisioning.tenant_vouches_for_email", new=AsyncMock(return_value=True)),
+        patch("src.services.sso.provisioning.enforce_seat_limit", new=AsyncMock()),
+        patch("src.services.team.team_service.system_role_id_for", new=AsyncMock(return_value=None)),
+    ):
+        account = await resolve_sso_account(db, tenant_id, "New@Corp.com", "New", jit=True, provider="SAML")
 
     added = [c.args[0] for c in db.add.call_args_list]
     assert account is added[0] and account.email == "new@corp.com" and account.password_hash == ""

@@ -10,7 +10,8 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.database import get_async_db
-from src.middleware.auth_middleware import get_current_tenant_id
+from src.middleware.auth_middleware import get_current_tenant_id, require_role
+from src.models import AccountRole
 from src.models.load_test import LoadTest, LoadTestStatus
 from src.models.test_result import MetricType, TestResult
 from src.models.test_run import TestRun, TestRunStatus
@@ -25,6 +26,8 @@ from src.schemas.load_testing import (
     TestRunListResponse,
     TestRunResponse,
 )
+from src.services.load_testing.k6_generator import redact_k6_script
+from src.services.load_testing.limits import MAX_CONCURRENT_RUNS_PER_TENANT, validate_load_config
 
 logger = logging.getLogger(__name__)
 
@@ -42,11 +45,18 @@ async def start_test_run(
     request: StartTestRunRequest | None = None,
     tenant_id: UUID = Depends(get_current_tenant_id),
     db: AsyncSession = Depends(get_async_db),
+    _: None = Depends(require_role(AccountRole.ADMIN)),
 ):
     """Start a new test run for a load test."""
     try:
         # Get load test
         load_test = await _get_load_test(db, load_test_id, tenant_id)
+
+        # A configuration saved before the caps existed must not start either.
+        try:
+            validate_load_config(load_test.load_config)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=f"Invalid load_config: {e}")
 
         # Check if test is already running
         result = await db.execute(
@@ -60,6 +70,22 @@ async def start_test_run(
             raise HTTPException(
                 status_code=400,
                 detail="A test run is already in progress for this load test",
+            )
+
+        # One run per load test is not a limit when load tests are free to create: cap how many
+        # runs a tenant can have sending traffic at once.
+        active_runs = await db.execute(
+            select(func.count())
+            .select_from(TestRun)
+            .filter(
+                TestRun.tenant_id == tenant_id,
+                TestRun.status.in_([TestRunStatus.PENDING, TestRunStatus.RUNNING, TestRunStatus.INITIALIZING]),
+            )
+        )
+        if (active_runs.scalar() or 0) >= MAX_CONCURRENT_RUNS_PER_TENANT:
+            raise HTTPException(
+                status_code=429,
+                detail=f"At most {MAX_CONCURRENT_RUNS_PER_TENANT} test runs can be in progress at once",
             )
 
         # Update load test status
@@ -340,7 +366,7 @@ async def export_test_results(
             str(test_run_id),
             request.format,
             request.include_time_series,
-            request.include_k6_script,
+            request.include_k6_script,  # the task writes the masked copy
         )
 
         # Wait for result (with timeout)
@@ -422,7 +448,8 @@ def _test_run_to_detail_response(test_run: TestRun) -> TestRunDetailResponse:
         total_requests=test_run.total_requests,
         duration_seconds=test_run.duration_seconds,
         is_active=test_run.is_active,
-        k6_script=test_run.k6_script,
+        # The script that ran carries the decrypted target API key; show a masked copy.
+        k6_script=redact_k6_script(test_run.k6_script),
         k6_options=test_run.k6_options,
         executor_info=test_run.executor_info,
         created_at=test_run.created_at,

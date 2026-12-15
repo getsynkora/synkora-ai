@@ -9,6 +9,7 @@ REST endpoints for managing custom newsletter templates.
 from __future__ import annotations
 
 import logging
+import re
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, status
@@ -23,6 +24,9 @@ router = APIRouter(prefix="/newsletter/templates", tags=["newsletter-templates"]
 _BUILTIN_TEMPLATE_DIR = Path(__file__).parent.parent / "services" / "newsletter" / "templates"
 _BUILTIN_NAMES = ["editorial", "minimal", "micromobility"]
 _MAX_TEMPLATE_SIZE = 512 * 1024  # 512 KB
+# The name becomes part of the storage key, so it may not contain path separators or dots
+# ("../<other-tenant>/x" must never reach the key).
+_TEMPLATE_NAME_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
 
 class TemplateUploadResponse(BaseModel):
@@ -64,7 +68,7 @@ async def upload_template(
 
     # Derive name from upload parameter or filename
     template_name = name or Path(file.filename).stem
-    if not template_name or template_name in _BUILTIN_NAMES:
+    if not template_name or template_name in _BUILTIN_NAMES or not _TEMPLATE_NAME_RE.fullmatch(template_name):
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail=f"Template name '{template_name}' is reserved or invalid",

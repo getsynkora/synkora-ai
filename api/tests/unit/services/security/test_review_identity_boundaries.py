@@ -71,11 +71,15 @@ async def test_okta_admin_can_update_without_forwarding_old_secret(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_okta_callback_rejects_changed_configuration_before_decryption(monkeypatch):
+    from src.controllers.oidc_sso import new_login_nonce
+
     config, tenant = configuration(), uuid4()
+    nonce, nonce_hash = new_login_nonce()
     state = {
         "tenant_id": str(tenant),
         "redirect_url": "https://app.example.test",
         "config_fingerprint": okta_sso._config_fingerprint(config),
+        "nonce_hash": nonce_hash,
     }
     config.domain = "changed.okta.com"
     monkeypatch.setattr(okta_sso, "_consume_okta_state", AsyncMock(return_value=state))
@@ -84,7 +88,9 @@ async def test_okta_callback_rejects_changed_configuration_before_decryption(mon
     db = AsyncMock()
     db.execute.return_value = SimpleNamespace(scalar_one_or_none=lambda: config)
     with pytest.raises(Exception) as exc:
-        await okta_sso.okta_callback("code", "state", db)
+        # The callback arrives in the browser that started the sign-in
+        browser = SimpleNamespace(cookies={"sso_login_nonce_okta": nonce})
+        await okta_sso.okta_callback(browser, "code", "state", db)
     assert exc.value.status_code == 400
     decrypt.assert_not_called()
 

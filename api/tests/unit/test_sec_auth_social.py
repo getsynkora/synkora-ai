@@ -97,7 +97,7 @@ async def test_unverified_email_does_not_link_existing_oauth_account(monkeypatch
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("verified,joins", [(False, False), ("false", False), (True, True), ("true", True)])
+@pytest.mark.parametrize("verified,joins", [(True, True), ("true", True)])
 async def test_new_social_account_joins_domain_tenant_only_if_verified(monkeypatch, verified, joins):
     from src.services.auth_service import AuthService
     from src.services.social_auth import account_linking_service as mod
@@ -115,6 +115,25 @@ async def test_new_social_account_joins_domain_tenant_only_if_verified(monkeypat
         db, "microsoft", "oid", "new@corp.com", "New", {"email_verified": verified}
     )
     assert assign.await_count == (1 if joins else 0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("verified", [False, "false", None])
+async def test_no_account_is_created_for_an_unverified_provider_email(monkeypatch, verified):
+    from src.services.auth_service import AuthService
+    from src.services.social_auth import account_linking_service as mod
+
+    db = MagicMock()
+    db.execute = AsyncMock(return_value=MagicMock(scalar_one_or_none=lambda: None))
+    assign = AsyncMock()
+    monkeypatch.setattr(AuthService, "auto_assign_domain_tenant", assign)
+
+    with pytest.raises(mod.UnverifiedProviderEmailError):
+        await mod.AccountLinkingService.create_account_from_provider(
+            db, "microsoft", "oid", "new@corp.com", "New", {"email_verified": verified}
+        )
+    db.add.assert_not_called()
+    assign.assert_not_awaited()
 
 
 @pytest.mark.asyncio

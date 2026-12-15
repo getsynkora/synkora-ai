@@ -17,6 +17,7 @@ from sqlalchemy.orm import selectinload
 from src.core.database import get_async_db
 from src.middleware.auth_middleware import get_current_account, get_current_tenant_id, require_role
 from src.models import AccountRole, Agent, AgentOutputConfig, AgentOutputDelivery, OAuthApp, OutputProvider
+from src.models.agent_output_config import OutputConfigSecretError, merge_output_config
 from src.models.slack_bot import SlackBot
 from src.services.agent_output_service import AgentOutputService
 
@@ -328,6 +329,12 @@ async def update_output_config(
 
     # Update fields
     update_data = data.model_dump(exclude_unset=True, exclude={"slack_bot_id"})
+    # Responses show webhook URLs and headers masked; an edit that sends the masks back keeps the stored values.
+    if update_data.get("config") is not None:
+        try:
+            update_data["config"] = merge_output_config(config.config, update_data["config"])
+        except OutputConfigSecretError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     for field, value in update_data.items():
         setattr(config, field, value)
 

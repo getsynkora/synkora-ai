@@ -119,11 +119,14 @@ def test_widget_wildcard_is_a_hostname_boundary(origin, allowed):
 async def test_owner_tenant_can_still_read_channel_inbox():
     tenant = uuid4()
     result = MagicMock()
-    result.scalar_one_or_none.return_value = SimpleNamespace(id=uuid4(), tenant_id=tenant, is_public=True)
+    # The same row stands in for the agent and for the caller's (admin) membership
+    result.scalar_one_or_none.return_value = SimpleNamespace(
+        id=uuid4(), tenant_id=tenant, is_public=True, created_by=None, is_admin=True
+    )
     result.scalars.return_value.all.return_value = []
     db = SimpleNamespace(execute=AsyncMock(return_value=result))
     response = await list_agent_conversations(
         str(uuid4()), source="slack", current_account=SimpleNamespace(id=uuid4()), tenant_id=tenant, db=db
     )
     assert response.success
-    assert db.execute.await_count == 2
+    assert db.execute.await_count == 3

@@ -14,6 +14,14 @@ GET = "src.services.integrations.email_service.requests.get"
 SMTP = "src.services.integrations.email_service.smtplib.SMTP"
 SMTP_SSL = "src.services.integrations.email_service.smtplib.SMTP_SSL"
 
+
+@pytest.fixture(autouse=True)
+def _smtp_target_allowed():
+    """SMTP hosts here are placeholders: skip the DNS-based network-target check (covered by its own tests)."""
+    with patch("src.services.security.url_validator.check_network_target", return_value=None):
+        yield
+
+
 ARGS = {
     "to_email": "to@example.com",
     "subject": "Subject",

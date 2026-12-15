@@ -139,12 +139,14 @@ class TestKnowledgeBaseSecrets:
         assert kb.embedding_config == {}
         assert kb.get_embedding_config_decrypted() == {}
 
-    def test_embedding_config_already_encrypted_is_not_double_encrypted(self):
+    def test_embedding_config_ciphertext_from_a_client_is_not_trusted(self):
+        # A value that looks like ciphertext is treated as plaintext: it is never stored as-is and decrypted later.
         kb = KnowledgeBase(name="kb")
         token = encrypt_value("sk-embed")
         assert token.startswith("gAAAAA")
         kb.set_embedding_config_encrypted({"api_key": token})
-        assert kb.embedding_config["api_key"] == token
+        assert kb.embedding_config["api_key"] != token
+        assert kb.get_embedding_config_decrypted() == {"api_key": token}
 
     def test_embedding_config_without_api_key(self):
         kb = KnowledgeBase(name="kb")
@@ -177,7 +179,8 @@ class TestKnowledgeBaseSecrets:
         assert kb.get_vector_db_config_decrypted() == {}
         token = encrypt_value("pc-key")
         kb.set_vector_db_config_encrypted({"api_key": token})
-        assert kb.vector_db_config["api_key"] == token
+        assert kb.vector_db_config["api_key"] != token
+        assert kb.get_vector_db_config_decrypted() == {"api_key": token}
 
     def test_vector_db_decrypt_failure_returns_stored_value(self):
         kb = KnowledgeBase(name="kb", vector_db_config={"api_key": "not-a-token"})

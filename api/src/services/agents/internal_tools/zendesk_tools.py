@@ -11,6 +11,8 @@ from typing import Any
 
 import httpx
 
+from .outbound_http import dns_label
+
 logger = logging.getLogger(__name__)
 
 
@@ -40,7 +42,9 @@ async def _make_zendesk_request(
     json_data: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Make an authenticated request to the Zendesk API."""
-    subdomain = zendesk_config["subdomain"]
+    # The subdomain is tenant configuration placed in the host name: anything but a plain label
+    # ("acme") could send the request, and its credentials, to a different host.
+    subdomain = dns_label(zendesk_config["subdomain"], "Zendesk subdomain")
     base_url = f"https://{subdomain}.zendesk.com/api/v2"
 
     auth_type = zendesk_config.get("auth_type", "oauth")

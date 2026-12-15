@@ -28,6 +28,8 @@ def mock_account():
     account = MagicMock()
     account.id = uuid.uuid4()
     account.email = "test@example.com"
+    # These routes change process-wide settings, so the caller is a platform administrator.
+    account.is_platform_admin = True
     return account
 
 

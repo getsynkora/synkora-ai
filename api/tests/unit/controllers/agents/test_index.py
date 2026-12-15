@@ -970,7 +970,11 @@ class TestCloneAgent:
             # Just mock the db operations and let the controller create real Agent instances
             with patch("src.services.agents.security.encrypt_value", return_value="encrypted"):
                 result = await clone_agent(
-                    agent_slug="test-agent", request=request, tenant_id=mock_tenant_id, db=mock_db
+                    agent_slug="test-agent",
+                    request=request,
+                    tenant_id=mock_tenant_id,
+                    current_account=Mock(id=uuid4()),
+                    db=mock_db,
                 )
 
                 assert result.success is True
@@ -1013,7 +1017,13 @@ class TestCloneAgent:
         ):
             from src.controllers.agents.index import clone_agent
 
-            return await clone_agent(agent_slug="otomate", request=request, tenant_id=mock_tenant_id, db=mock_db)
+            return await clone_agent(
+                agent_slug="otomate",
+                request=request,
+                tenant_id=mock_tenant_id,
+                current_account=Mock(id=uuid4()),
+                db=mock_db,
+            )
 
     @pytest.mark.asyncio
     async def test_clone_name_taken_in_this_workspace(self, mock_db, mock_tenant_id, sample_agent):
@@ -1074,7 +1084,13 @@ class TestCloneAgent:
             from src.controllers.agents.index import clone_agent
 
             with pytest.raises(HTTPException) as exc_info:
-                await clone_agent(agent_slug="nonexistent", request=request, tenant_id=mock_tenant_id, db=mock_db)
+                await clone_agent(
+                    agent_slug="nonexistent",
+                    request=request,
+                    tenant_id=mock_tenant_id,
+                    current_account=Mock(id=uuid4()),
+                    db=mock_db,
+                )
 
             assert exc_info.value.status_code == 404
         finally:
@@ -1123,7 +1139,13 @@ class TestCloneAgent:
             from src.controllers.agents.index import clone_agent
 
             with pytest.raises(HTTPException) as exc_info:
-                await clone_agent(agent_slug="test-agent", request=request, tenant_id=mock_tenant_id, db=mock_db)
+                await clone_agent(
+                    agent_slug="test-agent",
+                    request=request,
+                    tenant_id=mock_tenant_id,
+                    current_account=Mock(id=uuid4()),
+                    db=mock_db,
+                )
 
             assert exc_info.value.status_code == 409
         finally:

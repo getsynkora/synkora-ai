@@ -16,14 +16,19 @@ from src.services.agents.internal_tools.events_tools import (
     internal_get_ticketmaster_events,
 )
 
+# The vendor's own host is called with a plain client; any other base URL is tenant-set and
+# goes through the guarded request (covered in tests/unit/test_sec3_tools_exec.py).
 CFG = {
     "api_key": "secret",
-    "base_url": "https://api.example.com/",
+    "base_url": "https://api.predicthq.com/",
     "timeout": 7.0,
     "impact_weight": 0.3,
     "max_radius_km": 12.0,
     "categories": None,
 }
+
+
+TM_CFG = {**CFG, "base_url": "https://app.ticketmaster.com/"}
 
 
 def _http_client(response):
@@ -209,7 +214,7 @@ class TestPredictHQ:
 
         client_cls.assert_called_once_with(timeout=7.0)
         args, kwargs = client.get.await_args
-        assert args[0] == "https://api.example.com/v1/events/"
+        assert args[0] == "https://api.predicthq.com/v1/events/"
         assert kwargs["headers"]["Authorization"] == "Bearer secret"
         # radius_km=0 falls back to the configured maximum radius
         assert kwargs["params"]["within"] == "12.0km@40.5,-73.9"
@@ -235,7 +240,7 @@ class TestTicketmaster:
     async def test_api_error(self):
         cm, _ = _http_client(_response(ok=False, status=500, text="oops"))
         with (
-            patch.object(events_tools, "_get_provider_config", AsyncMock(return_value=dict(CFG))),
+            patch.object(events_tools, "_get_provider_config", AsyncMock(return_value=dict(TM_CFG))),
             patch.object(events_tools.httpx, "AsyncClient", return_value=cm),
         ):
             result = await internal_get_ticketmaster_events(runtime_context=object())
@@ -270,7 +275,7 @@ class TestTicketmaster:
         }
         cm, client = _http_client(_response(payload))
         with (
-            patch.object(events_tools, "_get_provider_config", AsyncMock(return_value=dict(CFG))),
+            patch.object(events_tools, "_get_provider_config", AsyncMock(return_value=dict(TM_CFG))),
             patch.object(events_tools.httpx, "AsyncClient", return_value=cm),
         ):
             result = await internal_get_ticketmaster_events(
@@ -293,7 +298,7 @@ class TestTicketmaster:
         assert by_id["c"]["category"] == ""
 
         args, kwargs = client.get.await_args
-        assert args[0] == "https://api.example.com/discovery/v2/events.json"
+        assert args[0] == "https://app.ticketmaster.com/discovery/v2/events.json"
         assert kwargs["params"]["apikey"] == "secret"
         assert kwargs["params"]["latlong"] == "1.5,2.5"
         assert kwargs["params"]["radius"] == 3.0
@@ -301,7 +306,7 @@ class TestTicketmaster:
     async def test_no_events(self):
         cm, _ = _http_client(_response({}))
         with (
-            patch.object(events_tools, "_get_provider_config", AsyncMock(return_value=dict(CFG))),
+            patch.object(events_tools, "_get_provider_config", AsyncMock(return_value=dict(TM_CFG))),
             patch.object(events_tools.httpx, "AsyncClient", return_value=cm),
         ):
             result = await internal_get_ticketmaster_events(runtime_context=object())

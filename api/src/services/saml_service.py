@@ -307,6 +307,99 @@ class SAMLService:
         }
 
     # ------------------------------------------------------------------
+    # Single logout
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    async def verify_logout_request(db: AsyncSession, tenant_id: uuid.UUID, saml_request: str) -> str:
+        """
+        Validate a LogoutRequest POSTed to the SLO endpoint and return its NameID.
+
+        SECURITY: the endpoint is public and its only effect is ending someone's sessions, so
+        the request is honoured only when the tenant has SAML configured and the message is
+        signed by that tenant's IdP. The signature must be the one on the LogoutRequest
+        element itself and cover that element, so a signed fragment cannot be wrapped into a
+        forged request. Anything else is refused before any side effect.
+
+        Raises:
+            HTTPException: 404 when the tenant has no active SAML config, 401 when the request
+                is not a valid, IdP-signed LogoutRequest, 503 when replay state is unavailable.
+        """
+        _require_saml()
+
+        saml_config = await SAMLService.get_saml_config(db, tenant_id)
+        if not saml_config:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="SAML SSO is not configured for this tenant",
+            )
+
+        refused = HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="LogoutRequest is not signed by this workspace's identity provider",
+        )
+        try:
+            import base64
+
+            from onelogin.saml2.logout_request import OneLogin_Saml2_Logout_Request
+            from onelogin.saml2.utils import OneLogin_Saml2_Utils
+            from onelogin.saml2.xml_utils import OneLogin_Saml2_XML
+
+            settings_obj = OneLogin_Saml2_Settings(SAMLService.get_settings(saml_config))
+            idp = settings_obj.get_idp_data()
+            certs = [c for c in [idp.get("x509cert"), *(idp.get("x509certMulti") or {}).get("signing", [])] if c]
+            if not certs:
+                raise ValueError("no IdP signing certificate configured")
+
+            xml = base64.b64decode(saml_request, validate=True)
+            root = OneLogin_Saml2_XML.to_etree(xml)
+            request_id = root.get("ID")
+            if root.tag != "{urn:oasis:names:tc:SAML:2.0:protocol}LogoutRequest" or not request_id:
+                raise ValueError("not a LogoutRequest")
+
+            # Exactly one signature in the whole message: the enveloped one of the root element
+            signature_xpath = "/samlp:LogoutRequest/ds:Signature"
+            signatures = OneLogin_Saml2_XML.query(root, signature_xpath)
+            if len(signatures) != 1 or len(OneLogin_Saml2_XML.query(root, "//ds:Signature")) != 1:
+                raise ValueError("LogoutRequest must carry exactly one signature")
+            references = OneLogin_Saml2_XML.query(signatures[0], "./ds:SignedInfo/ds:Reference")
+            if len(references) != 1 or references[0].get("URI") != f"#{request_id}":
+                raise ValueError("signature does not cover the LogoutRequest")
+            if "'" in request_id or len(OneLogin_Saml2_XML.query(root, f"//*[@ID='{request_id}']")) != 1:
+                raise ValueError("ambiguous request ID")
+
+            if not any(
+                OneLogin_Saml2_Utils.validate_sign(xml, cert=cert, xpath=signature_xpath) is True for cert in certs
+            ):
+                raise ValueError("signature validation failed")
+
+            # Issuer, expiry and destination
+            logout_request = OneLogin_Saml2_Logout_Request(settings_obj, request=saml_request)
+            request_data = {
+                "https": "on",
+                "http_host": _get_sp_base_url().split("//")[-1],
+                "script_name": f"/console/api/auth/saml/{tenant_id}/slo",
+                "get_data": {},
+                "post_data": {"SAMLRequest": saml_request},
+            }
+            if not logout_request.is_valid(request_data):
+                raise ValueError(logout_request.get_error() or "invalid LogoutRequest")
+            if OneLogin_Saml2_Logout_Request.get_issuer(xml) != idp.get("entityId"):
+                raise ValueError("unexpected issuer")
+
+            name_id = (OneLogin_Saml2_Logout_Request.get_nameid(xml) or "").strip()
+            if not name_id:
+                raise ValueError("LogoutRequest has no NameID")
+        except HTTPException:
+            raise
+        except Exception as exc:
+            logger.warning("SAML SLO refused for tenant %s: %s", tenant_id, exc)
+            raise refused from None
+
+        await _reject_replayed_logout_request(tenant_id, request_id)
+        return name_id
+
+    # ------------------------------------------------------------------
     # JIT provisioning
     # ------------------------------------------------------------------
 
@@ -423,6 +516,26 @@ async def _reject_replayed_assertion(tenant_id, auth) -> None:
     if not first_use:
         logger.warning("SAML assertion replay rejected for tenant %s", tenant_id)
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="SAML assertion has already been used")
+
+
+async def _reject_replayed_logout_request(tenant_id, request_id: str) -> None:
+    """A signed LogoutRequest ends sessions once; a captured copy must not do it again."""
+    try:
+        from src.config.redis import get_redis_async
+
+        redis = get_redis_async()
+        if redis is None:
+            raise RuntimeError("Redis unavailable")
+        first_use = await redis.set(f"saml_slo_seen:{tenant_id}:{request_id}", "1", nx=True, ex=_REPLAY_MAX_TTL)
+    except Exception as exc:
+        logger.error("SAML SLO replay check unavailable: %s", exc)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="SSO service temporarily unavailable",
+        ) from exc
+    if not first_use:
+        logger.warning("SAML LogoutRequest replay rejected for tenant %s", tenant_id)
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="LogoutRequest has already been used")
 
 
 def _first_value(attr_value) -> str | None:

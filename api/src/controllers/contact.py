@@ -4,9 +4,11 @@ Contact form API controller.
 Public endpoint for handling contact form submissions.
 """
 
+import html
 import logging
 import os
 from datetime import UTC, datetime
+from urllib.parse import quote
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, EmailStr, Field
@@ -45,6 +47,15 @@ async def submit_contact_form(
     Sends an email to the support team with the contact form details.
     """
     try:
+        # Anyone on the internet can post here and the result lands in the support mailbox as a
+        # branded HTML mail: escape every submitted value so it shows as text, not as markup.
+        safe_name = html.escape(request.name)
+        safe_email = html.escape(str(request.email))
+        safe_subject = html.escape(request.subject)
+        safe_message = html.escape(request.message)
+        reply_subject = quote("Re: " + request.subject)
+        mailto_href = html.escape(f"mailto:{quote(str(request.email), safe='@')}?subject={reply_subject}")
+
         # Format the email content
         html_content = f"""
         <!DOCTYPE html>
@@ -148,19 +159,19 @@ async def submit_contact_form(
                     </div>
                     <div class="content">
                         <div class="label">From</div>
-                        <div class="value">{request.name} &lt;{request.email}&gt;</div>
+                        <div class="value">{safe_name} &lt;{safe_email}&gt;</div>
 
                         <div class="label">Subject</div>
-                        <div class="value">{request.subject}</div>
+                        <div class="value">{safe_subject}</div>
 
                         <div class="label">Message</div>
-                        <div class="message-box">{request.message}</div>
+                        <div class="message-box">{safe_message}</div>
 
                         <div class="label">Submitted At</div>
                         <div class="value">{datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S")} UTC</div>
 
-                        <a href="mailto:{request.email}?subject=Re: {request.subject}" class="reply-btn">
-                            Reply to {request.name}
+                        <a href="{mailto_href}" class="reply-btn">
+                            Reply to {safe_name}
                         </a>
                     </div>
                     <div class="footer">

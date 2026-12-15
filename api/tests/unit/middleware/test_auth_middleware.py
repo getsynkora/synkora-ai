@@ -391,7 +391,7 @@ class TestGetOptionalAccount:
         account.id = account_id
         account.status = AccountStatus.ACTIVE
 
-        mock_auth_service.decode_token.return_value = {"sub": str(account_id)}
+        mock_auth_service.decode_token.return_value = {"sub": str(account_id), "type": "access", "ver": 0}
 
         mock_result = MagicMock()
         mock_result.scalar_one_or_none.return_value = account
@@ -414,7 +414,7 @@ class TestGetOptionalAccount:
         account.status = AccountStatus.ACTIVE
 
         mock_request.cookies = {"access_token": "cookie-token"}
-        mock_auth_service.decode_token.return_value = {"sub": str(account_id)}
+        mock_auth_service.decode_token.return_value = {"sub": str(account_id), "type": "access", "ver": 0}
 
         mock_result = MagicMock()
         mock_result.scalar_one_or_none.return_value = account

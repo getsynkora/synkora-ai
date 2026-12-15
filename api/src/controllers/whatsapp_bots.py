@@ -512,6 +512,8 @@ async def start_qr_session(
     request: StartQRSessionRequest,
     tenant_id: uuid.UUID = Depends(get_current_tenant_id),
     db: AsyncSession = Depends(get_async_db),
+    # Linking a phone to the workspace is an admin action, like saving the linked bot.
+    _: None = Depends(require_role(AccountRole.ADMIN)),
 ):
     """Start a WhatsApp Web QR linking session and return a session_id."""
     try:
@@ -545,9 +547,34 @@ async def start_qr_session(
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to start QR session")
 
 
+def _claim_qr_stream(session_id: str) -> bool:
+    """Let a QR session's stream be opened once, by whoever started the session.
+
+    The dashboard opens the stream with a browser EventSource, which cannot send the bearer
+    token, so the session id in the URL is the only credential. The page opens the stream
+    the moment the session starts and never reopens it, so the first open claims it: an id
+    that later leaks (URL logs, history) can no longer be used to watch the linking QR codes
+    or to cancel the link by disconnecting. Fails closed when the claim cannot be recorded.
+    """
+    if WhatsAppWebService.get_status(session_id) == "not_found":
+        return False
+    try:
+        from ..config.redis import get_redis
+
+        redis_client = get_redis()
+        if not redis_client:
+            return False
+        return bool(redis_client.set(f"wa_qr_stream_claimed:{session_id}", "1", nx=True, ex=900))
+    except Exception:
+        logger.warning("Could not claim WhatsApp QR stream", exc_info=True)
+        return False
+
+
 @whatsapp_router.get("/whatsapp-bots/qr/{session_id}/stream")
 async def stream_qr_session(session_id: str):
     """SSE stream that pushes QR code updates and connection status for a device-link session."""
+    if not _claim_qr_stream(session_id):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="QR session not found")
 
     async def _event_generator():
         last_qr: str | None = None

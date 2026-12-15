@@ -107,8 +107,15 @@ async def list_agent_tools(
         tools = tools_result.scalars().all()
 
         # Build response with custom tool information (already loaded via selectinload)
+        # Another tenant's public agent shows which tools it has, nothing else: the config can hold API keys, and
+        # the server URL, OAuth app and Slack bot belong to the owner.
+        is_owner = agent.tenant_id == tenant_id
         tools_list = []
         for tool in tools:
+            if not is_owner:
+                tools_list.append({"tool_name": tool.tool_name, "enabled": tool.enabled})
+                continue
+
             tool_data = tool.to_dict(include_config=True)
 
             # If this is a custom tool operation, include custom tool details

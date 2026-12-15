@@ -199,6 +199,17 @@ class TestTemplateResolution:
         assert _render_kwargs(env)["template"] == "brand.html"
         assert _render_kwargs(env)["custom_template_html"] == "<custom/>"
 
+    async def test_s3_custom_template_by_listed_name(self, env):
+        """The template list gives names without .html; the object is stored with it."""
+        await mod.internal_render_newsletter("{}", template="brand", config={"tenant_id": TENANT})
+        env.s3.download_file.assert_called_once_with(f"newsletter-templates/{TENANT}/brand.html")
+
+    @pytest.mark.parametrize("name", ["../other-tenant/brand", "a/b", "brand.txt", "..", "x" * 65])
+    async def test_template_name_cannot_leave_the_tenant_prefix(self, env, name):
+        await mod.internal_render_newsletter("{}", template=name, config={"tenant_id": TENANT})
+        env.s3.download_file.assert_not_called()
+        assert _render_kwargs(env)["template"] == "editorial"
+
     async def test_s3_custom_template_missing(self, env):
         env.s3.download_file.side_effect = FileNotFoundError("nope")
         await mod.internal_render_newsletter("{}", template="brand.html", config={"tenant_id": TENANT})

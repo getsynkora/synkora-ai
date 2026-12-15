@@ -59,6 +59,60 @@ class IngestionMode(enum.StrEnum):
     ADVANCED = "advanced"  # Company Brain streaming ingestion pipeline
 
 
+def _encrypt_client_config(config: dict | None) -> dict:
+    """Copy of a client-supplied config with its API key encrypted.
+
+    The key is ALWAYS encrypted, even when it already looks like ciphertext. Passing such a value
+    through would let a caller plant any secret the platform encrypted (another tenant's database
+    password, an OAuth token, ...) and have it decrypted and sent to a host they choose.
+    """
+    if not config:
+        return {}
+    config_copy = config.copy()
+    api_key = config_copy.get("api_key")
+    if isinstance(api_key, str) and api_key:
+        # Import here to avoid circular dependency
+        from src.services.agents.security import encrypt_value
+
+        try:
+            config_copy["api_key"] = encrypt_value(api_key)
+        except Exception as e:
+            logger.error(f"Failed to encrypt API key: {e}")
+            raise
+    return config_copy
+
+
+def _merge_client_config(existing: dict | None, incoming: dict | None) -> dict:
+    """Stored config after a client's edit, without letting the edit read, forge or redirect a stored secret.
+
+    API responses only ever show a mask for a stored secret, so an edit keeps the stored value when
+    the secret is omitted, sent back as the mask, or sent back unchanged. Anything else is new
+    plaintext and is encrypted. Raises ConfigSecretError when the destination (url, host, port,
+    api_base, ...) changes while a stored secret is kept: the secret would be sent to the new host.
+    """
+    from src.services.data_sources.config_secrets import (
+        SECRET_CONFIG_KEYS,
+        SECRET_MASK,
+        ConfigSecretError,
+        merge_config_update,
+        strip_client_managed_keys,
+    )
+
+    existing = existing or {}
+    incoming = strip_client_managed_keys(dict(incoming or {}))
+    kept = False
+    for key, stored in existing.items():
+        if key in SECRET_CONFIG_KEYS and stored and incoming.get(key, stored) in (stored, SECRET_MASK):
+            incoming[key] = SECRET_MASK
+            kept = True
+    merged = merge_config_update(existing, incoming)
+    if kept and existing.get("port") != merged.get("port"):
+        raise ConfigSecretError(
+            "Changing the connection endpoint requires re-entering its credentials (secrets cannot be kept masked)"
+        )
+    return merged
+
+
 class KnowledgeBase(BaseModel, TimestampMixin):
     """
     Knowledge base configuration.
@@ -123,27 +177,12 @@ class KnowledgeBase(BaseModel, TimestampMixin):
         return config
 
     def set_embedding_config_encrypted(self, config: dict) -> None:
-        """Set embedding config with encrypted API key."""
-        if not config:
-            self.embedding_config = {}
-            return
-        config_copy = config.copy()
-        if "api_key" in config_copy and config_copy["api_key"]:
-            # Only encrypt if it's not already encrypted
-            # (encrypted values start with 'gAAAAA')
-            if not config_copy["api_key"].startswith("gAAAAA"):
-                # Import here to avoid circular dependency
-                from src.services.agents.security import encrypt_value
+        """Replace the embedding config with a client-supplied one, encrypting its API key."""
+        self.embedding_config = _encrypt_client_config(config)
 
-                try:
-                    config_copy["api_key"] = encrypt_value(config_copy["api_key"])
-                    logger.info(
-                        f"Encrypted API key for knowledge base: {self.name if hasattr(self, 'name') else 'new'}"
-                    )
-                except Exception as e:
-                    logger.error(f"Failed to encrypt API key: {e}")
-                    raise
-        self.embedding_config = config_copy
+    def update_embedding_config(self, config: dict) -> None:
+        """Apply a client's edit of the embedding config; see _merge_client_config."""
+        self.embedding_config = _merge_client_config(self.embedding_config, config)
 
     def get_vector_db_config_decrypted(self) -> dict:
         """Get vector DB config with decrypted API key."""
@@ -162,27 +201,12 @@ class KnowledgeBase(BaseModel, TimestampMixin):
         return config
 
     def set_vector_db_config_encrypted(self, config: dict) -> None:
-        """Set vector DB config with encrypted API key."""
-        if not config:
-            self.vector_db_config = {}
-            return
-        config_copy = config.copy()
-        if "api_key" in config_copy and config_copy["api_key"]:
-            # Only encrypt if it's not already encrypted
-            # (encrypted values start with 'gAAAAA')
-            if not config_copy["api_key"].startswith("gAAAAA"):
-                # Import here to avoid circular dependency
-                from src.services.agents.security import encrypt_value
+        """Replace the vector DB config with a client-supplied one, encrypting its API key."""
+        self.vector_db_config = _encrypt_client_config(config)
 
-                try:
-                    config_copy["api_key"] = encrypt_value(config_copy["api_key"])
-                    logger.info(
-                        f"Encrypted vector DB API key for knowledge base: {self.name if hasattr(self, 'name') else 'new'}"
-                    )
-                except Exception as e:
-                    logger.error(f"Failed to encrypt vector DB API key: {e}")
-                    raise
-        self.vector_db_config = config_copy
+    def update_vector_db_config(self, config: dict) -> None:
+        """Apply a client's edit of the vector DB config; see _merge_client_config."""
+        self.vector_db_config = _merge_client_config(self.vector_db_config, config)
 
     # Settings
     is_global: Mapped[bool] = mapped_column(
