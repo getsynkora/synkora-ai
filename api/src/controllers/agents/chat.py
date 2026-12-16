@@ -281,6 +281,7 @@ async def chat_stream(
     # BILLING: Validate billing requirements before processing chat
     # True only once the pre-check below has run and passed; otherwise the stream runs the check itself.
     billing_prechecked = False
+    billing_service = None
     try:
         from src.helpers.chat_helpers import validate_conversation_id
         from src.services.billing import ChatBillingService
@@ -369,10 +370,14 @@ async def chat_stream(
         from src.services.billing.agent_user_subscription_service import AgentUserSubscriptionService
 
         if _preflight_agent:
-            _pricing_result = await db.execute(
-                select(AgentPricing).filter(AgentPricing.agent_id == _preflight_agent.id)
-            )
-            _pricing = _pricing_result.scalar_one_or_none()
+            if billing_service is not None:
+                # the billing check above has usually read this row already
+                _pricing = await billing_service.agent_pricing(_preflight_agent.id)
+            else:
+                _pricing_result = await db.execute(
+                    select(AgentPricing).filter(AgentPricing.agent_id == _preflight_agent.id)
+                )
+                _pricing = _pricing_result.scalar_one_or_none()
 
             if _pricing and _pricing.is_paid:
                 # Creator always has access to their own agent
@@ -570,6 +575,7 @@ async def _ws_chat_pipeline(
     # ── Billing validation ───────────────────────────────────────────────────
     # True only once the pre-check below has run and passed; otherwise the stream runs the check itself.
     billing_prechecked = False
+    billing_service = None
     try:
         from src.services.billing import ChatBillingService
 
@@ -640,8 +646,14 @@ async def _ws_chat_pipeline(
         from src.services.billing.agent_user_subscription_service import AgentUserSubscriptionService
 
         if _ws_agent:
-            _ws_pricing_result = await db.execute(select(AgentPricing).filter(AgentPricing.agent_id == _ws_agent.id))
-            _ws_pricing = _ws_pricing_result.scalar_one_or_none()
+            if billing_service is not None:
+                # the billing check above has usually read this row already
+                _ws_pricing = await billing_service.agent_pricing(_ws_agent.id)
+            else:
+                _ws_pricing_result = await db.execute(
+                    select(AgentPricing).filter(AgentPricing.agent_id == _ws_agent.id)
+                )
+                _ws_pricing = _ws_pricing_result.scalar_one_or_none()
 
             if _ws_pricing and _ws_pricing.is_paid:
                 # Creator always has access to their own agent

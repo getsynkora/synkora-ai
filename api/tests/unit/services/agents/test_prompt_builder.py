@@ -47,17 +47,11 @@ class TestSystemPromptBuilder:
             assert "Original Prompt" in prompt
             assert "Context Data" in prompt
 
-    def _make_mock_session(self, files):
-        """Helper: build a mock async session that returns `files` from execute."""
+    def _rows(self, files):
+        """Helper: what the builder's own session returns for the context-file query."""
         mock_result = MagicMock()
         mock_result.scalars.return_value.all.return_value = files
-        mock_session = AsyncMock()
-        mock_session.execute = AsyncMock(return_value=mock_result)
-        mock_cm = MagicMock()
-        mock_cm.__aenter__ = AsyncMock(return_value=mock_session)
-        mock_cm.__aexit__ = AsyncMock(return_value=False)
-        mock_factory = MagicMock(return_value=mock_cm)
-        return MagicMock(return_value=mock_factory)
+        return AsyncMock(return_value=mock_result)
 
     def _make_mock_cache(self, content=None):
         """Helper: build a cache mock with a cache-miss on get_context_files."""
@@ -72,7 +66,7 @@ class TestSystemPromptBuilder:
     @pytest.mark.asyncio
     async def test_build_context_section_no_files(self, builder, mock_agent):
         with patch("src.services.cache.get_agent_cache", self._make_mock_cache()):
-            with patch("src.core.database.get_async_session_factory", self._make_mock_session([])):
+            with patch.object(builder.db, "execute", self._rows([])):
                 context = await builder._build_context_section(mock_agent)
                 assert context == ""
 
@@ -83,7 +77,7 @@ class TestSystemPromptBuilder:
         file1.load_mode = "always"
 
         with patch("src.services.cache.get_agent_cache", self._make_mock_cache("Content 1")):
-            with patch("src.core.database.get_async_session_factory", self._make_mock_session([file1])):
+            with patch.object(builder.db, "execute", self._rows([file1])):
                 with patch("src.services.storage.s3_storage.S3StorageService"):
                     context = await builder._build_context_section(mock_agent)
                     assert "CONTEXT FILES" in context
@@ -97,7 +91,7 @@ class TestSystemPromptBuilder:
         file1.load_mode = "always"
 
         with patch("src.services.cache.get_agent_cache", self._make_mock_cache("Content 1")):
-            with patch("src.core.database.get_async_session_factory", self._make_mock_session([file1])):
+            with patch.object(builder.db, "execute", self._rows([file1])):
                 with patch("src.services.storage.s3_storage.S3StorageService"):
                     context = await builder._build_context_section(mock_agent, max_context_length=5)
                     assert "Content truncated" in context
@@ -110,7 +104,7 @@ class TestSystemPromptBuilder:
         large_text = ("Policy guidance for approvals and compliance. " * 200).strip()
 
         with patch("src.services.cache.get_agent_cache", self._make_mock_cache(large_text)):
-            with patch("src.core.database.get_async_session_factory", self._make_mock_session([file1])):
+            with patch.object(builder.db, "execute", self._rows([file1])):
                 with patch("src.services.storage.s3_storage.S3StorageService"):
                     context = await builder._build_context_section(
                         mock_agent,

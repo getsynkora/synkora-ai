@@ -128,6 +128,14 @@ class RequestSizeLimitMiddleware:
             await reject()
 
 
+def _load_chat_dependencies() -> None:
+    import anthropic  # noqa: F401
+
+    from src.services.agents.token_counter import TokenCounter
+
+    TokenCounter.count_tokens("warm", "claude")
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):  # noqa: ARG001
     """
@@ -159,16 +167,21 @@ async def lifespan(app: FastAPI):  # noqa: ARG001
     # asyncpg connections are created lazily; without this, the first few requests
     # pay the full connection-establishment cost (TCP + protocol handshake + server_settings).
     try:
-        from sqlalchemy import text
+        from src.core.database import keep_async_pool_warm, warm_async_pool
 
-        from src.core.database import get_async_session_factory
-
-        _factory = get_async_session_factory()
-        async with _factory() as _warmup_session:
-            await _warmup_session.execute(text("SELECT 1"))
-        logging.info("Async DB connection pool pre-warmed")
+        _warmed = await warm_async_pool()
+        logging.info("Async DB connection pool pre-warmed (%d connections)", _warmed)
+        # Connections are replaced after pool_recycle; do that between requests, not inside the next chat.
+        background_tasks.append(asyncio.create_task(keep_async_pool_warm()))
     except Exception as e:
         logging.warning(f"Failed to pre-warm async DB pool: {e}")
+
+    # Load what the first chat message would otherwise load while a person waits: the model client library
+    # and the token encoder. Both are imported lazily and hold the event loop for ~270 ms the first time.
+    try:
+        await asyncio.to_thread(_load_chat_dependencies)
+    except Exception as e:
+        logging.warning(f"Failed to pre-load chat dependencies: {e}")
 
     # Clear stale conversation lane Redis locks left by a previous process/restart.
     # In-process asyncio locks are reset on restart, so any Redis keys still present

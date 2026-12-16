@@ -243,7 +243,8 @@ class TestChatStreamPreflight:
 
     def _paywall_request(self, ctx, *, agent, pricing, has_access, trial_used, profile):
         client, db, *_ = ctx
-        db.execute = AsyncMock(side_effect=[_result(agent), _result(pricing), _result(profile)])
+        # The pricing row comes from the billing service, which reads it once for the credit and paywall checks
+        db.execute = AsyncMock(side_effect=[_result(agent), _result(profile)])
         redis = MagicMock(incr=AsyncMock(return_value=trial_used), expire=AsyncMock())
         with (
             patch(BILLING) as billing_cls,
@@ -251,6 +252,7 @@ class TestChatStreamPreflight:
             patch.object(ctl, "get_redis_async", return_value=redis),
         ):
             billing_cls.return_value.validate_chat_request = AsyncMock(return_value=MagicMock(is_valid=True))
+            billing_cls.return_value.agent_pricing = AsyncMock(return_value=pricing)
             subs.check_access = AsyncMock(return_value=has_access)
             client.cookies.set("agent_access_token", "guest-tok")
             resp = client.post("/chat/stream", json=self.BODY)
@@ -404,7 +406,7 @@ class TestWsPipeline:
     async def _paywall(self, stream_service, *, tenant_id, agent, has_access, trial_used, profile, trial_messages=0):
         db = AsyncMock()
         pricing = _pricing(trial_messages)
-        db.execute = AsyncMock(side_effect=[_result(agent), _result(pricing), _result(profile)])
+        db.execute = AsyncMock(side_effect=[_result(agent), _result(profile)])
         redis = MagicMock(incr=AsyncMock(return_value=trial_used), expire=AsyncMock())
         with (
             patch(BILLING) as billing_cls,
@@ -412,6 +414,7 @@ class TestWsPipeline:
             patch.object(ctl, "get_redis_async", return_value=redis),
         ):
             billing_cls.return_value.validate_chat_request = AsyncMock(return_value=MagicMock(is_valid=True))
+            billing_cls.return_value.agent_pricing = AsyncMock(return_value=pricing)
             subs.check_access = AsyncMock(return_value=has_access)
             frames = await _run_pipeline(db, tenant_id=tenant_id)
         return frames, redis, subs, pricing

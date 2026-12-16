@@ -23,15 +23,11 @@ def _file(name, text="", **extra):
     return {"file_id": f"id-{name}", "filename": name, "extracted_text": text, **extra}
 
 
-def _session_factory(rows):
+def _rows(rows):
+    """What the builder's own session returns for the context-file query."""
     result = MagicMock()
     result.scalars.return_value.all.return_value = rows
-    session = AsyncMock()
-    session.execute = AsyncMock(return_value=result)
-    cm = MagicMock()
-    cm.__aenter__ = AsyncMock(return_value=session)
-    cm.__aexit__ = AsyncMock(return_value=False)
-    return MagicMock(return_value=cm)
+    return AsyncMock(return_value=result)
 
 
 class TestBuildContextSection:
@@ -76,12 +72,22 @@ class TestGetContextFilesData:
         cache = MagicMock()
         cache.get_context_files = AsyncMock(return_value=cached)
         monkeypatch.setattr("src.services.cache.get_agent_cache", lambda: cache)
-        factory_getter = MagicMock()
-        monkeypatch.setattr("src.core.database.get_async_session_factory", factory_getter)
+        query = AsyncMock()
+        monkeypatch.setattr(builder.db, "execute", query)
 
         assert await builder._get_context_files_data(agent) is cached
         cache.get_context_files.assert_awaited_once_with(str(agent.id))
-        factory_getter.assert_not_called()
+        query.assert_not_awaited()
+
+    async def test_a_cached_empty_list_is_a_hit_too(self, builder, agent, monkeypatch):
+        cache = MagicMock()
+        cache.get_context_files = AsyncMock(return_value=[])
+        monkeypatch.setattr("src.services.cache.get_agent_cache", lambda: cache)
+        query = AsyncMock()
+        monkeypatch.setattr(builder.db, "execute", query)
+
+        assert await builder._get_context_files_data(agent) == []
+        query.assert_not_awaited()
 
     async def test_cache_errors_fall_back_to_database_and_are_not_fatal(self, builder, agent, monkeypatch):
         cache = MagicMock()
@@ -98,7 +104,10 @@ class TestGetContextFilesData:
             s3_bucket="bucket",
             file_type="application/pdf",
         )
-        monkeypatch.setattr("src.core.database.get_async_session_factory", lambda: _session_factory([row]))
+        # Read on the session the builder was given: opening another one would hold two connections per chat
+        factory_getter = MagicMock()
+        monkeypatch.setattr("src.core.database.get_async_session_factory", factory_getter)
+        monkeypatch.setattr(builder.db, "execute", _rows([row]))
 
         data = await builder._get_context_files_data(agent)
 
@@ -115,16 +124,18 @@ class TestGetContextFilesData:
         ]
         assert data == expected
         cache.set_context_files.assert_awaited_once_with(str(agent.id), expected, ttl=300)
+        factory_getter.assert_not_called()
 
-    async def test_no_rows_returns_empty_and_does_not_cache(self, builder, agent, monkeypatch):
+    async def test_no_rows_returns_empty_and_caches_it(self, builder, agent, monkeypatch):
         cache = MagicMock()
         cache.get_context_files = AsyncMock(return_value=None)
         cache.set_context_files = AsyncMock()
         monkeypatch.setattr("src.services.cache.get_agent_cache", lambda: cache)
-        monkeypatch.setattr("src.core.database.get_async_session_factory", lambda: _session_factory([]))
+        monkeypatch.setattr(builder.db, "execute", _rows([]))
 
         assert await builder._get_context_files_data(agent) == []
-        cache.set_context_files.assert_not_awaited()
+        # Most agents have no files: without this entry every message asked the database again
+        cache.set_context_files.assert_awaited_once_with(str(agent.id), [], ttl=300)
 
 
 class TestFetchContentForFiles:

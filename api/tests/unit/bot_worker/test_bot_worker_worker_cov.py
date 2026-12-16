@@ -408,7 +408,9 @@ class TestStartTelegramBot:
             patch("telegram.ext.Application") as app_cls,
             patch(f"{MOD}.decrypt_value", return_value="plain-token"),
         ):
-            app_cls.builder.return_value.token.return_value.build.return_value = application
+            app_cls.builder.return_value.token.return_value.concurrent_updates.return_value.build.return_value = (
+                application
+            )
             assert await worker._start_telegram_bot(tg_bot) is True
             await asyncio.sleep(0)
 
@@ -430,7 +432,9 @@ class TestStartTelegramBot:
         worker._register_telegram_handlers = MagicMock()
         worker._run_telegram_polling = AsyncMock()
         with patch("telegram.ext.Application") as app_cls, patch(f"{MOD}.decrypt_value", return_value="t"):
-            app_cls.builder.return_value.token.return_value.build.return_value = application
+            app_cls.builder.return_value.token.return_value.concurrent_updates.return_value.build.return_value = (
+                application
+            )
             assert await worker._start_telegram_bot(tg_bot) is True
             await asyncio.sleep(0)
         session_factory.commit.assert_not_awaited()
@@ -1239,3 +1243,52 @@ class TestHandleCommand:
         await handlers._handle_command(command)
         handlers._stop_bot.assert_not_awaited()
         handlers._claim_and_start_bot.assert_not_awaited()
+
+
+class TestTelegramConcurrency:
+    """A polling bot must not make every user wait for the reply to whoever wrote before them."""
+
+    @pytest.fixture
+    def text_handler(self, worker, session_factory):
+        running = {"now": 0, "most": 0, "order": []}
+
+        async def handle(**kwargs):
+            running["now"] += 1
+            running["most"] = max(running["most"], running["now"])
+            await asyncio.sleep(0.02)
+            running["order"].append(kwargs["text"])
+            running["now"] -= 1
+
+        application = MagicMock()
+        session_factory.get.return_value = MagicMock()  # the bot row each handler loads on its own session
+        with patch("src.services.telegram.telegram_polling_service.TelegramPollingService") as svc_cls:
+            svc_cls.return_value._handle_message = AsyncMock(side_effect=handle)
+            worker._register_telegram_handlers(application, MagicMock(id=uuid.uuid4()))
+            yield application.add_handler.call_args_list[1].args[0].callback, running
+
+    def _update(self, chat_id, text):
+        update = _tg_update(text=text)
+        update.effective_chat.id = chat_id
+        return update
+
+    async def test_different_chats_are_answered_side_by_side(self, text_handler):
+        callback, running = text_handler
+        await asyncio.gather(*(callback(self._update(chat, f"m{chat}"), MagicMock()) for chat in (1, 2, 3)))
+        assert running["most"] == 3
+
+    async def test_messages_from_one_chat_keep_their_order(self, text_handler):
+        callback, running = text_handler
+        await asyncio.gather(*(callback(self._update(7, f"m{i}"), MagicMock()) for i in range(3)))
+        assert running["most"] == 1
+        assert running["order"] == ["m0", "m1", "m2"]
+
+    async def test_the_application_is_built_to_handle_updates_concurrently(self, worker, session_factory):
+        tg_bot = MagicMock(id=uuid.uuid4())
+        worker._register_telegram_handlers = MagicMock()
+        worker._run_telegram_polling = AsyncMock()
+        application = MagicMock(initialize=AsyncMock())
+        with patch("telegram.ext.Application") as app_cls, patch(f"{MOD}.decrypt_value", return_value="t"):
+            builder = app_cls.builder.return_value.token.return_value
+            builder.concurrent_updates.return_value.build.return_value = application
+            await worker._start_telegram_bot(tg_bot)
+        builder.concurrent_updates.assert_called_once_with(32)

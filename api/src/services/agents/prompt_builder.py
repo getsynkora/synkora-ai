@@ -182,28 +182,24 @@ class SystemPromptBuilder:
 
         try:
             cached_data = await cache.get_context_files(str(agent.id))
-            if cached_data:
+            # An empty list is a real answer (the agent has no files) and is cached like any other
+            if cached_data is not None:
                 logger.info(f"Context files manifest cache HIT for agent {agent.id}")
                 return cached_data
         except Exception as e:
             logger.warning(f"Context manifest cache read failed: {e}")
 
-        from src.core.database import get_async_session_factory
-
-        session_factory = get_async_session_factory()
-        async with session_factory() as session:
-            result = await session.execute(
-                select(AgentContextFile)
-                .filter(
-                    AgentContextFile.agent_id == agent.id,
-                    AgentContextFile.extraction_status == "COMPLETED",
-                )
-                .order_by(AgentContextFile.display_order)
+        # On the session the caller already holds: opening a second one here made every chat hold one connection
+        # while waiting for another, which stalls all chats once more arrive together than the pool has connections.
+        result = await self.db.execute(
+            select(AgentContextFile)
+            .filter(
+                AgentContextFile.agent_id == agent.id,
+                AgentContextFile.extraction_status == "COMPLETED",
             )
-            context_files = list(result.scalars().all())
-
-        if not context_files:
-            return []
+            .order_by(AgentContextFile.display_order)
+        )
+        context_files = list(result.scalars().all())
 
         manifest_data = [
             {

@@ -5,10 +5,14 @@ Provides tools that can be used with Google Agent SDK's native function calling.
 Supports both built-in tools and external MCP (Model Context Protocol) servers.
 """
 
+import asyncio
 import logging
 import os
+import re
+import time
 from collections.abc import Callable
 from typing import Any, cast
+from uuid import UUID
 
 from sqlalchemy import select
 
@@ -122,6 +126,150 @@ async def _maybe_defer_to_background(
             f"This analysis is running in the background (job {job_id}). I'll post the results here when it's ready."
         ),
     }
+
+
+def serialize_mcp_tool(tool_def: Any, server_name: str, enabled_tools: list[str]) -> dict[str, Any] | None:
+    from fastapi.encoders import jsonable_encoder
+
+    tool_name = tool_def.name if hasattr(tool_def, "name") else str(tool_def)
+
+    if enabled_tools:
+        tool_name_without_prefix = tool_name
+        exact_prefix = f"{server_name}_"
+        if tool_name.startswith(exact_prefix):
+            tool_name_without_prefix = tool_name[len(exact_prefix) :]
+
+        if tool_name not in enabled_tools and tool_name_without_prefix not in enabled_tools:
+            logger.debug(f"Skipping tool {tool_name} - not in enabled_tools list")
+            return None
+
+    tool_description = tool_def.description if hasattr(tool_def, "description") else ""
+    tool_input_schema = tool_def.inputSchema if hasattr(tool_def, "inputSchema") else {}
+    if hasattr(tool_input_schema, "model_dump"):
+        tool_input_schema = tool_input_schema.model_dump()
+    elif hasattr(tool_input_schema, "dict"):
+        tool_input_schema = tool_input_schema.dict()
+
+    sanitized_tool_name = re.sub(r"[^a-zA-Z0-9_-]", "_", tool_name)
+    # The server's own statement that the tool changes nothing (MCP tool annotation)
+    annotations = getattr(tool_def, "annotations", None)
+    return jsonable_encoder(
+        {
+            "server_name": server_name,
+            "tool_name": tool_name,
+            "sanitized_tool_name": sanitized_tool_name,
+            "description": tool_description,
+            "input_schema": tool_input_schema or {},
+            "read_only": getattr(annotations, "readOnlyHint", None) is True,
+        }
+    )
+
+
+# How long a discovered MCP tool list is used without asking the server again, and how long it is kept at all.
+# Between the two it is still used, while a new one is fetched in the background.
+MCP_TOOL_LIST_FRESH_SECONDS = 300
+MCP_TOOL_LIST_KEEP_SECONDS = 24 * 3600
+_mcp_tool_list_refreshes: dict[str, asyncio.Task] = {}
+
+
+def _unpack_cached_mcp_tools(cached: Any) -> tuple[list[dict[str, Any]] | None, float]:
+    """(tool records, when they were fetched) from a cache entry; (None, 0) when there is none."""
+    if isinstance(cached, dict) and isinstance(cached.get("tools"), list):
+        return cached["tools"], float(cached.get("fetched_at") or 0)
+    if isinstance(cached, list):  # an entry written before the fetch time was stored: it expires within minutes
+        return cached, time.time()
+    return None, 0.0
+
+
+async def _store_mcp_tool_list(cache: Any, schema_cache_id: str, records: list[dict[str, Any]]) -> None:
+    await cache.set_mcp_tools(
+        schema_cache_id, {"fetched_at": time.time(), "tools": records}, ttl=MCP_TOOL_LIST_KEEP_SECONDS
+    )
+
+
+async def _discover_mcp_tool_records(client: Any, associations: list[Any], force_refresh: bool = False):
+    """Ask each active MCP server for its tools. Returns ([(server name, tool records)], whether every server
+    answered)."""
+    batches: list[tuple[str, list[dict[str, Any]]]] = []
+    complete = True
+    for assoc in associations:
+        if assoc.mcp_server.status != "ACTIVE":
+            continue
+        server_name = assoc.mcp_server.name
+        try:
+            all_tools = await client.discover_tools(server_name=server_name, force_refresh=force_refresh)
+            enabled_tools = assoc.mcp_config.get("enabled_tools", []) if assoc.mcp_config else []
+            records = [r for r in (serialize_mcp_tool(t, server_name, enabled_tools) for t in all_tools) if r]
+            batches.append((server_name, records))
+            if enabled_tools:
+                logger.info(f"Loaded {len(records)}/{len(all_tools)} enabled tools from MCP server: {server_name}")
+            else:
+                logger.info(f"Loaded all {len(records)} tools from MCP server: {server_name}")
+        except Exception as e:
+            complete = False
+            logger.error(f"Failed to load tools from MCP server {server_name}: {e}")
+    return batches, complete
+
+
+_mcp_background_connects: set[asyncio.Task] = set()
+
+
+def _connect_in_background(client: Any) -> None:
+    """Open the client's connection without making the caller wait. A failure is left for the first tool call,
+    which opens the connection itself and reports the error."""
+    if getattr(client, "_client", None) is not None:
+        return
+
+    async def _connect() -> None:
+        try:
+            await client.connect()
+        except Exception as e:  # noqa: BLE001
+            logger.debug("Early MCP connection failed: %s", type(e).__name__)
+
+    task = asyncio.create_task(_connect())
+    _mcp_background_connects.add(task)
+    task.add_done_callback(_mcp_background_connects.discard)
+
+
+def _refresh_mcp_tool_list_in_background(agent_uuid: UUID, schema_cache_id: str, revision: str) -> None:
+    """Fetch the agent's MCP tool list again and store it, without making anyone wait. One fetch per list at a
+    time; a failure keeps the list we have."""
+    running = _mcp_tool_list_refreshes.get(schema_cache_id)
+    if running is not None and not running.done():
+        return
+
+    async def _refresh() -> None:
+        try:
+            from sqlalchemy import select
+            from sqlalchemy.orm import selectinload
+
+            from src.core.database import get_async_session_factory
+            from src.models import AgentMCPServer
+            from src.services.cache import get_agent_cache
+            from src.services.mcp import mcp_client_manager
+
+            # The session is closed before the server is contacted: no pool connection is held over the network
+            async with get_async_session_factory()() as db:
+                client = await mcp_client_manager.get_agent_client(agent_id=agent_uuid, db=db, connect=False)
+                if client is None or client.config_revision != revision:
+                    return  # the configuration changed: the next message looks under the new one
+                result = await db.execute(
+                    select(AgentMCPServer)
+                    .filter(AgentMCPServer.agent_id == agent_uuid, AgentMCPServer.is_active)
+                    .options(selectinload(AgentMCPServer.mcp_server))
+                )
+                associations = list(result.scalars().all())
+            batches, complete = await _discover_mcp_tool_records(client, associations, force_refresh=True)
+            if complete:
+                await _store_mcp_tool_list(
+                    get_agent_cache(), schema_cache_id, [r for _name, records in batches for r in records]
+                )
+        except Exception as e:  # noqa: BLE001
+            logger.warning("Background refresh of an MCP tool list failed: %s", type(e).__name__)
+        finally:
+            _mcp_tool_list_refreshes.pop(schema_cache_id, None)
+
+    _mcp_tool_list_refreshes[schema_cache_id] = asyncio.create_task(_refresh())
 
 
 class ADKToolRegistry:
@@ -1692,8 +1840,13 @@ internal_write_file instead. To inspect files, use internal_read_file or interna
         requires_auth: str | None = None,  # NEW PARAMETER
         tool_category: str | None = None,  # "action" | "read" | None
         retry_safe: bool = False,
+        parallel_safe: bool = False,
     ):
-        """Register a new tool with optional auth requirement and category."""
+        """Register a new tool with optional auth requirement and category.
+
+        ``parallel_safe``: the tool only reads, so several calls in one model turn may run at the same time. It
+        is separate from ``tool_category`` because that one also decides whether a human must approve the call.
+        """
         existing = self.tools.get(name)
         if getattr(self, "_request_owned", False) and existing and existing["function"] is not function:
             raise ValueError(f"Ambiguous tool name: {name}")
@@ -1705,6 +1858,7 @@ internal_write_file instead. To inspect files, use internal_read_file or interna
             "requires_auth": requires_auth,  # Store auth requirement
             "tool_category": tool_category,  # Used by HITL approval gate
             "retry_safe": retry_safe,
+            "parallel_safe": parallel_safe,
         }
         auth_info = f" (requires_auth: {requires_auth})" if requires_auth else ""
         logger.info(f"Registered tool: {name}{auth_info}")
@@ -1912,13 +2066,15 @@ internal_write_file instead. To inspect files, use internal_read_file or interna
             logger.error(f"Tool execution error ({name}): {e}", exc_info=True)
             return {"error": str(e), "tool_name": name}
 
-    async def load_agent_custom_tools(self, agent_id: str, db: Any):
+    async def load_agent_custom_tools(self, agent_id: str, db: Any, agent_tools: list | None = None):
         """
         Load custom tools (OpenAPI-based) attached to an agent.
 
         Args:
             agent_id: Agent ID (UUID as string)
             db: Database session
+            agent_tools: The agent's enabled AgentTool rows when the caller has just read them, so they are not
+                read a second time
         """
         try:
             from uuid import UUID
@@ -1928,12 +2084,15 @@ internal_write_file instead. To inspect files, use internal_read_file or interna
 
             # Get agent's custom tools
             agent_uuid = UUID(agent_id)
-            result = await db.execute(
-                select(AgentTool).filter(
-                    AgentTool.agent_id == agent_uuid, AgentTool.enabled, AgentTool.custom_tool_id.isnot(None)
+            if agent_tools is None:
+                result = await db.execute(
+                    select(AgentTool).filter(
+                        AgentTool.agent_id == agent_uuid, AgentTool.enabled, AgentTool.custom_tool_id.isnot(None)
+                    )
                 )
-            )
-            agent_tools = list(result.scalars().all())
+                agent_tools = list(result.scalars().all())
+            else:
+                agent_tools = [at for at in agent_tools if at.enabled and at.custom_tool_id is not None]
 
             if not agent_tools:
                 logger.info(f"No custom tools attached to agent {agent_id}")
@@ -2138,39 +2297,6 @@ internal_write_file instead. To inspect files, use internal_read_file or interna
             from src.services.cache import get_agent_cache
             from src.services.mcp import mcp_client_manager
 
-            def serialize_mcp_tool(tool_def: Any, server_name: str, enabled_tools: list[str]) -> dict[str, Any] | None:
-                from fastapi.encoders import jsonable_encoder
-
-                tool_name = tool_def.name if hasattr(tool_def, "name") else str(tool_def)
-
-                if enabled_tools:
-                    tool_name_without_prefix = tool_name
-                    exact_prefix = f"{server_name}_"
-                    if tool_name.startswith(exact_prefix):
-                        tool_name_without_prefix = tool_name[len(exact_prefix) :]
-
-                    if tool_name not in enabled_tools and tool_name_without_prefix not in enabled_tools:
-                        logger.debug(f"Skipping tool {tool_name} - not in enabled_tools list")
-                        return None
-
-                tool_description = tool_def.description if hasattr(tool_def, "description") else ""
-                tool_input_schema = tool_def.inputSchema if hasattr(tool_def, "inputSchema") else {}
-                if hasattr(tool_input_schema, "model_dump"):
-                    tool_input_schema = tool_input_schema.model_dump()
-                elif hasattr(tool_input_schema, "dict"):
-                    tool_input_schema = tool_input_schema.dict()
-
-                sanitized_tool_name = _re.sub(r"[^a-zA-Z0-9_-]", "_", tool_name)
-                return jsonable_encoder(
-                    {
-                        "server_name": server_name,
-                        "tool_name": tool_name,
-                        "sanitized_tool_name": sanitized_tool_name,
-                        "description": tool_description,
-                        "input_schema": tool_input_schema or {},
-                    }
-                )
-
             def create_mcp_tool_wrapper(mcp_client, mcp_tool_name, mcp_server_name, _shared_state):
                 async def mcp_tool_wrapper(config: dict[str, Any] | None = None, **kwargs):
                     try:
@@ -2313,21 +2439,33 @@ internal_write_file instead. To inspect files, use internal_read_file or interna
                         description=tool_record.get("description", ""),
                         parameters=tool_record.get("input_schema") or {},
                         function=create_mcp_tool_wrapper(client, tool_name, server_name, shared_state),
+                        # Read-only lookups in one turn run side by side instead of one after the other
+                        parallel_safe=tool_record.get("read_only") is True,
                     )
                     registered.append(sanitized_tool_name)
                 return registered
 
-            # Get agent's MCP server associations with config (eager-load mcp_server to avoid lazy load in async)
             agent_uuid = UUID(agent_id)
             cache = get_agent_cache()
-            client = await mcp_client_manager.get_agent_client(agent_id=agent_uuid, db=db)
+            # No connection yet: the cached tool list needs none, and a handshake with a remote server takes seconds
+            client = await mcp_client_manager.get_agent_client(agent_id=agent_uuid, db=db, connect=False)
             if client is None:
                 return []
             schema_cache_id = f"{agent_id}:{client.config_revision}"
-            cached_tools = await cache.get_mcp_tools(schema_cache_id)
+            cached_tools, fetched_at = _unpack_cached_mcp_tools(await cache.get_mcp_tools(schema_cache_id))
             if cached_tools is not None:
+                if time.time() - fetched_at >= MCP_TOOL_LIST_FRESH_SECONDS:
+                    # Answer with the list we have and fetch a new one alongside, for the next message. Waiting
+                    # for the server here put seconds in front of every reply on an agent used less than once
+                    # every few minutes.
+                    _refresh_mcp_tool_list_in_background(agent_uuid, schema_cache_id, client.config_revision)
+                elif not (shared_state or {}).get("mcp_user_token"):
+                    # Tool calls will use this connection (a signed-in user's calls use their own instead):
+                    # open it while the model works, so the first call does not wait for the handshake.
+                    _connect_in_background(client)
                 return register_cached_tools(client, cached_tools)
 
+            # Get agent's MCP server associations with config (eager-load mcp_server to avoid lazy load in async)
             result = await db.execute(
                 select(AgentMCPServer)
                 .filter(AgentMCPServer.agent_id == agent_uuid, AgentMCPServer.is_active)
@@ -2342,47 +2480,16 @@ internal_write_file instead. To inspect files, use internal_read_file or interna
             logger.info(f"Loading MCP tools for agent {agent_id}, found {len(associations)} MCP server associations")
 
             registered_tool_names: list[str] = []
-            cache_records: list[dict[str, Any]] = []
-
-            discovery_complete = True
-            # Load tools from each MCP server
-            for assoc in associations:
-                if assoc.mcp_server.status != "ACTIVE":
-                    continue
+            batches, discovery_complete = await _discover_mcp_tool_records(client, associations)
+            for server_name, records in batches:
                 try:
-                    server_name = assoc.mcp_server.name
-
-                    # Discover all available tools from this specific server
-                    all_tools = await client.discover_tools(server_name=server_name)
-
-                    # Get enabled_tools from mcp_config
-                    enabled_tools = assoc.mcp_config.get("enabled_tools", []) if assoc.mcp_config else []
-
-                    # Filter tools based on enabled_tools config
-                    tools_to_register = []
-                    for tool_def in all_tools:
-                        tool_record = serialize_mcp_tool(tool_def, server_name, enabled_tools)
-                        if tool_record:
-                            tools_to_register.append(tool_record)
-                            cache_records.append(tool_record)
-
-                    # Register filtered tools
-                    registered_tool_names.extend(register_cached_tools(client, tools_to_register))
-
-                    if enabled_tools:
-                        logger.info(
-                            f"Loaded {len(tools_to_register)}/{len(all_tools)} enabled tools "
-                            f"from MCP server: {server_name}"
-                        )
-                    else:
-                        logger.info(f"Loaded all {len(tools_to_register)} tools from MCP server: {server_name}")
-
+                    registered_tool_names.extend(register_cached_tools(client, records))
                 except Exception as e:
                     discovery_complete = False
                     logger.error(f"Failed to load tools from MCP server {server_name}: {e}")
 
             if discovery_complete:
-                await cache.set_mcp_tools(schema_cache_id, cache_records, ttl=300)
+                await _store_mcp_tool_list(cache, schema_cache_id, [r for _name, records in batches for r in records])
 
             return registered_tool_names
 

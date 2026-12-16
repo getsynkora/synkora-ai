@@ -14,7 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from src.config.settings import settings
-from src.core.database import get_async_session_factory
+from src.core.database import get_async_read_session_factory, get_async_session_factory
 from src.helpers.chat_helpers import (
     calculate_time_metrics,
     estimate_tokens,
@@ -443,6 +443,20 @@ def _queue_run_credit_deduction(run: "_QuotaRun") -> None:
         logger.error("Failed to queue credit deduction for run %s: %s", run.run_ref, e)
 
 
+async def _release_connection(db: AsyncSession) -> None:
+    """Return the session's connection to the pool between steps; loaded objects stay usable.
+
+    A session keeps its connection from its first query until the transaction ends. If a chat then opens a second
+    session while the first still holds one, it holds a connection and waits for another. Once as many chats as
+    the pool has connections do that at the same moment, none can proceed and all stall until the pool times out.
+    """
+    try:
+        if db.in_transaction():
+            await db.commit()
+    except Exception as e:  # noqa: BLE001
+        logger.debug("Could not release the chat session's connection early: %s", type(e).__name__)
+
+
 async def _chat_paused(tenant_id) -> bool:
     """True when the workspace's integrating platform switched AI chat off. A lookup failure never blocks chat."""
     if not tenant_id:
@@ -450,7 +464,7 @@ async def _chat_paused(tenant_id) -> bool:
     try:
         from src.models.tenant import Tenant
 
-        async with get_async_session_factory()() as session:
+        async with get_async_read_session_factory()() as session:
             return bool(await session.scalar(select(Tenant.chat_paused).where(Tenant.id == tenant_id)))
     except Exception as e:  # noqa: BLE001
         logger.warning("Could not read chat switch for tenant %s: %s", tenant_id, type(e).__name__)
@@ -817,6 +831,12 @@ class ChatStreamService:
                 yield await generate_error_event(_CONVERSATION_DENIED)
                 return
 
+            # The checks below each use a short session of their own. This session has only read since its last
+            # commit but still has its connection checked out; give it back first, so a chat never holds one
+            # connection while waiting for another (see ``_release_connection``). A session passed in by the caller
+            # is treated the same: this service already commits it when it saves the user's message.
+            await _release_connection(db)
+
             # The integrating platform switched AI off for this workspace: refuse before any work or quota.
             if await _chat_paused(tenant_id or db_agent.tenant_id):
                 logger.info("chat refused: reason=chat_paused tenant_id=%s agent=%s", tenant_id, agent_name)
@@ -1057,6 +1077,8 @@ class ChatStreamService:
                 attachment_context = format_attachment_context(attachments)
 
             agent_kbs, agent_tools, mcp_tool_names = await self._load_agent_resources(db_agent, db, shared_state)
+            # Knowledge-base search and URL queuing below may open sessions of their own
+            await _release_connection(db)
 
             # Detect URLs in user message and queue background Celery crawl tasks (non-blocking).
             # Reuses already-loaded agent_kbs so no extra DB query is needed.
@@ -1206,6 +1228,11 @@ class ChatStreamService:
             if managed_db_session and db is not None:
                 await asyncio.shield(db.close())
                 db = None
+            elif db is not None:
+                # The caller's session stays open for tools and the saves after the reply, but it must not sit on
+                # a pool connection while the model runs: with one held per reply in progress, replies stall as
+                # soon as there are as many of them as the pool has connections.
+                await _release_connection(db)
 
             # --- Fallback chain -----------------------------------------------
             # Two triggers for switching to a fallback LLM config:
@@ -2281,13 +2308,10 @@ class ChatStreamService:
         sequentially on the caller's session to avoid acquiring extra pool
         connections on every request.
 
-        MCP and custom-tool loading register tools into the global tool_registry
-        as a side effect, so they still open dedicated sessions and run in parallel
-        with each other (but after the cheap sequential queries above).
+        MCP, custom-tool and sub-agent loading register tools as a side effect; they
+        run one after another on the same session, so loading never needs a second
+        pool connection.
         """
-        import asyncio
-
-        from src.core.database import get_async_session_factory
         from src.models.agent_knowledge_base import AgentKnowledgeBase
         from src.models.agent_tool import AgentTool
 
@@ -2326,29 +2350,32 @@ class ChatStreamService:
                 )
             )
             agent_tools = list(tool_result.scalars().all())
+            loaded_agent_tools: list | None = agent_tools
         except Exception as e:
             logger.error(f"Error loading agent tools: {e}")
             agent_tools = []
+            loaded_agent_tools = None  # the custom-tool loader reads them itself
 
-        # ── Parallel loading for side-effecting registrations (own sessions) ──
-        session_factory = get_async_session_factory()
-
+        # ── Tool registrations, one after another on the caller's session ──
+        # These used to open a session each and run at the same time, while the caller's session still held its
+        # own connection: one chat held a connection and waited for three more. As soon as more chats arrived
+        # together than the pool has connections, every one of them held one and waited for another that could
+        # never come free, and all of them stalled until the pool timeout. On the session the chat already holds
+        # there is nothing to wait for; the three reads take about a millisecond each.
         async def load_mcp_tools():
-            """Load MCP tools using its own session. Returns registered tool names."""
-            async with session_factory() as session:
-                return await self.tool_registry.load_agent_mcp_tools(
-                    agent_id=str(db_agent.id),
-                    db=session,
-                    shared_state=shared_state,
-                )
+            """Load MCP tools. Returns registered tool names."""
+            return await self.tool_registry.load_agent_mcp_tools(
+                agent_id=str(db_agent.id),
+                db=db,
+                shared_state=shared_state,
+            )
 
         async def load_custom_tools():
-            """Load custom tools using its own session."""
-            async with session_factory() as session:
-                await self.tool_registry.load_agent_custom_tools(
-                    agent_id=str(db_agent.id),
-                    db=session,
-                )
+            await self.tool_registry.load_agent_custom_tools(
+                agent_id=str(db_agent.id),
+                db=db,
+                agent_tools=loaded_agent_tools,
+            )
             return True
 
         async def load_sub_agent_tools() -> list[str]:
@@ -2368,17 +2395,16 @@ class ChatStreamService:
 
             registered: list[str] = []
             try:
-                async with session_factory() as session:
-                    result = await session.execute(
-                        select(AgentSubAgent)
-                        .options(selectinload(AgentSubAgent.sub_agent))
-                        .filter(
-                            AgentSubAgent.parent_agent_id == db_agent.id,
-                            AgentSubAgent.is_active,
-                        )
-                        .order_by(AgentSubAgent.execution_order)
+                result = await db.execute(
+                    select(AgentSubAgent)
+                    .options(selectinload(AgentSubAgent.sub_agent))
+                    .filter(
+                        AgentSubAgent.parent_agent_id == db_agent.id,
+                        AgentSubAgent.is_active,
                     )
-                    rels = list(result.scalars().all())
+                    .order_by(AgentSubAgent.execution_order)
+                )
+                rels = list(result.scalars().all())
 
                 for rel in rels:
                     sub = rel.sub_agent
@@ -2444,15 +2470,17 @@ class ChatStreamService:
 
             return registered
 
-        mcp_result, _, sub_agent_result = cast(
-            tuple[list[str] | Exception, bool | Exception, list[str] | Exception],
-            await asyncio.gather(
-                load_mcp_tools(),
-                load_custom_tools(),
-                load_sub_agent_tools(),
-                return_exceptions=True,
-            ),
-        )
+        async def _outcome(load):
+            try:
+                return await load()
+            except Exception as exc:
+                return exc
+
+        mcp_result: list[str] | Exception = await _outcome(load_mcp_tools)
+        custom_result: bool | Exception = await _outcome(load_custom_tools)
+        if isinstance(custom_result, Exception):
+            logger.error(f"Error loading custom tools: {custom_result}")
+        sub_agent_result: list[str] | Exception = await _outcome(load_sub_agent_tools)
 
         mcp_tool_names: list[str] = []
         if isinstance(mcp_result, Exception):
@@ -2705,6 +2733,11 @@ class ChatStreamService:
                     )
             except Exception as _e:
                 logger.warning("Failed to inject database connection context: %s", _e)
+
+        # Everything above is the same from one message to the next; what follows (retrieved context, the
+        # conversation summary, tool facts, attachments) changes with the message. The model call caches the
+        # two parts separately, so a change below does not make the provider re-read the part above.
+        self._stable_prompt_prefix = "\n\n".join(prompt_parts)
 
         if context_text:
             prompt_parts.append(context_text)
@@ -2986,20 +3019,14 @@ class ChatStreamService:
         # Resolve compute session once per conversation (DB lookup, cached on context)
         from src.services.compute.resolver import build_compute_session_for_agent
 
-        if db is None:
-            session_factory = get_async_session_factory()
-            async with session_factory() as compute_db:
-                _compute_session = await build_compute_session_for_agent(
-                    db_agent.id,
-                    compute_db,
-                    tenant_id=effective_tenant_id,
-                    conversation_id=conversation_uuid,
-                )
-        else:
-            session_factory = None
+        # One SELECT, nothing written, on a session of its own. Run on a caller's session it reopened that
+        # session's transaction right before the model call, and the connection stayed checked out for the whole
+        # answer (seen with the bot channels: 20 chats held the pool while the model was writing).
+        session_factory = get_async_session_factory() if db is None else None
+        async with get_async_read_session_factory()() as compute_db:
             _compute_session = await build_compute_session_for_agent(
                 db_agent.id,
-                db,
+                compute_db,
                 tenant_id=effective_tenant_id,
                 conversation_id=conversation_uuid,
             )
@@ -3085,6 +3112,7 @@ class ChatStreamService:
             langfuse_service=agent.langfuse_service,
             pii_redactor=pii_redactor,
         )
+        function_handler.stable_system_prefix = getattr(self, "_stable_prompt_prefix", None)
 
         # Use max_tokens and temperature from LLM config (configured in database)
         configured_max_tokens = agent.llm_client.config.max_tokens if hasattr(agent.llm_client, "config") else None

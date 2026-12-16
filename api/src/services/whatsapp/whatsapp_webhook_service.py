@@ -49,6 +49,25 @@ FRESH_AFTER_SECONDS = 24 * 60 * 60
 # Message types that never need an answer (a reaction to a message, Meta system notices).
 _SILENT_TYPES = {"reaction", "system", "ephemeral", "unsupported", None}
 
+# One keep-alive client for Meta's API per event loop. A client per call cost a new TCP and TLS handshake, and
+# about 10 ms of event-loop time to build its TLS settings, on every read receipt, "typing…" and message sent.
+_graph_client: tuple[asyncio.AbstractEventLoop, httpx.AsyncClient] | None = None
+
+
+def _get_graph_client() -> httpx.AsyncClient:
+    global _graph_client
+    loop = asyncio.get_running_loop()
+    # A client belongs to the loop it was first used on (a worker task may run on another loop).
+    if _graph_client is None or _graph_client[0] is not loop or _graph_client[1].is_closed:
+        _graph_client = (
+            loop,
+            httpx.AsyncClient(
+                limits=httpx.Limits(max_connections=200, max_keepalive_connections=20, keepalive_expiry=60.0)
+            ),
+        )
+    return _graph_client[1]
+
+
 # Module-level singleton — reused across requests so the in-process agent registry stays warm.
 _whatsapp_chat_service = None
 
@@ -431,6 +450,11 @@ class WhatsAppWebhookService:
         )
         await self._link_conversation(conversation, identity)
 
+        # Give this handler's connection back before the agent runs. The agent uses its own short-lived sessions;
+        # with this one still checked out, every message in progress held a connection for the whole reply and
+        # waited for a second one, so a burst of messages as large as the pool stalled until the pool timed out.
+        await self.db_session.commit()
+
         agent_started = time.monotonic()
         agent_response = await self._agent_reply(
             bot, agent, conversation, from_number, message_id, text, meta, identity
@@ -585,6 +609,17 @@ class WhatsAppWebhookService:
         # user sees what is happening; the rest is the reply. "typing…" stays on until the reply is ready.
         response_chunks: list[str] = []
         typing = asyncio.create_task(self._keep_typing(bot, message_id))
+        # Progress lines go out in order, one after the other, while the agent carries on: waiting here for Meta
+        # would hold back the tool call that the line announces.
+        progress_sent: asyncio.Task | None = None
+        agent_done = False
+
+        async def _send_after(previous: asyncio.Task | None, progress: str) -> None:
+            if previous is not None:
+                await previous
+            # Once the reply is ready there is nothing left to show "typing…" for
+            await self._send_progress(bot, from_number, message_id, progress, still_working=lambda: not agent_done)
+
         try:
             # db=None: the stream service loads history, saves the user and assistant messages, and holds no
             # connection while the model runs.
@@ -616,9 +651,13 @@ class WhatsAppWebhookService:
                     progress = "".join(response_chunks).strip()
                     response_chunks = []
                     if progress:
-                        await self._send_progress(bot, from_number, message_id, progress)
+                        progress_sent = asyncio.create_task(_send_after(progress_sent, progress))
         finally:
+            agent_done = True
             typing.cancel()
+            if progress_sent is not None:
+                # The reply must not overtake a progress line (``_send_progress`` never raises).
+                await progress_sent
         return "".join(response_chunks).strip()
 
     async def _get_or_create_conversation(
@@ -672,10 +711,9 @@ class WhatsAppWebhookService:
         access_token = decrypt_value(bot.access_token)
         url = f"{WHATSAPP_API_URL}/{bot.phone_number_id}/messages"
         headers = {"Authorization": f"Bearer {access_token}", "Content-Type": "application/json"}
-        async with httpx.AsyncClient() as client:
-            return await client.post(
-                url, headers=headers, json={"messaging_product": "whatsapp", **payload}, timeout=timeout
-            )
+        return await _get_graph_client().post(
+            url, headers=headers, json={"messaging_product": "whatsapp", **payload}, timeout=timeout
+        )
 
     async def send_reply(self, bot: WhatsAppBot, to_number: str, reply: str) -> list[str]:
         """Send an agent reply the way users expect on WhatsApp: its options as buttons, a list or numbers.
@@ -718,13 +756,16 @@ class WhatsAppWebhookService:
             logger.error(f"Failed to send WhatsApp message: {str(e)}")
             raise
 
-    async def _send_progress(self, bot: WhatsAppBot, to_number: str, message_id: str | None, text: str) -> None:
+    async def _send_progress(
+        self, bot: WhatsAppBot, to_number: str, message_id: str | None, text: str, still_working=lambda: True
+    ) -> None:
         """Send what the agent said before a tool call, then show "typing…" again (sending hides it)."""
         try:
             await self.send_reply(bot, to_number, text)
         except Exception as e:  # noqa: BLE001 - a lost progress line must not lose the reply
             logger.warning(f"Failed to send WhatsApp progress message: {e}")
-        await self._mark_as_read(bot, message_id)
+        if still_working():
+            await self._mark_as_read(bot, message_id)
 
     async def _keep_typing(self, bot: WhatsAppBot, message_id: str | None) -> None:
         """Show "typing…" again every TYPING_REFRESH_SECONDS until cancelled (when the reply is ready)."""

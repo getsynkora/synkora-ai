@@ -341,7 +341,7 @@ class MCPClient:
             return self._tools_cache[cache_key]
 
         if not self._client:
-            raise MCPConnectionError("Not connected to MCP servers")
+            await self.connect()  # opened on first use; raises MCPConnectionError when it cannot be
 
         try:
             logger.info("Discovering tools from MCP servers")
@@ -390,7 +390,7 @@ class MCPClient:
             MCPToolExecutionError: If tool execution fails
         """
         if not self._client:
-            raise MCPConnectionError("Not connected to MCP servers")
+            await self.connect()  # opened on first use; raises MCPConnectionError when it cannot be
 
         logger.info("Executing MCP tool %s on server %s", tool_name, server_name)
 
@@ -456,19 +456,28 @@ class MCPClientManager:
         self.max_clients = max(1, int(os.getenv("MCP_MAX_CACHED_CLIENTS", "128")))
         self.idle_seconds = max(1, int(os.getenv("MCP_CLIENT_IDLE_SECONDS", "300")))
 
-    async def get_agent_client(self, agent_id: UUID, db: AsyncSession) -> MCPClient | None:
-        """Single-flight acquisition reconciled against authoritative configuration."""
-        from sqlalchemy.orm import selectinload
+    async def get_agent_client(self, agent_id: UUID, db: AsyncSession, connect: bool = True) -> MCPClient | None:
+        """Single-flight acquisition reconciled against authoritative configuration.
+
+        ``connect=False`` returns the client without opening the connection; it opens on first use. Loading an
+        agent's tools from the cached list needs no connection, and the handshake with a remote server takes
+        seconds that a chat would otherwise spend before the model is even called.
+        """
+        from sqlalchemy.orm import joinedload
+
+        # Read the configuration before taking the lock, and in one statement. The lock is per agent, so holding
+        # it across the read made every chat with the same agent wait for the ones ahead of it, two database
+        # round trips each.
+        result = await db.execute(
+            select(AgentMCPServer)
+            .options(joinedload(AgentMCPServer.mcp_server))
+            .filter(AgentMCPServer.agent_id == agent_id, AgentMCPServer.is_active)
+            .execution_options(populate_existing=True)
+        )
+        associations = [a for a in result.scalars().all() if a.mcp_server.status == "ACTIVE"]
 
         lock = self._locks.setdefault(agent_id, asyncio.Lock())
         async with lock:
-            result = await db.execute(
-                select(AgentMCPServer)
-                .options(selectinload(AgentMCPServer.mcp_server))
-                .filter(AgentMCPServer.agent_id == agent_id, AgentMCPServer.is_active)
-                .execution_options(populate_existing=True)
-            )
-            associations = [a for a in result.scalars().all() if a.mcp_server.status == "ACTIVE"]
             if not associations:
                 await self.close_agent_client(agent_id)
                 return None
@@ -479,6 +488,8 @@ class MCPClientManager:
             cached = self._clients.get(agent_id)
             if cached is not None and cached.config_revision == revision and not cached._retired:
                 self._last_used[agent_id] = now
+                if connect and cached._client is None:
+                    await cached.connect()
                 return cached
             await self.close_agent_client(agent_id)
 
@@ -487,7 +498,7 @@ class MCPClientManager:
                 candidate = self._clients.get(key)
                 if (
                     candidate is not None
-                    and candidate._client is not None
+                    and _evictable(candidate)
                     and not candidate._active
                     and (
                         len(self._clients) >= self.max_clients or now - self._last_used.get(key, 0) >= self.idle_seconds
@@ -503,7 +514,8 @@ class MCPClientManager:
             self._clients[agent_id] = client
             self._last_used[agent_id] = now
             try:
-                await client.connect()
+                if connect:
+                    await client.connect()
                 return client
             except BaseException:
                 self._clients.pop(agent_id, None)
@@ -668,6 +680,14 @@ async def _disconnect_quietly(client: MCPClient) -> None:
         await client.disconnect()
     except Exception as e:  # noqa: BLE001 - closing must never fail the reply
         logger.warning("Closing an MCP connection failed (%s)", type(e).__name__)
+
+
+def _evictable(client) -> bool:
+    """Connected, or never connected. Not a client whose connection is being opened right now."""
+    if client._client is not None:
+        return True
+    lock = getattr(client, "_connect_lock", None)
+    return isinstance(lock, asyncio.Lock) and not lock.locked()
 
 
 def _config_revision(associations) -> str:

@@ -278,6 +278,8 @@ class _Lifespan:
         self._p("close_llm_client_pool", "src.services.performance.llm_client_pool.close_llm_client_pool")
         # Capture the WS ping-loop coroutine instead of scheduling a real 30s-sleep task.
         self._p("create_task", "asyncio.create_task")
+        self._p("warm_pool", "src.core.database.warm_async_pool", new=AsyncMock(return_value=5))
+        self._p("keep_pool_warm", "src.core.database.keep_async_pool_warm", new=MagicMock())
         return self
 
     def __exit__(self, *exc):
@@ -306,13 +308,15 @@ class TestLifespan:
         async with app_mod.lifespan(MagicMock()):
             env.mocks["setup_logging"].assert_called_once()
             env.mocks["init_db"].assert_called_once()
-            env.session.execute.assert_awaited_once()
+            env.mocks["warm_pool"].assert_awaited_once()
             env.redis.keys.assert_awaited_once_with("conversation_lane:*")
             env.redis.delete.assert_awaited_once_with("conversation_lane:1", "conversation_lane:2")
             env.mocks["setup_agent_trace"].assert_awaited_once()
             env.mocks["set_encryption_key"].assert_called_once_with(b"enc-key")
             env.connection_manager.start_redis_subscriber.assert_awaited_once()
-            env.mocks["create_task"].assert_called_once()
+            # the task that keeps database connections warm, and the WebSocket ping loop
+            assert env.mocks["create_task"].call_count == 2
+            env.mocks["keep_pool_warm"].assert_called_once_with()
             env.mocks["ws_auth"].assert_called_once()
             env.agent_cache.start_invalidation_subscriber.assert_awaited_once()
             env.mocks["close_db"].assert_not_called()
@@ -362,7 +366,7 @@ class TestLifespan:
 
     async def test_non_critical_startup_failures_do_not_abort(self, lifespan_env):
         env = lifespan_env
-        env.mocks["session_factory"].side_effect = RuntimeError("db down")
+        env.mocks["warm_pool"].side_effect = RuntimeError("db down")
         env.mocks["get_redis_async"].side_effect = RuntimeError("redis down")
         env.mocks["setup_agent_trace"].side_effect = RuntimeError("es down")
         env.connection_manager.start_redis_subscriber.side_effect = RuntimeError("ws down")

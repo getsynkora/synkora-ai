@@ -1,3 +1,5 @@
+import os
+
 """
 Unit tests for ElasticsearchService.
 
@@ -96,7 +98,12 @@ class TestElasticsearchServiceInit:
 
     def test_no_auth_when_no_credentials(self):
         config = {"host": "localhost", "port": 9200, "connection_params": {}}
-        with patch("src.services.search.elasticsearch_service.AsyncElasticsearch") as mock_cls:
+        # The service falls back to ELASTICSEARCH_PASSWORD; another test or a local .env may have set it
+        with (
+            patch.dict("os.environ"),
+            patch("src.services.search.elasticsearch_service.AsyncElasticsearch") as mock_cls,
+        ):
+            os.environ.pop("ELASTICSEARCH_PASSWORD", None)
             mock_cls.return_value = AsyncMock()
             ElasticsearchService(config)
 

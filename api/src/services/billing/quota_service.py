@@ -171,11 +171,27 @@ class QuotaService:
             period_end=period[1],
         )
 
+    async def precheck(self, tenant_id: uuid.UUID, pool_key: str | None) -> tuple[list[str] | None, PoolStatus | None]:
+        """Both answers the chat pre-check needs, from one read of the tenant's plan: the pools the plan offers
+        when this agent matches none of them (else None), and the matching pool's usage (None if not metered)."""
+        active = await self._active_plan(tenant_id)
+        if not active:
+            return None, None
+        available = self.unassigned_pools(active[1], pool_key)
+        if available is not None:
+            return available, None
+        return None, await self._pool_status(tenant_id, pool_key, active)
+
     async def get_pool_status(self, tenant_id: uuid.UUID, pool_key: str | None) -> PoolStatus | None:
         """Return the pool's usage this period, or None if the plan does not meter this pool."""
         active = await self._active_plan(tenant_id)
         if not active:
             return None
+        return await self._pool_status(tenant_id, pool_key, active)
+
+    async def _pool_status(
+        self, tenant_id: uuid.UUID, pool_key: str | None, active: tuple[TenantSubscription, SubscriptionPlan]
+    ) -> PoolStatus | None:
         subscription, plan = active
         pool = self._find_pool(plan.quota_pools, pool_key)
         if pool is None:

@@ -42,6 +42,19 @@ def _fire_and_forget(coro) -> None:
     task.add_done_callback(_background_tasks.discard)
 
 
+def _start_lookup(coro) -> asyncio.Task:
+    """Start a read from Slack now and collect its result later with ``await``.
+
+    If the handler returns before collecting it (a declined or ignored message), the lookup just finishes and its
+    result, or its error, is dropped.
+    """
+    task = asyncio.create_task(coro)
+    _background_tasks.add(task)
+    task.add_done_callback(_background_tasks.discard)
+    task.add_done_callback(lambda t: t.cancelled() or t.exception())  # an uncollected error is not a warning
+    return task
+
+
 def _to_tool_status(description: str) -> str:
     """
     Convert a tool-call description into natural Slack assistant status text.
@@ -140,6 +153,10 @@ class SlackMessageHandler:
             # Block Slack Connect (externally-shared) channels unless explicitly allowed.
             # is_ext_shared = true external company; is_org_shared = same Enterprise Grid
             # org (not external) and must NOT be blocked.
+            # The sender's name is looked up at the same time as the channel check: both are single reads from
+            # Slack, and one after the other they each put a Slack round trip in front of the agent.
+            user_info_lookup = _start_lookup(client.users_info(user=user_id))
+
             channel_info: Any = None
             try:
                 channel_info = await client.conversations_info(channel=channel_id)
@@ -168,6 +185,10 @@ class SlackMessageHandler:
                         thread_ts=thread_ts or message_ts,
                     )
                 return decline_msg
+
+            # The channel may be answered in: read its recent messages now, while the checks and database work
+            # below run, instead of as one more Slack round trip right before the agent starts.
+            thread_context_lookup = _start_lookup(self._fetch_thread_context(client, channel_id, thread_ts, message_ts))
 
             # Feedback: intercept 👍/👎 as per-message satisfaction signal
             _stripped = text.strip()
@@ -276,7 +297,7 @@ class SlackMessageHandler:
             # Fetch user info (channel_info was already fetched above for the
             # external-share check, so only one call is needed here now).
             try:
-                user_info = await client.users_info(user=user_id)
+                user_info = await user_info_lookup
                 user_name = user_info["user"]["real_name"] or user_info["user"]["name"]
             except Exception as e:
                 logger.warning(f"Could not fetch user info for {user_id}: {e}. Missing users:read scope?")
@@ -367,11 +388,14 @@ class SlackMessageHandler:
                 "original_text": text,
             }
 
-            # Acknowledge receipt immediately, before any agent work starts.
-            try:
-                await client.reactions_add(channel=channel_id, timestamp=message_ts, name="eyes")
-            except SlackApiError as e:
-                logger.debug(f"Could not add eyes reaction: {e}")
+            # Acknowledge receipt immediately. The request goes out now; the agent does not wait for Slack's answer.
+            async def _acknowledge() -> None:
+                try:
+                    await client.reactions_add(channel=channel_id, timestamp=message_ts, name="eyes")
+                except SlackApiError as e:
+                    logger.debug(f"Could not add eyes reaction: {e}")
+
+            _fire_and_forget(_acknowledge())
 
             # Show Slack's native "<BotName> is thinking..." status indicator
             # (assistant.threads.setStatus) below the composer while the agent
@@ -398,7 +422,7 @@ class SlackMessageHandler:
             logger.info(f"Loaded {len(conversation_history)} messages from conversation history")
 
             # Fetch Slack thread history to provide full context
-            thread_context = await self._fetch_thread_context(client, channel_id, thread_ts, message_ts)
+            thread_context = await thread_context_lookup
 
             # Merge Slack thread context with database conversation history
             if thread_context and len(thread_context) > len(conversation_history):

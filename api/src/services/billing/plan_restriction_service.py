@@ -69,11 +69,19 @@ class PlanRestrictionService:
         self.db = db
 
     async def get_tenant_subscription(self, tenant_id: UUID) -> TenantSubscription | None:
-        """Get the tenant's subscription record (any status)"""
+        """The tenant's subscription record: the newest active one, otherwise the newest of any status.
+
+        A tenant can hold more than one row. Reading them all and expecting one made every chat of such a tenant
+        fail with BILLING_UNAVAILABLE.
+        """
         result = await self.db.execute(
             select(TenantSubscription)
             .where(TenantSubscription.tenant_id == tenant_id)
-            .order_by(TenantSubscription.created_at.desc())
+            .order_by(
+                (TenantSubscription.status == SubscriptionStatus.ACTIVE).desc(),
+                TenantSubscription.created_at.desc(),
+            )
+            .limit(1)
         )
         return result.scalar_one_or_none()
 

@@ -221,24 +221,31 @@ class EnhancedRAGService:
         all_results: list[RAGResult] = []
         total_retrieved = 0
 
-        for agent_kb in knowledge_bases:
-            kb = agent_kb.knowledge_base
-            try:
-                kb_results = await self._retrieve_from_kb(
+        # The knowledge bases are independent, so they are searched at the same time; results keep the order
+        # of the knowledge bases.
+        per_kb = await asyncio.gather(
+            *(
+                self._retrieve_from_kb(
                     query=query,
                     query_variations=query_variations,
-                    kb=kb,
+                    kb=agent_kb.knowledge_base,
                     agent_kb=agent_kb,
                     embedding_service=embedding_service,
                     vector_db_pool=vector_db_pool,
                     config=config,
                 )
-                all_results.extend(kb_results)
-                total_retrieved += len(kb_results)
-                logger.info(f"Retrieved {len(kb_results)} results from KB '{kb.name}'")
-            except Exception as e:
-                logger.error(f"Error retrieving from KB {kb.id}: {e}")
+                for agent_kb in knowledge_bases
+            ),
+            return_exceptions=True,
+        )
+        for agent_kb, kb_results in zip(knowledge_bases, per_kb, strict=True):
+            kb = agent_kb.knowledge_base
+            if isinstance(kb_results, BaseException):
+                logger.error(f"Error retrieving from KB {kb.id}: {kb_results}")
                 continue
+            all_results.extend(kb_results)
+            total_retrieved += len(kb_results)
+            logger.info(f"Retrieved {len(kb_results)} results from KB '{kb.name}'")
 
         # Deduplicate results
         if config.deduplicate_results and len(all_results) > 1:
@@ -358,17 +365,22 @@ class EnhancedRAGService:
                     if r.score >= min_score
                 ]
             else:
-                with vector_db_pool.get_connection(
-                    provider_type=kb.vector_db_provider,
-                    config=vector_db_config,
-                ) as vector_db:
-                    vector_results = vector_db.search(
-                        collection_name=collection_name,
-                        namespace=namespace,
-                        query_vector=query_embedding,
-                        limit=max_results,
-                        score_threshold=min_score,
-                    )
+                # The vector store client is synchronous: on the event loop its network call would freeze every
+                # other request in this worker until it returned, so it runs in a worker thread.
+                def _search(query_vector=query_embedding) -> list[dict]:
+                    with vector_db_pool.get_connection(
+                        provider_type=kb.vector_db_provider,
+                        config=vector_db_config,
+                    ) as vector_db:
+                        return vector_db.search(
+                            collection_name=collection_name,
+                            namespace=namespace,
+                            query_vector=query_vector,
+                            limit=max_results,
+                            score_threshold=min_score,
+                        )
+
+                vector_results = await asyncio.to_thread(_search)
             results_by_variation[variation] = vector_results
 
         # Merge results from all variations using RRF
@@ -519,7 +531,9 @@ class EnhancedRAGService:
         ]
 
         try:
-            reranked = reranker.rerank(
+            # Synchronous call to the reranking service: off the event loop for the same reason as the search
+            reranked = await asyncio.to_thread(
+                reranker.rerank,
                 query=query,
                 results=rerank_input,
                 top_k=config.rerank_top_k,

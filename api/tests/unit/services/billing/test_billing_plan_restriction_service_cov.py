@@ -1,5 +1,6 @@
 """Additional unit tests for PlanRestrictionService: validity checks, per-resource limits and enforcement."""
 
+import uuid
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -274,3 +275,22 @@ class TestConversationAndMessageLimits:
         service.get_message_limit = AsyncMock(return_value=100)
         with pytest.raises(MessageLimitExceededError, match="allows 100 messages per conversation"):
             await service.enforce_message_limit(TENANT, uuid4())
+
+
+class TestTenantWithTwoSubscriptionRows:
+    """A second subscription row must not take the tenant's chat down."""
+
+    async def test_the_lookup_asks_for_one_row_newest_active_first(self):
+        from sqlalchemy.dialects import postgresql
+
+        from src.services.billing.plan_restriction_service import PlanRestrictionService
+
+        db = MagicMock()
+        db.execute = AsyncMock(return_value=MagicMock(scalar_one_or_none=MagicMock(return_value="row")))
+
+        assert await PlanRestrictionService(db).get_tenant_subscription(uuid.uuid4()) == "row"
+
+        sql = str(db.execute.await_args.args[0].compile(dialect=postgresql.dialect()))
+        order = sql[sql.index("ORDER BY") :]
+        assert "LIMIT" in order
+        assert order.index("status") < order.index("created_at")

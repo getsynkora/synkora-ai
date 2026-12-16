@@ -134,7 +134,7 @@ class TestModuleHelpers:
         session = MagicMock()
         session.scalar = AsyncMock(return_value=True)
         assert await mod._chat_paused(None) is False
-        with patch.object(mod, "get_async_session_factory", return_value=_session_factory(session)):
+        with patch.object(mod, "get_async_read_session_factory", return_value=_session_factory(session)):
             assert await mod._chat_paused(TENANT_ID) is True
             session.scalar.return_value = None
             assert await mod._chat_paused(TENANT_ID) is False
@@ -233,14 +233,15 @@ class TestLoadAgentResources:
             SimpleNamespace(sub_agent=SimpleNamespace(slug=None, agent_name="writer", description=None)),
         ]
         db = MagicMock()
-        db.execute = AsyncMock(side_effect=[_scalars([kb]), _scalars([tool])])
-        sub_session = MagicMock()
-        sub_session.execute = AsyncMock(return_value=_scalars(rels))
+        db.execute = AsyncMock(side_effect=[_scalars([kb]), _scalars([tool]), _scalars(rels)])
         registry.load_agent_mcp_tools.return_value = ["mcp_search"]
         shared_state = {"k": "v"}
         spawn = AsyncMock(return_value={"success": True})
+        # Everything loads on the session the chat already holds. A second session here made each chat hold one
+        # connection while waiting for another, which stalls every chat once the pool is that busy.
+        other_sessions = MagicMock()
         with (
-            patch("src.core.database.get_async_session_factory", return_value=_session_factory(sub_session)),
+            patch("src.core.database.get_async_session_factory", other_sessions),
             patch("src.services.agents.internal_tools.spawn_agent_tool.internal_spawn_agent", spawn),
         ):
             kbs, tools, names = await service._load_agent_resources(_db_agent(), db, shared_state=shared_state)
@@ -253,10 +254,10 @@ class TestLoadAgentResources:
         assert kbs == [kb]
         assert tools == [tool]
         assert sorted(names) == ["delegate_to_security_reviewer", "delegate_to_writer", "mcp_search"]
-        registry.load_agent_mcp_tools.assert_awaited_once_with(
-            agent_id=str(AGENT_ID), db=sub_session, shared_state=shared_state
-        )
-        registry.load_agent_custom_tools.assert_awaited_once_with(agent_id=str(AGENT_ID), db=sub_session)
+        registry.load_agent_mcp_tools.assert_awaited_once_with(agent_id=str(AGENT_ID), db=db, shared_state=shared_state)
+        # the tool rows read above are handed on, so the loader does not read them again
+        registry.load_agent_custom_tools.assert_awaited_once_with(agent_id=str(AGENT_ID), db=db, agent_tools=[tool])
+        other_sessions.return_value.assert_not_called()
         reviewer = registered["delegate_to_security_reviewer"]
         assert reviewer["description"] == "Delegate a task to the Sec specialist agent. Audits"
         assert reviewer["parameters"]["required"] == ["task_description"]
@@ -847,6 +848,20 @@ class TestStreamWithTools:
         assert state.assistant_chunks == ["Done."]
         assert state.first_token_time is not None
 
+    async def test_a_callers_session_is_not_used_for_the_compute_lookup(self, service, registry):
+        """The bot channels pass their own session. Reading on it here reopened its transaction right before the
+        model call, so its connection stayed checked out for the whole answer."""
+        caller_db = MagicMock()
+        read_session = MagicMock()
+        with patch.object(mod, "get_async_read_session_factory", return_value=_session_factory(read_session)):
+            await self._run(
+                service, [], db_agent=_db_agent(), compute_session=MagicMock(close=AsyncMock()), db=caller_db
+            )
+        assert self.build_compute.await_args.args == (AGENT_ID, read_session)
+        runtime = self.handler_cls.call_args.kwargs["runtime_context"]
+        assert runtime.db_session is caller_db
+        assert runtime.db_session_factory is None
+
     async def test_runtime_context_and_agentic_config(self, service, registry):
         compute = MagicMock()
         compute.close = AsyncMock(side_effect=RuntimeError("already closed"))
@@ -854,7 +869,11 @@ class TestStreamWithTools:
         caller_tenant = uuid.uuid4()
         user_id = uuid.uuid4()
         db_agent = _db_agent(agent_metadata={"agentic_config": {"max_iterations": 3, "parallel_tools": False}})
-        with patch.object(mod, "get_async_session_factory", return_value=_session_factory(session)) as get_factory:
+        with (
+            patch.object(mod, "get_async_session_factory", return_value=_session_factory(MagicMock())) as get_factory,
+            # the compute lookup is a single read, on a session that opens no transaction
+            patch.object(mod, "get_async_read_session_factory", return_value=_session_factory(session)),
+        ):
             out, _, handler = await self._run(
                 service,
                 [],

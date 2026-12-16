@@ -11,6 +11,7 @@ import asyncio
 import logging
 import random
 import time
+import weakref
 from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
@@ -30,6 +31,9 @@ from .health_server import HealthServer
 from .redis_state import BotEvent, BotEventType, BotRedisState, BotType
 
 logger = logging.getLogger(__name__)
+
+# How many Telegram updates one polling bot handles at the same time.
+TELEGRAM_CONCURRENT_UPDATES = 32
 
 
 class BotWorker:
@@ -478,7 +482,10 @@ class BotWorker:
             bot_token = decrypt_value(telegram_bot.bot_token)
 
             # Create application
-            application = Application.builder().token(bot_token).build()
+            # The library handles one update at a time unless told otherwise, so every user of a bot waited for
+            # the reply to whoever wrote before them. Each handler below opens its own database session, and
+            # messages from one chat still run in order (see _register_telegram_handlers).
+            application = Application.builder().token(bot_token).concurrent_updates(TELEGRAM_CONCURRENT_UPDATES).build()
 
             # Register handlers
             self._register_telegram_handlers(application, telegram_bot)
@@ -810,8 +817,22 @@ class BotWorker:
                     context=context,
                 )
 
-        application.add_handler(CommandHandler("start", handle_start))
-        application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message))
+        # Different chats are answered side by side; two messages from the same chat keep their order.
+        chat_locks: weakref.WeakValueDictionary[int, asyncio.Lock] = weakref.WeakValueDictionary()
+
+        def one_at_a_time_per_chat(handler):
+            async def run(update: Update, context: ContextTypes.DEFAULT_TYPE):
+                chat_id = update.effective_chat.id if update.effective_chat else 0
+                lock = chat_locks.get(chat_id)
+                if lock is None:
+                    lock = chat_locks[chat_id] = asyncio.Lock()
+                async with lock:
+                    await handler(update, context)
+
+            return run
+
+        application.add_handler(CommandHandler("start", one_at_a_time_per_chat(handle_start)))
+        application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, one_at_a_time_per_chat(handle_message)))
 
     async def _stop_bot(self, bot_id: str) -> bool:
         """Stop a specific bot connection.

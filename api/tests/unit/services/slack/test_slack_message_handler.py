@@ -1,5 +1,6 @@
 """Tests for SlackMessageHandler externally-shared-channel blocking."""
 
+import asyncio
 import json
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
@@ -256,6 +257,7 @@ class TestAckReactionAndThinkingStatus:
                 say=AsyncMock(),
             )
 
+        await asyncio.sleep(0)  # the acknowledgement is sent without the agent waiting for it
         mock_client.reactions_add.assert_called_once_with(channel="C123", timestamp="123.456", name="eyes")
         mock_client.api_call.assert_called_once()
         assert mock_client.api_call.call_args.kwargs["api_method"] == "assistant.threads.setStatus"
@@ -617,3 +619,65 @@ class TestPostVideo:
         await handler._post_video(client=mock_client, channel_id="C1", thread_ts=None, video={"bogus": "data"})
 
         mock_client.chat_postMessage.assert_not_called()
+
+
+class TestSlackLookupsRunTogether:
+    """Independent reads from Slack must not queue one behind another in front of the agent."""
+
+    @pytest.mark.asyncio
+    async def test_the_senders_name_is_looked_up_while_the_channel_is_checked(
+        self, handler, mock_slack_bot, mock_client, mock_db_session
+    ):
+        in_flight = {"now": 0, "most": 0}
+
+        async def slow(result):
+            in_flight["now"] += 1
+            in_flight["most"] = max(in_flight["most"], in_flight["now"])
+            await asyncio.sleep(0.02)
+            in_flight["now"] -= 1
+            return result
+
+        async def channel_info(**_):
+            return await slow({"channel": {"is_ext_shared": False, "is_org_shared": False}})
+
+        async def user_info(**_):
+            return await slow({"user": {"real_name": "Ann", "name": "ann"}})
+
+        mock_client.conversations_info = channel_info
+        mock_client.users_info = user_info
+        handler._get_or_create_conversation = AsyncMock(side_effect=RuntimeError("stop-here"))
+
+        await handler.handle_message(
+            slack_bot=mock_slack_bot,
+            channel_id="C123",
+            user_id="U123",
+            text="hello",
+            message_ts="123.456",
+            thread_ts=None,
+            client=mock_client,
+            say=AsyncMock(),
+        )
+        await asyncio.sleep(0.05)
+
+        assert in_flight["most"] == 2
+
+    @pytest.mark.asyncio
+    async def test_a_declined_channel_is_never_read(self, handler, mock_slack_bot, mock_client):
+        """The channel's history is only fetched once the external-share check has let the message through."""
+        mock_slack_bot.allow_external_shared_channels = False
+        mock_client.conversations_info = AsyncMock(return_value={"channel": {"is_ext_shared": True}})
+        handler._fetch_thread_context = AsyncMock(return_value=[])
+
+        await handler.handle_message(
+            slack_bot=mock_slack_bot,
+            channel_id="C123",
+            user_id="U123",
+            text="hello",
+            message_ts="123.456",
+            thread_ts=None,
+            client=mock_client,
+            say=AsyncMock(),
+        )
+        await asyncio.sleep(0)
+
+        handler._fetch_thread_context.assert_not_called()

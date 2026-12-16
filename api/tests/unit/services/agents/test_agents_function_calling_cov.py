@@ -887,16 +887,30 @@ class TestGenerateAnthropic:
         assert kwargs["timeout"] == 300
         assert kwargs["max_tokens"] == 4096  # capped for tool detection
         assert kwargs["system"] == [{"type": "text", "text": "SYS", "cache_control": {"type": "ephemeral"}}]
-        assert kwargs["extra_headers"] == {"anthropic-beta": "prompt-caching-2024-07-31"}
+        assert "extra_headers" not in kwargs  # prompt caching needs no beta header
         # Stable (always-included) tools are moved first and carry the breakpoint.
         assert [t["name"] for t in kwargs["tools"]] == ["internal_search_available_tools", "test_tool"]
         assert kwargs["tools"][0]["cache_control"] == {"type": "ephemeral"}
         assert "cache_control" not in kwargs["tools"][1]
-        assert kwargs["messages"][1] == {
-            "role": "assistant",
-            "content": [{"type": "text", "text": "a1", "cache_control": {"type": "ephemeral"}}],
+        # The mark is on the end of the conversation, so the next call reads all of this back
+        assert kwargs["messages"][1] == {"role": "assistant", "content": "a1"}
+        assert kwargs["messages"][2] == {
+            "role": "user",
+            "content": [{"type": "text", "text": "q2", "cache_control": {"type": "ephemeral"}}],
         }
-        assert kwargs["messages"][2] == {"role": "user", "content": "q2"}
+
+    async def test_native_cacheable_model_splits_the_system_prompt_at_its_unchanging_part(self, handler, llm_client):
+        handler.provider = "anthropic"
+        llm_client.config.model_name = "claude-fable-5-2"
+        llm_client._client.messages.create = AsyncMock(return_value="resp")
+        handler.stable_system_prefix = "S"
+
+        await handler._generate_anthropic_with_tools(self.HISTORY, 0.2, 100)
+
+        assert llm_client._client.messages.create.await_args.kwargs["system"] == [
+            {"type": "text", "text": "S", "cache_control": {"type": "ephemeral"}},
+            {"type": "text", "text": "YS"},
+        ]
 
     async def test_native_cacheable_without_stable_tools_caches_last_tool(self, handler, llm_client):
         handler.provider = "anthropic"
@@ -909,7 +923,9 @@ class TestGenerateAnthropic:
         assert kwargs["max_tokens"] == 100
         assert "system" not in kwargs
         assert kwargs["tools"][-1]["cache_control"] == {"type": "ephemeral"}
-        assert kwargs["messages"] == [{"role": "user", "content": "q"}]
+        assert kwargs["messages"] == [
+            {"role": "user", "content": [{"type": "text", "text": "q", "cache_control": {"type": "ephemeral"}}]}
+        ]
 
     async def test_native_non_cacheable_model_sends_plain_system_prompt(self, handler, llm_client):
         handler.provider = "anthropic"
@@ -928,7 +944,7 @@ class TestGenerateAnthropic:
         handler.provider = "anthropic"
         llm_client.config.model_name = "claude-opus-4"
         llm_client._client.messages.create = AsyncMock(return_value="resp")
-        odd_messages = ["not-a-dict", {"role": "user", "content": "q"}]
+        odd_messages = [{"role": "user", "content": "q"}, "not-a-dict"]
         handler._convert_history_to_anthropic_format = MagicMock(return_value=odd_messages)
 
         with patch.dict("sys.modules", {"src.services.agents.tool_filter": None}):
