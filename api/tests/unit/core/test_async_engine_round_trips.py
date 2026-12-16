@@ -134,6 +134,15 @@ async def test_warming_opens_every_connection_the_pool_keeps(monkeypatch):
     assert len(calls) == 5
 
 
+async def test_a_large_pool_is_not_held_open_in_full(monkeypatch):
+    """pool_size is headroom for bursts; every process holding all of it open exhausts the database's connections."""
+    calls = []
+    monkeypatch.setattr(database, "get_async_engine", lambda: SimpleNamespace(pool=SimpleNamespace(size=lambda: 30)))
+    monkeypatch.setattr(database, "get_async_read_session_factory", lambda: lambda: _Session(calls))
+    assert await database.warm_async_pool() == 5
+    assert len(calls) == 5
+
+
 async def test_warming_never_raises_when_the_database_is_unreachable(monkeypatch):
     calls = []
     monkeypatch.setattr(database, "get_async_engine", lambda: SimpleNamespace(pool=SimpleNamespace(size=lambda: 3)))

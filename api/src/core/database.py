@@ -228,6 +228,10 @@ def _ping(dbapi_connection, dialect) -> bool:
     return True
 
 
+# How many connections each process opens ahead of use and keeps warm; the rest of the pool opens on demand.
+_WARM_CONNECTIONS = 5
+
+
 async def warm_async_pool() -> int:
     """
     Open the pool's connections ahead of the requests that need them. Returns how many answered.
@@ -240,6 +244,9 @@ async def warm_async_pool() -> int:
     size = pool.size() if hasattr(pool, "size") else 0
     if size <= 0:  # NullPool (tests): nothing is kept
         return 0
+    # A large pool is headroom for bursts, not a number of connections to hold open: with pool_size=30, two pods
+    # and two workers each, warming all of it kept 120 connections open on the database at all times.
+    size = min(size, _WARM_CONNECTIONS)
 
     async def _one() -> bool:
         try:
