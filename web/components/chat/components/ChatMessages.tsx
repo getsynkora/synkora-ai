@@ -4,7 +4,26 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { cn } from '@/lib/utils'
 import { Attachment, FormDefinition, Message, SuggestionPrompt } from '../types'
 import { ChatMessage } from './ChatMessage'
-import { BarChart3, Lightbulb, LucideIcon, MessageSquare, PenLine, Search, Sparkles } from 'lucide-react'
+import {
+  BarChart3,
+  Building2,
+  Car,
+  CircleHelp,
+  Coins,
+  Lightbulb,
+  LucideIcon,
+  Map as MapIcon,
+  MapPin,
+  MessageSquare,
+  Navigation,
+  PenLine,
+  Search,
+  Settings,
+  Sparkles,
+  User,
+  Users,
+  Wallet,
+} from 'lucide-react'
 import { useTranslations } from 'next-intl'
 
 interface ChatConfig {
@@ -231,18 +250,9 @@ function EmptyState({ suggestionPrompts = [], onSuggestionClick, chatConfig }: E
     if (iconName.length <= 4 && /\p{Emoji}/u.test(iconName)) {
       return <span className="text-2xl">{iconName}</span>
     }
-    switch (iconName.toLowerCase()) {
-      case 'sparkles':
-        return <Sparkles size={22} />
-      case 'message':
-      case 'messagesquare':
-        return <MessageSquare size={22} />
-      case 'lightbulb':
-      case 'bulb':
-        return <Lightbulb size={22} />
-      default:
-        return <span className="text-2xl">{iconName}</span>
-    }
+    // A name the chat does not know gets the default icon; printing the name put words like "wallet" in the card.
+    const Icon = SUGGESTION_ICONS[iconName.toLowerCase()] ?? Sparkles
+    return <Icon size={22} />
   }
 
   return (
@@ -330,6 +340,37 @@ function EmptyState({ suggestionPrompts = [], onSuggestionClick, chatConfig }: E
       )}
     </div>
   )
+}
+
+// Icon names an agent's suggestion prompts may use: the widget's set (public/widget.js AI_ICON_PATHS and
+// AI_ICON_ALIASES) plus the names this chat already knew.
+export const SUGGESTION_ICONS: Record<string, LucideIcon> = {
+  sparkles: Sparkles,
+  message: MessageSquare,
+  messagesquare: MessageSquare,
+  lightbulb: Lightbulb,
+  bulb: Lightbulb,
+  settings: Settings,
+  setup: Settings,
+  search: Search,
+  find: Search,
+  chart: BarChart3,
+  analyze: BarChart3,
+  building: Building2,
+  fleet: Building2,
+  car: Car,
+  vehicle: Car,
+  coins: Coins,
+  pricing: Coins,
+  pin: MapPin,
+  users: Users,
+  team: Users,
+  user: User,
+  wallet: Wallet,
+  payment: Wallet,
+  navigation: Navigation,
+  map: MapIcon,
+  help: CircleHelp,
 }
 
 interface SuggestionCardProps {
