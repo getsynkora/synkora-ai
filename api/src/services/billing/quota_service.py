@@ -75,11 +75,83 @@ class ReserveResult(StrEnum):
     INACTIVE = "inactive"  # the tenant's subscription is suspended, cancelled or expired; nothing was taken
 
 
+_INACTIVE_STATUSES = (SubscriptionStatus.SUSPENDED, SubscriptionStatus.CANCELLED, SubscriptionStatus.EXPIRED)
+
+
+@dataclass(frozen=True)
+class SubscriptionFacts:
+    """The subscription fields billing decisions read, as plain values (not tied to a database session)."""
+
+    status: SubscriptionStatus
+    current_period_start: datetime | None
+    current_period_end: datetime | None
+
+
+@dataclass(frozen=True)
+class PlanFacts:
+    quota_pools: list[dict] | None
+
+
+@dataclass(frozen=True)
+class TenantPlans:
+    """
+    A tenant's subscriptions with their plans, newest first, from one read.
+
+    A chat asks four things of the subscription table: is the subscription valid, which plan meters this agent,
+    how much of its pool is used, and may a unit be reserved. Each answer is a pick from the same few rows, so they
+    are read once (``QuotaService.load_plans``) and passed along instead of queried four times.
+    """
+
+    rows: tuple[tuple[SubscriptionFacts, PlanFacts | None], ...] = ()
+
+    @property
+    def active(self) -> tuple[SubscriptionFacts, PlanFacts] | None:
+        """The newest active or trial subscription that has a plan."""
+        for subscription, plan in self.rows:
+            if plan is not None and subscription.status in (SubscriptionStatus.ACTIVE, SubscriptionStatus.TRIAL):
+                return subscription, plan
+        return None
+
+    @property
+    def current(self) -> SubscriptionFacts | None:
+        """The subscription validity is judged on: the newest active one, otherwise the newest of any status.
+        The same pick as ``PlanRestrictionService.get_tenant_subscription``."""
+        for subscription, _plan in self.rows:
+            if subscription.status == SubscriptionStatus.ACTIVE:
+                return subscription
+        return self.rows[0][0] if self.rows else None
+
+    @property
+    def has_inactive(self) -> bool:
+        """True when the newest subscription is suspended, cancelled or expired."""
+        return bool(self.rows) and self.rows[0][0].status in _INACTIVE_STATUSES
+
+
 class QuotaService:
     """Reads plan quota pools and records usage against them."""
 
     def __init__(self, db: AsyncSession):
         self.db = db
+
+    async def load_plans(self, tenant_id: uuid.UUID) -> TenantPlans:
+        result = await self.db.execute(
+            select(
+                TenantSubscription.status,
+                TenantSubscription.current_period_start,
+                TenantSubscription.current_period_end,
+                SubscriptionPlan.id,
+                SubscriptionPlan.quota_pools,
+            )
+            .outerjoin(SubscriptionPlan, SubscriptionPlan.id == TenantSubscription.plan_id)
+            .where(TenantSubscription.tenant_id == tenant_id)
+            .order_by(TenantSubscription.created_at.desc())
+        )
+        return TenantPlans(
+            rows=tuple(
+                (SubscriptionFacts(status, start, end), PlanFacts(pools) if plan_id is not None else None)
+                for status, start, end, plan_id, pools in result.all()
+            )
+        )
 
     async def _active_plan(self, tenant_id: uuid.UUID) -> tuple[TenantSubscription, SubscriptionPlan] | None:
         result = await self.db.execute(
@@ -125,10 +197,10 @@ class QuotaService:
             .order_by(TenantSubscription.created_at.desc())
             .limit(1)
         )
-        return status in (SubscriptionStatus.SUSPENDED, SubscriptionStatus.CANCELLED, SubscriptionStatus.EXPIRED)
+        return status in _INACTIVE_STATUSES
 
     @staticmethod
-    def _period(subscription: TenantSubscription) -> tuple[datetime, datetime]:
+    def _period(subscription: TenantSubscription | SubscriptionFacts) -> tuple[datetime, datetime]:
         start = subscription.current_period_start
         end = subscription.current_period_end
         if start is None:
@@ -148,7 +220,7 @@ class QuotaService:
                 return pool
         return None
 
-    def unassigned_pools(self, plan: SubscriptionPlan, pool_key: str | None) -> list[str] | None:
+    def unassigned_pools(self, plan: SubscriptionPlan | PlanFacts, pool_key: str | None) -> list[str] | None:
         """The plan's pool keys when it has pools but none matches ``pool_key``; otherwise None."""
         pools = plan.quota_pools or []
         if pools and self._find_pool(pools, pool_key) is None:
@@ -171,10 +243,13 @@ class QuotaService:
             period_end=period[1],
         )
 
-    async def precheck(self, tenant_id: uuid.UUID, pool_key: str | None) -> tuple[list[str] | None, PoolStatus | None]:
+    async def precheck(
+        self, tenant_id: uuid.UUID, pool_key: str | None, plans: TenantPlans | None = None
+    ) -> tuple[list[str] | None, PoolStatus | None]:
         """Both answers the chat pre-check needs, from one read of the tenant's plan: the pools the plan offers
-        when this agent matches none of them (else None), and the matching pool's usage (None if not metered)."""
-        active = await self._active_plan(tenant_id)
+        when this agent matches none of them (else None), and the matching pool's usage (None if not metered).
+        ``plans`` is that read when the caller already has it."""
+        active = plans.active if plans is not None else await self._active_plan(tenant_id)
         if not active:
             return None, None
         available = self.unassigned_pools(active[1], pool_key)
@@ -190,7 +265,10 @@ class QuotaService:
         return await self._pool_status(tenant_id, pool_key, active)
 
     async def _pool_status(
-        self, tenant_id: uuid.UUID, pool_key: str | None, active: tuple[TenantSubscription, SubscriptionPlan]
+        self,
+        tenant_id: uuid.UUID,
+        pool_key: str | None,
+        active: tuple[TenantSubscription | SubscriptionFacts, SubscriptionPlan | PlanFacts],
     ) -> PoolStatus | None:
         subscription, plan = active
         pool = self._find_pool(plan.quota_pools, pool_key)
@@ -352,6 +430,7 @@ class QuotaService:
         idempotency_key: str,
         amount: int = 1,
         agent_id: uuid.UUID | None = None,
+        plans: TenantPlans | None = None,
     ) -> ReserveResult:
         """
         Take ``amount`` units before the work starts, never going past the pool's limit.
@@ -359,16 +438,16 @@ class QuotaService:
         The increment is a single conditional UPDATE (``used + amount <= limit``), so
         concurrent requests are serialised by the row lock and the limit holds exactly.
         Call ``release`` with the same key if the work does not complete.
+
+        ``plans`` is the tenant's subscriptions when the billing gate of this same run just read them; the limit
+        itself is still enforced by the UPDATE, whatever was read.
         """
-        active = await self._active_plan(tenant_id)
+        active = plans.active if plans is not None else await self._active_plan(tenant_id)
         if not active:
             # Every chat path reserves here, including bots, widgets and the scheduler that run no pre-check, so a
             # suspended, cancelled or expired subscription is refused here rather than served on credits.
-            return (
-                ReserveResult.INACTIVE
-                if await self._has_inactive_subscription(tenant_id)
-                else ReserveResult.NOT_METERED
-            )
+            inactive = plans.has_inactive if plans is not None else await self._has_inactive_subscription(tenant_id)
+            return ReserveResult.INACTIVE if inactive else ReserveResult.NOT_METERED
         subscription, plan = active
         pool = self._find_pool(plan.quota_pools, pool_key)
         if pool is None:

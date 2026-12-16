@@ -281,6 +281,7 @@ async def chat_stream(
     # BILLING: Validate billing requirements before processing chat
     # True only once the pre-check below has run and passed; otherwise the stream runs the check itself.
     billing_prechecked = False
+    billing_plans = None
     billing_service = None
     try:
         from src.helpers.chat_helpers import validate_conversation_id
@@ -348,6 +349,7 @@ async def chat_stream(
                     },
                 )
             billing_prechecked = True
+            billing_plans = billing_service.known_plans(tenant_id)
     except HTTPException:
         raise
     except Exception as e:
@@ -459,6 +461,7 @@ async def chat_stream(
             voice_mode=request.voice_mode,
             language=request.language,
             billing_prechecked=billing_prechecked,
+            billing_plans=billing_plans,
         ),
         media_type="text/event-stream",
         headers={
@@ -575,6 +578,7 @@ async def _ws_chat_pipeline(
     # ── Billing validation ───────────────────────────────────────────────────
     # True only once the pre-check below has run and passed; otherwise the stream runs the check itself.
     billing_prechecked = False
+    billing_plans = None
     billing_service = None
     try:
         from src.services.billing import ChatBillingService
@@ -628,6 +632,7 @@ async def _ws_chat_pipeline(
                 )
                 return
             billing_prechecked = True
+            billing_plans = billing_service.known_plans(tenant_id)
     except Exception as _billing_err:
         # A billing check that breaks must not turn into free usage: refuse (same behaviour as SSE endpoint)
         logger.error("WS billing validation error, refusing chat: %s", _billing_err)
@@ -715,6 +720,7 @@ async def _ws_chat_pipeline(
         tenant_id=tenant_id,
         language=language,
         billing_prechecked=billing_prechecked,
+        billing_plans=billing_plans,
     ):
         # sse_frame = "data: {...}\n\n" — strip SSE framing for WebSocket
         json_str = sse_frame.removeprefix("data: ").rstrip("\n")

@@ -3,6 +3,7 @@ Plan Restriction Service - Enforces subscription plan limits
 """
 
 from datetime import UTC, datetime
+from typing import TYPE_CHECKING
 from uuid import UUID
 
 from sqlalchemy import func, select
@@ -24,6 +25,9 @@ from src.models.slack_bot import SlackBot
 from src.models.subscription_plan import PlanTier, SubscriptionPlan
 from src.models.tenant import Tenant, TenantAccountJoin, TenantType
 from src.models.tenant_subscription import SubscriptionStatus, TenantSubscription
+
+if TYPE_CHECKING:
+    from src.services.billing.quota_service import SubscriptionFacts
 
 
 class PlanRestrictionError(Exception):
@@ -90,8 +94,11 @@ class PlanRestrictionService:
         Check if tenant has a valid subscription.
         Raises specific errors for expired, cancelled, or suspended subscriptions.
         """
-        subscription = await self.get_tenant_subscription(tenant_id)
+        self.check_subscription(await self.get_tenant_subscription(tenant_id))
 
+    @staticmethod
+    def check_subscription(subscription: "TenantSubscription | SubscriptionFacts | None") -> None:
+        """The validity rules themselves, for a caller that already holds the tenant's subscription."""
         if not subscription:
             # No subscription record - will use FREE plan, which is valid
             return

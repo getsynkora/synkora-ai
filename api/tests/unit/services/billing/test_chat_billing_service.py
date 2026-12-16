@@ -5,7 +5,7 @@ Tests billing validation for chat and conversation operations.
 """
 
 import uuid
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -17,6 +17,7 @@ from src.services.billing.chat_billing_service import (
     ChatBillingService,
 )
 from src.services.billing.credit_hold_service import HoldDecision
+from src.services.billing.quota_service import TenantPlans
 
 
 class TestBillingErrorCode:
@@ -108,12 +109,13 @@ class TestValidateSubscription:
                 mock_db = AsyncMock(spec=AsyncSession)
                 service = ChatBillingService(mock_db)
                 service.restriction_service = mock_restriction.return_value
+                service.tenant_plans = AsyncMock(return_value=TenantPlans())
                 return service
 
     async def test_valid_subscription(self, billing_service):
         """Test validation with valid subscription."""
         tenant_id = uuid.uuid4()
-        billing_service.restriction_service.check_subscription_validity = AsyncMock(return_value=None)
+        billing_service.restriction_service.check_subscription = MagicMock(return_value=None)
 
         result = await billing_service.validate_subscription(tenant_id)
 
@@ -125,9 +127,7 @@ class TestValidateSubscription:
         from src.services.billing.plan_restriction_service import SubscriptionExpiredError
 
         tenant_id = uuid.uuid4()
-        billing_service.restriction_service.check_subscription_validity = AsyncMock(
-            side_effect=SubscriptionExpiredError()
-        )
+        billing_service.restriction_service.check_subscription = MagicMock(side_effect=SubscriptionExpiredError())
 
         result = await billing_service.validate_subscription(tenant_id)
 
@@ -139,9 +139,7 @@ class TestValidateSubscription:
         from src.services.billing.plan_restriction_service import SubscriptionCancelledError
 
         tenant_id = uuid.uuid4()
-        billing_service.restriction_service.check_subscription_validity = AsyncMock(
-            side_effect=SubscriptionCancelledError()
-        )
+        billing_service.restriction_service.check_subscription = MagicMock(side_effect=SubscriptionCancelledError())
 
         result = await billing_service.validate_subscription(tenant_id)
 
@@ -153,9 +151,7 @@ class TestValidateSubscription:
         from src.services.billing.plan_restriction_service import SubscriptionSuspendedError
 
         tenant_id = uuid.uuid4()
-        billing_service.restriction_service.check_subscription_validity = AsyncMock(
-            side_effect=SubscriptionSuspendedError()
-        )
+        billing_service.restriction_service.check_subscription = MagicMock(side_effect=SubscriptionSuspendedError())
 
         result = await billing_service.validate_subscription(tenant_id)
 

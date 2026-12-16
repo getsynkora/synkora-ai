@@ -22,7 +22,7 @@ from src.services.billing.plan_restriction_service import (
     SubscriptionExpiredError,
     SubscriptionSuspendedError,
 )
-from src.services.billing.quota_service import QuotaService
+from src.services.billing.quota_service import QuotaService, TenantPlans
 
 logger = logging.getLogger(__name__)
 
@@ -95,6 +95,7 @@ class ChatBillingService:
         self.restriction_service = PlanRestrictionService(db)
         self.credit_service = CreditService(db)
         self._agent_pricing: dict = {}
+        self._tenant_plans: dict[uuid.UUID, TenantPlans] = {}
 
     async def agent_pricing(self, agent_id: uuid.UUID):
         """The agent's pricing row (or None), read once for the request this service was created for: the credit
@@ -104,6 +105,22 @@ class ChatBillingService:
 
             self._agent_pricing[agent_id] = await AgentPricingService.get_agent_pricing(agent_id, self.db)
         return self._agent_pricing[agent_id]
+
+    async def tenant_plans(self, tenant_id: uuid.UUID) -> TenantPlans:
+        """The tenant's subscriptions, read once for this service instance (one instance serves one chat's
+        checks): the validity check and the quota check both pick from them."""
+        if tenant_id not in self._tenant_plans:
+            self._tenant_plans[tenant_id] = await QuotaService(self.db).load_plans(tenant_id)
+        return self._tenant_plans[tenant_id]
+
+    def known_plans(self, tenant_id: uuid.UUID) -> TenantPlans | None:
+        """The subscriptions this instance already read for the tenant, if any, to hand to the next step of the
+        same chat (``reuse_plans`` on that step's own instance, or ``QuotaService.reserve``)."""
+        return self._tenant_plans.get(tenant_id)
+
+    def reuse_plans(self, tenant_id: uuid.UUID, plans: TenantPlans | None) -> None:
+        if isinstance(plans, TenantPlans):
+            self._tenant_plans[tenant_id] = plans
 
     async def validate_subscription(self, tenant_id: uuid.UUID) -> BillingValidationResult:
         """
@@ -116,7 +133,7 @@ class ChatBillingService:
             BillingValidationResult with is_valid=True if valid, or error details if not
         """
         try:
-            await self.restriction_service.check_subscription_validity(tenant_id)
+            self.restriction_service.check_subscription((await self.tenant_plans(tenant_id)).current)
             return BillingValidationResult(is_valid=True)
         except SubscriptionExpiredError:
             return BillingValidationResult(
@@ -230,7 +247,7 @@ class ChatBillingService:
         otherwise a result that is invalid once the pool is used up for this billing period.
         """
         quota = QuotaService(self.db)
-        available, status = await quota.precheck(tenant_id, quota_pool)
+        available, status = await quota.precheck(tenant_id, quota_pool, plans=await self.tenant_plans(tenant_id))
         if available is not None:
             wanted = quota_pool or "default"
             return BillingValidationResult(
