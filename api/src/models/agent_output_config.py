@@ -6,6 +6,7 @@ should be routed (Slack, Email, Webhook, etc.).
 """
 
 import enum
+from urllib.parse import urlsplit
 
 from sqlalchemy import JSON, Boolean, Column, DateTime, Enum, ForeignKey, Integer, String, Text
 from sqlalchemy.dialects.postgresql import UUID
@@ -32,6 +33,111 @@ class DeliveryStatus(enum.StrEnum):
     DELIVERED = "delivered"
     FAILED = "failed"
     RETRYING = "retrying"
+
+
+# What API responses show in place of a stored secret (same marker as data-source configs).
+_SECRET_MASK = "••••••••"
+# Config keys holding the address a delivery is posted to. For Discord/Teams/Slack-style hooks the
+# address itself is the credential, so only its origin is shown.
+_URL_CONFIG_KEYS = ("url", "webhook_url")
+# Header values are masked unless the header is one of these well-known, non-secret ones.
+_PUBLIC_HEADERS = frozenset(
+    {"content-type", "accept", "accept-encoding", "accept-language", "user-agent", "cache-control"}
+)
+
+
+class OutputConfigSecretError(ValueError):
+    """A config update that would misuse a stored output secret."""
+
+
+def _mask_url(value):
+    """Origin of a delivery URL with everything after it (path, query: the secret part) masked."""
+    if not isinstance(value, str) or not value:
+        return value
+    try:
+        parts = urlsplit(value)
+        port = f":{parts.port}" if parts.port else ""
+    except ValueError:
+        return _SECRET_MASK
+    if not parts.scheme or not parts.hostname:
+        return _SECRET_MASK
+    origin = f"{parts.scheme}://{parts.hostname}{port}"
+    if parts.path in ("", "/") and not parts.query and not parts.fragment and not parts.username:
+        return origin + parts.path
+    return f"{origin}/{_SECRET_MASK}"
+
+
+def mask_output_config(config):
+    """Output config for API responses: delivery URLs, header values and other secrets are masked."""
+    from src.services.data_sources.config_secrets import mask_config
+
+    if not isinstance(config, dict):
+        return config
+    masked = mask_config(config)
+    for key in _URL_CONFIG_KEYS:
+        if masked.get(key):
+            masked[key] = _mask_url(masked[key])
+    headers = masked.get("headers")
+    if isinstance(headers, dict):
+        masked["headers"] = {
+            name: value if str(name).lower() in _PUBLIC_HEADERS or not value else _SECRET_MASK
+            for name, value in headers.items()
+        }
+    return masked
+
+
+def merge_output_config(existing, incoming):
+    """Stored config after a client's edit. Masked values sent back unchanged keep what is stored.
+
+    Raises OutputConfigSecretError when the delivery URL changes while a masked header is kept (the
+    stored Authorization header would be sent to the new address), or when a value still contains
+    the mask without matching what is stored (it would be saved as a broken, literal value).
+    """
+    from src.services.data_sources.config_secrets import SECRET_CONFIG_KEYS
+
+    if not isinstance(incoming, dict):
+        return incoming
+    existing = existing if isinstance(existing, dict) else {}
+    merged = dict(incoming)
+
+    url_changed = False
+    for key in _URL_CONFIG_KEYS:
+        if key not in incoming:
+            continue
+        value, stored = incoming[key], existing.get(key)
+        if stored and value in (_mask_url(stored), _SECRET_MASK, stored):
+            merged[key] = stored
+        elif isinstance(value, str) and _SECRET_MASK in value:
+            raise OutputConfigSecretError(f"Enter the full {key} to change it")
+        else:
+            url_changed = True
+
+    kept_secret = False
+    headers = incoming.get("headers")
+    if isinstance(headers, dict):
+        stored_headers = existing.get("headers") if isinstance(existing.get("headers"), dict) else {}
+        by_name = {str(name).lower(): value for name, value in stored_headers.items()}
+        merged_headers = {}
+        for name, value in headers.items():
+            if value == _SECRET_MASK:
+                if str(name).lower() in by_name:
+                    merged_headers[name] = by_name[str(name).lower()]
+                    kept_secret = True
+                continue
+            merged_headers[name] = value
+        merged["headers"] = merged_headers
+
+    for key, value in incoming.items():
+        if key in SECRET_CONFIG_KEYS and value == _SECRET_MASK:
+            if existing.get(key):
+                merged[key] = existing[key]
+                kept_secret = True
+            else:
+                merged.pop(key, None)
+
+    if url_changed and kept_secret:
+        raise OutputConfigSecretError("Changing the delivery URL requires re-entering its headers and secrets")
+    return merged
 
 
 class AgentOutputConfig(BaseModel, TenantMixin):
@@ -99,7 +205,8 @@ class AgentOutputConfig(BaseModel, TenantMixin):
             "provider": self.provider.value if self.provider else None,
             "name": self.name,
             "description": self.description,
-            "config": self.config,
+            # Webhook URLs and headers are credentials: responses only ever carry their masked form.
+            "config": mask_output_config(self.config),
             "conditions": self.conditions,
             "output_template": self.output_template,
             "is_enabled": self.is_enabled,

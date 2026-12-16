@@ -132,6 +132,12 @@ async def internal_create_followup_item(
             return {"success": False, "error": "Missing agent_id or tenant_id in runtime context"}
 
         async for db in get_async_db():
+            # Every follow-up item gets its own scheduled task, so the plan's task limit applies
+            # before anything is written
+            from src.services.billing.plan_restriction_service import PlanRestrictionService
+
+            await PlanRestrictionService(db).enforce_creation(uuid.UUID(str(tenant_id)), "scheduled_task")
+
             # Calculate next followup date
             next_followup_at = datetime.now(UTC) + timedelta(hours=followup_frequency_hours)
 

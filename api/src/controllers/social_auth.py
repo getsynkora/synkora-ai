@@ -38,6 +38,7 @@ from ..services.oauth.google_oauth import GoogleOAuth
 from ..services.oauth.microsoft_oauth import MicrosoftOAuth
 from ..services.session_service import SessionService
 from ..services.social_auth import AccountLinkingService
+from ..services.social_auth.account_linking_service import UnverifiedProviderEmailError
 
 COOKIE_SECURE = settings.is_production
 COOKIE_DOMAIN = settings.cookie_domain if hasattr(settings, "cookie_domain") else None
@@ -110,13 +111,19 @@ EXCHANGE_CODE_TTL_SECONDS = 60
 
 
 async def _store_exchange_tokens(
-    code: str, access_token: str, refresh_token: str, code_challenge: str | None = None
+    code: str,
+    access_token: str,
+    refresh_token: str,
+    code_challenge: str | None = None,
+    browser_nonce_hash: str | None = None,
 ) -> None:
-    """Store tokens in Redis under a one-time exchange code (with the PKCE challenge, if one was given)."""
+    """Store tokens in Redis under a one-time exchange code (with the PKCE challenge and browser binding, if any)."""
     redis = _get_redis_client()
     data = {"access_token": access_token, "refresh_token": refresh_token}
     if code_challenge:
         data["code_challenge"] = code_challenge
+    if browser_nonce_hash:
+        data["browser_nonce_hash"] = browser_nonce_hash
     await redis.setex(f"oauth_exchange:{code}", EXCHANGE_CODE_TTL_SECONDS, json.dumps(data))
 
 
@@ -134,13 +141,18 @@ async def _consume_exchange_tokens(code: str) -> dict[str, str] | None:
 
 _MOBILE_CALLBACK_HOST = "auth-callback"
 
-# PKCE (RFC 7636) code_challenge / code_verifier: 43-128 unreserved characters
+# PKCE (RFC 7636) code_verifier: 43-128 unreserved characters
 _PKCE_VALUE_RE = re.compile(r"^[A-Za-z0-9\-._~]{43,128}$")
+# An S256 code_challenge is base64url text without padding
+_PKCE_CHALLENGE_RE = re.compile(r"^[A-Za-z0-9\-_]{43,128}$")
 
 # SECURITY (login CSRF): the OAuth `state` is bound to the browser that started the flow
 # through this HttpOnly cookie; the callback only accepts a state whose nonce it can present.
 _LOGIN_NONCE_COOKIE = "social_login_nonce"
 _LOGIN_NONCE_PATH = "/api/v1/auth"
+# SECURITY (login CSRF): the one-time exchange code of a web sign-in is bound the same way, so a
+# link carrying someone else's code cannot sign a different browser in to that person's account.
+_EXCHANGE_NONCE_COOKIE = "social_login_exchange"
 
 
 def _with_query(url: str, **params: str) -> str:
@@ -158,12 +170,12 @@ def _is_mobile_redirect(redirect_url: str) -> bool:
 
 
 def _validated_code_challenge(code_challenge: str | None, method: str | None) -> str | None:
-    """Validate an optional PKCE challenge supplied at /login. Only S256 is accepted."""
+    """Validate the PKCE challenge supplied at /login (required for the mobile flow). Only S256 is accepted."""
     if not code_challenge:
         return None
     if (method or "S256") != "S256":
         raise HTTPException(status_code=400, detail="Only S256 code_challenge_method is supported")
-    if not _PKCE_VALUE_RE.match(code_challenge):
+    if not _PKCE_CHALLENGE_RE.match(code_challenge):
         raise HTTPException(status_code=400, detail="Invalid code_challenge")
     return code_challenge
 
@@ -180,6 +192,13 @@ async def _start_social_login(
     provider: str, validated_redirect: str, code_challenge: str | None = None
 ) -> tuple[str, str | None]:
     """Store a new OAuth state. Returns (state, browser nonce) — no nonce for the mobile flow."""
+    mobile = _is_mobile_redirect(validated_redirect)
+    if mobile and not code_challenge:
+        # SECURITY (login CSRF): the app callback link is not tied to a browser, so without PKCE
+        # anyone could finish a sign-in as themselves and hand the link to another person's app,
+        # and any app registered for the URL scheme could redeem the code. Refuse before the
+        # user is sent to the provider.
+        raise HTTPException(status_code=400, detail="code_challenge (S256) is required for the mobile sign-in flow")
     state = secrets.token_urlsafe(32)
     data: dict[str, Any] = {
         "provider": provider,
@@ -187,7 +206,7 @@ async def _start_social_login(
         "flow_type": "social_login",
     }
     nonce = None
-    if not _is_mobile_redirect(validated_redirect):
+    if not mobile:
         # The native app opens the provider in a system browser whose cookies are not the
         # app's, so only web flows are cookie-bound; the app flow is protected by PKCE.
         nonce = secrets.token_urlsafe(32)
@@ -236,6 +255,20 @@ def _browser_binding_error(request: Request, state_data: dict[str, Any], provide
         ),
         status_code=302,
     )
+
+
+def _linking_refused(redirect_url: str, error: ValueError) -> RedirectResponse:
+    """Back to the sign-in page when the provider identity may not open or create an account."""
+    if isinstance(error, UnverifiedProviderEmailError):
+        # SECURITY: no account under an address the provider did not verify
+        logger.warning("Social sign-up refused: provider email is not verified")
+        return RedirectResponse(
+            url=_with_query(redirect_url, login="error", code="email_not_verified", message=str(error)),
+            status_code=302,
+        )
+    # SECURITY: Account exists but cannot be auto-linked (e.g., password-based account)
+    logger.warning("OAuth linking rejected: %s", error)
+    return RedirectResponse(url=_with_query(redirect_url, login="account_exists", message=str(error)), status_code=302)
 
 
 def _validate_redirect_url(redirect_url: str, allowed_base_url: str) -> str:
@@ -351,6 +384,17 @@ async def _complete_social_login(
         logger.error(f"No tenant membership found for account {account.id}")
         raise HTTPException(status_code=500, detail="User account has no tenant association")
 
+    # SECURITY: a sign-in that is not bound to a browser cookie (the app flow) must be bound to
+    # the app's PKCE challenge; otherwise its exchange code would be redeemable by anyone.
+    if not state_data.get("nonce_hash") and not state_data.get("code_challenge"):
+        logger.warning("%s social login refused: sign-in is bound to neither a browser nor a PKCE challenge", provider)
+        return RedirectResponse(
+            url=_with_query(
+                redirect_url, login="error", code="pkce_required", message="Sign-in failed. Please try again."
+            ),
+            status_code=302,
+        )
+
     # SECURITY: Use SessionService to create a proper session with
     # refresh-token family tracking (rotation, theft detection, max lifetime).
     session_data = await SessionService.create_session(
@@ -364,13 +408,17 @@ async def _complete_social_login(
 
     # SECURITY: Use a one-time exchange code instead of tokens in URL params.
     # The code is stored in Redis (60s TTL) and redeemed via /auth/token-exchange;
-    # when the flow was started with a PKCE challenge, redeeming needs the verifier.
+    # when the flow was started with a PKCE challenge (always, for the app), redeeming needs the verifier.
     exchange_code = secrets.token_urlsafe(32)
+    # Web flows (cookie-bound state) also bind the exchange code to this browser. The native
+    # app has no cookie jar shared with the system browser, so its code is protected by PKCE only.
+    exchange_nonce = secrets.token_urlsafe(32) if state_data.get("nonce_hash") else None
     await _store_exchange_tokens(
         exchange_code,
         session_data["access_token"],
         session_data["refresh_token"],
         code_challenge=state_data.get("code_challenge"),
+        browser_nonce_hash=hashlib.sha256(exchange_nonce.encode()).hexdigest() if exchange_nonce else None,
     )
 
     params = {"login": "success", "provider": provider, "exchange_code": exchange_code}
@@ -378,7 +426,19 @@ async def _complete_social_login(
         params["mfa_setup_required"] = "1"
     # SECURITY: never log the one-time exchange code
     logger.info("%s social login: redirecting account %s to frontend", provider, account.id)
-    return RedirectResponse(url=_with_query(redirect_url, **params), status_code=302)
+    response = RedirectResponse(url=_with_query(redirect_url, **params), status_code=302)
+    if exchange_nonce:
+        response.set_cookie(
+            key=_EXCHANGE_NONCE_COOKIE,
+            value=exchange_nonce,
+            httponly=True,
+            secure=COOKIE_SECURE,
+            samesite="lax",
+            max_age=EXCHANGE_CODE_TTL_SECONDS,
+            path=_LOGIN_NONCE_PATH,
+            domain=COOKIE_DOMAIN,
+        )
+    return response
 
 
 def _check_2fa_required(account: Account) -> bool:
@@ -426,15 +486,28 @@ class TokenExchangeRequest(BaseModel):
     code_verifier: str | None = None
 
 
-async def _exchange_code_for_tokens(code: str, code_verifier: str | None) -> JSONResponse:
+async def _exchange_code_for_tokens(code: str, code_verifier: str | None, request: Request) -> JSONResponse:
     tokens = await _consume_exchange_tokens(code)
     if not tokens:
         raise HTTPException(status_code=400, detail="Invalid or expired exchange code")
 
+    # SECURITY (login CSRF): a web sign-in's code is only redeemable by the browser that completed
+    # the provider sign-in. The code is already consumed, so a foreign browser burns it.
+    browser_nonce_hash = tokens.get("browser_nonce_hash")
+    if browser_nonce_hash:
+        nonce = request.cookies.get(_EXCHANGE_NONCE_COOKIE) or ""
+        if not nonce or not secrets.compare_digest(hashlib.sha256(nonce.encode()).hexdigest(), browser_nonce_hash):
+            logger.warning("Social login exchange refused: the code was not issued to this browser")
+            raise HTTPException(status_code=400, detail="This sign-in was not completed in this browser")
+
     # SECURITY (PKCE): a sign-in started with a code_challenge can only be redeemed by the
-    # client holding the verifier. The code is already consumed, so a wrong guess burns it.
+    # client holding the verifier. A code that is not bound to a browser (the app flow) is never
+    # redeemable without one: a missing challenge is a refusal, not a reason to skip the check.
+    # The code is already consumed, so a wrong guess burns it.
     code_challenge = tokens.get("code_challenge")
-    if code_challenge and not _pkce_matches(code_verifier, code_challenge):
+    if (code_challenge or not browser_nonce_hash) and (
+        not code_challenge or not _pkce_matches(code_verifier, code_challenge)
+    ):
         raise HTTPException(status_code=400, detail="PKCE verification failed")
 
     # SECURITY: refresh_token is also returned in the body (not just the HttpOnly cookie)
@@ -452,11 +525,14 @@ async def _exchange_code_for_tokens(code: str, code_verifier: str | None) -> JSO
         path="/console/api/auth/refresh",
         domain=COOKIE_DOMAIN,
     )
+    if browser_nonce_hash:
+        response.delete_cookie(_EXCHANGE_NONCE_COOKIE, path=_LOGIN_NONCE_PATH, domain=COOKIE_DOMAIN)
     return response
 
 
 @router.get("/token-exchange")
 async def token_exchange(
+    request: Request,
     code: str = Query(..., description="One-time exchange code from OAuth callback"),
     code_verifier: str | None = Query(None, description="PKCE verifier, when /login was given a code_challenge"),
 ):
@@ -468,13 +544,13 @@ async def token_exchange(
     endpoint) so JS cannot read or exfiltrate it.  The access token is returned in
     the response body only. Prefer the POST form, which keeps the code out of URLs.
     """
-    return await _exchange_code_for_tokens(code, code_verifier)
+    return await _exchange_code_for_tokens(code, code_verifier, request)
 
 
 @router.post("/token-exchange")
-async def token_exchange_post(data: TokenExchangeRequest = Body(...)):
+async def token_exchange_post(request: Request, data: TokenExchangeRequest = Body(...)):
     """Same as GET /token-exchange, with the code (and PKCE ``code_verifier``) in the request body."""
-    return await _exchange_code_for_tokens(data.code, data.code_verifier)
+    return await _exchange_code_for_tokens(data.code, data.code_verifier, request)
 
 
 # Google OAuth Endpoints
@@ -548,7 +624,7 @@ async def _get_provider_config(db: AsyncSession, provider_name: str):
 @router.get("/google/login")
 async def google_login(
     redirect_url: str = Query(None, description="Frontend redirect URL after login"),
-    code_challenge: str | None = Query(None, description="Optional PKCE challenge (S256) for the mobile app"),
+    code_challenge: str | None = Query(None, description="PKCE challenge (S256); required for the mobile app"),
     code_challenge_method: str | None = Query(None, description="Must be S256 when code_challenge is given"),
     db: AsyncSession = Depends(get_async_db),
 ):
@@ -652,16 +728,17 @@ async def google_callback(
                 provider_name=provider_name,
                 provider_data={
                     "picture": user_info.get("picture"),
-                    "email_verified": user_info.get("email_verified"),
+                    # Google's userinfo endpoint reports this as `verified_email`
+                    "email_verified": (
+                        user_info.get("email_verified")
+                        if user_info.get("email_verified") is not None
+                        else user_info.get("verified_email")
+                    ),
                     "locale": user_info.get("locale"),
                 },
             )
         except ValueError as e:
-            # SECURITY: Account exists but cannot be auto-linked (e.g., password-based account)
-            logger.warning(f"OAuth linking rejected for {provider_email}: {e}")
-            return RedirectResponse(
-                url=_with_query(redirect_url, login="account_exists", message=str(e)), status_code=302
-            )
+            return _linking_refused(redirect_url, e)
 
         logger.info(f"Google social login successful for user {provider_email} (new_account={is_new})")
 
@@ -685,7 +762,7 @@ async def google_callback(
 @router.get("/microsoft/login")
 async def microsoft_login(
     redirect_url: str = Query(None, description="Frontend redirect URL after login"),
-    code_challenge: str | None = Query(None, description="Optional PKCE challenge (S256) for the mobile app"),
+    code_challenge: str | None = Query(None, description="PKCE challenge (S256); required for the mobile app"),
     code_challenge_method: str | None = Query(None, description="Must be S256 when code_challenge is given"),
     db: AsyncSession = Depends(get_async_db),
 ):
@@ -741,6 +818,7 @@ async def microsoft_callback(
     exchanges it for an access token, gets user info, and creates/links account.
     """
     state_data = None
+    redirect_url = None
     try:
         # SECURITY: Verify state from Redis
         state_data = await _get_oauth_state(state)
@@ -772,8 +850,9 @@ async def microsoft_callback(
 
         # Extract user details
         provider_user_id = user_info.get("id")
-        provider_email = user_info.get("mail") or user_info.get("userPrincipalName")
-        provider_name = user_info.get("displayName")
+        # MicrosoftOAuth.get_user_info returns normalized keys (id / email / name), not Graph's
+        provider_email = user_info.get("email") or user_info.get("mail") or user_info.get("userPrincipalName")
+        provider_name = user_info.get("name") or user_info.get("displayName")
 
         if not provider_user_id or not provider_email:
             raise HTTPException(status_code=400, detail="Failed to get user information from Microsoft")
@@ -791,18 +870,14 @@ async def microsoft_callback(
                     "office_location": user_info.get("officeLocation"),
                     # SECURITY: Graph `mail`/`userPrincipalName` are tenant-admin controlled and
                     # not proven to belong to the user (multi-tenant /common endpoint), so the
-                    # address is treated as unverified: no auto-linking to an existing account
-                    # and no domain-based workspace auto-join. Returning users sign in via
-                    # their stored Microsoft object id (provider_user_id).
+                    # address is treated as unverified: no new account under it, no auto-linking
+                    # to an existing account and no domain-based workspace auto-join. Returning
+                    # users sign in via their stored Microsoft object id (provider_user_id).
                     "email_verified": False,
                 },
             )
         except ValueError as e:
-            # SECURITY: Account exists but cannot be auto-linked (e.g., password-based account)
-            logger.warning(f"OAuth linking rejected for {provider_email}: {e}")
-            return RedirectResponse(
-                url=_with_query(redirect_url, login="account_exists", message=str(e)), status_code=302
-            )
+            return _linking_refused(redirect_url, e)
 
         logger.info(f"Microsoft social login successful for user {provider_email} (new_account={is_new})")
 
@@ -826,7 +901,7 @@ async def microsoft_callback(
 @router.get("/apple/login")
 async def apple_login(
     redirect_url: str = Query(None, description="Frontend redirect URL after login"),
-    code_challenge: str | None = Query(None, description="Optional PKCE challenge (S256) for the mobile app"),
+    code_challenge: str | None = Query(None, description="PKCE challenge (S256); required for the mobile app"),
     code_challenge_method: str | None = Query(None, description="Must be S256 when code_challenge is given"),
     db: AsyncSession = Depends(get_async_db),
 ):
@@ -865,6 +940,19 @@ async def apple_login(
     except Exception as e:
         logger.error(f"Apple social login error: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail="Internal server error")
+
+
+def _apple_display_name(user_field) -> str:
+    """Name from Apple's `user` form field: a JSON string, sent only on the first sign-in."""
+    if not isinstance(user_field, str) or not user_field:
+        return ""
+    try:
+        name = json.loads(user_field).get("name") or {}
+    except (ValueError, AttributeError):
+        return ""
+    if not isinstance(name, dict):
+        return ""
+    return " ".join(str(part) for part in (name.get("firstName"), name.get("lastName")) if part)
 
 
 @router.post("/apple/callback")
@@ -916,11 +1004,7 @@ async def apple_callback(request: Request, db: AsyncSession = Depends(get_async_
         # Extract user details
         provider_user_id = user_info.get("sub")
         provider_email = user_info.get("email")
-        provider_name = (
-            form_data.get("user", {}).get("name", {}).get("firstName", "")
-            + " "
-            + form_data.get("user", {}).get("name", {}).get("lastName", "")
-        )
+        provider_name = _apple_display_name(form_data.get("user"))
 
         if not provider_user_id or not provider_email:
             raise HTTPException(status_code=400, detail="Failed to get user information from Apple")
@@ -936,11 +1020,7 @@ async def apple_callback(request: Request, db: AsyncSession = Depends(get_async_
                 provider_data={"email_verified": user_info.get("email_verified", "true")},
             )
         except ValueError as e:
-            # SECURITY: Account exists but cannot be auto-linked (e.g., password-based account)
-            logger.warning(f"OAuth linking rejected for {provider_email}: {e}")
-            return RedirectResponse(
-                url=_with_query(redirect_url, login="account_exists", message=str(e)), status_code=302
-            )
+            return _linking_refused(redirect_url, e)
 
         logger.info(f"Apple social login successful for user {provider_email} (new_account={is_new})")
 

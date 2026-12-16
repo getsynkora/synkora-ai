@@ -15,6 +15,8 @@ from typing import Any
 
 import httpx
 
+from .outbound_http import checked_base_url, get_from_configured_base
+
 logger = logging.getLogger(__name__)
 
 
@@ -57,7 +59,7 @@ async def _get_provider_config(runtime_context: Any, tool_name: str, provider: s
             config = oauth_app.config or {}
             return {
                 "api_key": decrypt_value(oauth_app.api_token),
-                "base_url": config.get("base_url", _default_base_url(provider)),
+                "base_url": config.get("base_url") or _default_base_url(provider),
                 "timeout": float(config.get("timeout_seconds", 15)),
                 "impact_weight": float(config.get("impact_weight", 0.30)),
                 "max_radius_km": float(config.get("max_radius_km", 10)),
@@ -151,7 +153,10 @@ async def internal_get_predicthq_events(
         end_dt = now + timedelta(hours=hours_ahead)
         effective_radius = float(radius_km) if radius_km else cfg["max_radius_km"]
 
-        url = f"{cfg['base_url'].rstrip('/')}/v1/events/"
+        # The base URL can be overridden in the tenant's integration settings; anything other
+        # than the vendor's own host is fetched through the guarded client (no internal hosts).
+        base_url = checked_base_url(cfg["base_url"], "PredictHQ base URL")
+        url = f"{base_url}/v1/events/"
         headers = {"Authorization": f"Bearer {cfg['api_key']}", "Accept": "application/json"}
         params: dict[str, Any] = {
             "within": f"{effective_radius}km@{lat},{lng}",
@@ -163,8 +168,14 @@ async def internal_get_predicthq_events(
         if cfg.get("categories"):
             params["category"] = ",".join(cfg["categories"])
 
-        async with httpx.AsyncClient(timeout=cfg["timeout"]) as client:
-            resp = await client.get(url, headers=headers, params=params)
+        resp = await get_from_configured_base(
+            url,
+            base_url=base_url,
+            vendor_base_url=_default_base_url("predicthq"),
+            headers=headers,
+            params=params,
+            timeout=cfg["timeout"],
+        )
 
         if not resp.is_success:
             return {"success": False, "error": f"PredictHQ API error {resp.status_code}: {resp.text[:200]}"}
@@ -238,7 +249,8 @@ async def internal_get_ticketmaster_events(
         end_dt = now + timedelta(hours=hours_ahead)
         effective_radius = float(radius_km) if radius_km else cfg["max_radius_km"]
 
-        url = f"{cfg['base_url'].rstrip('/')}/discovery/v2/events.json"
+        base_url = checked_base_url(cfg["base_url"], "Ticketmaster base URL")
+        url = f"{base_url}/discovery/v2/events.json"
         params: dict[str, Any] = {
             "apikey": cfg["api_key"],
             "latlong": f"{lat},{lng}",
@@ -250,8 +262,13 @@ async def internal_get_ticketmaster_events(
             "sort": "relevance,desc",
         }
 
-        async with httpx.AsyncClient(timeout=cfg["timeout"]) as client:
-            resp = await client.get(url, params=params)
+        resp = await get_from_configured_base(
+            url,
+            base_url=base_url,
+            vendor_base_url=_default_base_url("ticketmaster"),
+            params=params,
+            timeout=cfg["timeout"],
+        )
 
         if not resp.is_success:
             return {"success": False, "error": f"Ticketmaster API error {resp.status_code}: {resp.text[:200]}"}

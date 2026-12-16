@@ -22,7 +22,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.database import get_async_db
 from src.middleware import get_current_account, get_current_tenant_id
-from src.middleware.auth_middleware import authenticate_tenant_token
+from src.middleware.auth_middleware import authenticate_tenant_token, require_role
+from src.models import AccountRole
 from src.models.agent import Agent
 from src.models.tenant import Account, Tenant, TenantAccountJoin
 from src.models.tenant_portal import TenantPortal
@@ -143,6 +144,7 @@ def _portal_to_response(portal: TenantPortal) -> TenantPortalResponse:
 @public_router.get("/api/v1/portal/{tenant_slug}/config", response_model=PortalConfigResponse, tags=["portal"])
 async def get_portal_config(
     tenant_slug: str,
+    request: Request,
     db: AsyncSession = Depends(get_async_db),
 ) -> PortalConfigResponse:
     """
@@ -155,11 +157,15 @@ async def get_portal_config(
     featured: list[Agent] = []
     if portal.featured_agent_slugs:
         slugs = list(portal.featured_agent_slugs)[:12]
+        # Same rule as the agent list: featuring a members-only agent must not show it to anonymous visitors
+        visibility_values = ["public"]
+        if await _is_portal_member(request, portal.tenant_id, db):
+            visibility_values.append("members_only")
         result = await db.execute(
             select(Agent).where(
                 Agent.slug.in_(slugs),
                 Agent.tenant_id == portal.tenant_id,
-                Agent.portal_visibility.in_(["public", "members_only"]),
+                Agent.portal_visibility.in_(visibility_values),
                 Agent.status == "ACTIVE",
             )
         )
@@ -277,6 +283,8 @@ async def update_portal_settings(
     current_account: Account = Depends(get_current_account),
     tenant_id: str = Depends(get_current_tenant_id),
     db: AsyncSession = Depends(get_async_db),
+    # Admins only: this switches the tenant's public portal on and rewrites its public branding and links
+    _: None = Depends(require_role(AccountRole.ADMIN)),
 ) -> dict:
     """Create or update the portal settings for the current tenant."""
     result = await db.execute(select(TenantPortal).where(TenantPortal.tenant_id == tenant_id))

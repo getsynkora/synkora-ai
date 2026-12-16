@@ -133,6 +133,9 @@ async def assign_data_source(
     source = result.scalar_one_or_none()
     if not source:
         return False
+    # The domain must be the caller's too: otherwise a source could be linked to another tenant's domain id.
+    if domain_id is not None and not await get_domain(domain_id, tenant_id, db):
+        return False
 
     source.brain_domain_id = domain_id
     await db.commit()

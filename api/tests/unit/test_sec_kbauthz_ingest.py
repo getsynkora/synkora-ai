@@ -40,6 +40,11 @@ def _app(*routers, tenant_id, db):
     for dep in (get_current_tenant_id, knowledge_read, knowledge_write):
         app.dependency_overrides[dep] = lambda: tenant_id
     app.dependency_overrides[get_current_account] = lambda: MagicMock(id=uuid.uuid4())
+    # The caller is a workspace admin (these write routes are admin-only).
+    from src.controllers import brain_domains, data_sources
+
+    for module in (brain_domains, data_sources):
+        app.dependency_overrides[module._require_admin] = lambda: None
     return TestClient(app)
 
 

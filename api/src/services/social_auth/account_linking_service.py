@@ -30,6 +30,10 @@ from src.services.billing.subscription_service import SubscriptionService
 logger = logging.getLogger(__name__)
 
 
+class UnverifiedProviderEmailError(ValueError):
+    """The provider did not confirm that the person owns the email address it reported."""
+
+
 class AccountLinkingService:
     """Service for linking social auth providers to accounts."""
 
@@ -171,6 +175,16 @@ class AccountLinkingService:
         Raises:
             ValueError: If email already exists
         """
+        # SECURITY: an account's email is its login identity (password reset, invitations and
+        # domain auto-join all go by it). A provider that does not vouch for the address lets
+        # anyone register somebody else's address first and keep a sign-in on the account the
+        # real owner later claims, so no account is created under an unproven address.
+        if not AccountLinkingService._is_email_verified(provider_data):
+            raise UnverifiedProviderEmailError(
+                f"{provider.capitalize()} did not confirm that you own {provider_email}. "
+                f"Please sign up with your email address and a password instead."
+            )
+
         # Check if email already exists
         stmt = select(Account).filter_by(email=provider_email)
         result = await db.execute(stmt)
@@ -178,16 +192,19 @@ class AccountLinkingService:
         if existing:
             raise ValueError("Email already registered")
 
+        # Owner role of the new workspace, so role and role_id agree from the start
+        from src.services.team.team_service import system_role_id_for
+
+        owner_role_id = await system_role_id_for(db, AccountRole.OWNER)
+
         # Create account (no password for social login)
         account = Account(
             name=provider_name,
             email=provider_email,
             password_hash=None,  # No password for social login
             status=AccountStatus.ACTIVE,
-            # Only a provider-verified address counts as proven (domain claims / auto-join rely on it)
-            email_verified_at=(
-                datetime.now(UTC).isoformat() if AccountLinkingService._is_email_verified(provider_data) else None
-            ),
+            # The provider verified this address (checked above)
+            email_verified_at=datetime.now(UTC).isoformat(),
         )
         db.add(account)
         await db.flush()
@@ -209,6 +226,7 @@ class AccountLinkingService:
             tenant_id=tenant.id,
             account_id=account.id,
             role=AccountRole.OWNER,
+            role_id=owner_role_id,
         )
         db.add(membership)
 
@@ -239,11 +257,10 @@ class AccountLinkingService:
             # Log error but don't fail registration if subscription creation fails
             logger.error(f"Failed to create free subscription for tenant {tenant.id}: {e}")
 
-        # SECURITY: join a domain-claimed workspace only when the provider verified the email
-        if AccountLinkingService._is_email_verified(provider_data):
-            from src.services.auth_service import AuthService
+        # The provider verified the email, so a domain-claimed workspace may be joined
+        from src.services.auth_service import AuthService
 
-            await AuthService.auto_assign_domain_tenant(db, account)
+        await AuthService.auto_assign_domain_tenant(db, account)
 
         return account, tenant, social_auth
 
@@ -252,6 +269,7 @@ class AccountLinkingService:
         db: AsyncSession,
         provider: str,
         provider_user_id: str,
+        verified_email: str | None = None,
     ) -> None:
         """
         Update the last login timestamp for a social auth provider.
@@ -260,6 +278,8 @@ class AccountLinkingService:
             db: Database session
             provider: Provider name
             provider_user_id: User ID from the provider
+            verified_email: The address the provider just reported AND verified, if any.
+                Recorded on the link: a password reset keeps only links with such proof.
         """
         stmt = select(AccountProvider).filter_by(provider=provider, provider_user_id=provider_user_id)
         result = await db.execute(stmt)
@@ -267,6 +287,10 @@ class AccountLinkingService:
 
         if social_auth:
             social_auth.last_used_at = datetime.now(UTC).isoformat()
+            if verified_email:
+                metadata = social_auth.provider_metadata if isinstance(social_auth.provider_metadata, dict) else {}
+                social_auth.provider_email = verified_email
+                social_auth.provider_metadata = {**metadata, "email_verified": True}
             await db.commit()
 
     @staticmethod
@@ -376,8 +400,11 @@ class AccountLinkingService:
         account = await AccountLinkingService.find_account_by_provider(db, provider, provider_user_id)
 
         if account:
-            # Update last login
-            await AccountLinkingService.update_last_login(db, provider, provider_user_id)
+            # Update last login (and remember the address when the provider verified it)
+            email_is_verified = AccountLinkingService._is_email_verified(provider_data)
+            await AccountLinkingService.update_last_login(
+                db, provider, provider_user_id, verified_email=provider_email if email_is_verified else None
+            )
             # The provider vouches for this address again: remember that it is proven
             if (
                 not account.email_verified_at
@@ -424,6 +451,10 @@ class AccountLinkingService:
                 (not has_password and has_other_oauth)  # Pure OAuth account
                 or (not has_password and not has_other_oauth)  # Orphan account (edge case)
             )
+            # An account a workspace provisions through SCIM signs in through that workspace's
+            # IdP only: a social sign-in must not become a second way in.
+            if getattr(existing_account, "auth_provider", None) == "scim":
+                can_auto_link = False
 
             if can_auto_link:
                 logger.info(

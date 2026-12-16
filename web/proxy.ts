@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import type { NextRequest } from 'next/server'
+import { buildPageCsp, createNonce } from '@/lib/security/csp'
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5001'
 const APP_DOMAIN = process.env.NEXT_PUBLIC_APP_DOMAIN || ''
@@ -16,6 +17,27 @@ const HOSTNAME_RE =
 function cleanHost(value: string | null): string {
   const host = (value || '').split(',')[0].trim().toLowerCase()
   return HOSTNAME_RE.test(host) ? host : ''
+}
+
+/**
+ * Continue to the page with a fresh script nonce. The policy goes on the request too:
+ * Next.js reads the nonce from there and puts it on the scripts it renders.
+ */
+function nextWithCsp(request: NextRequest): NextResponse {
+  const csp = buildPageCsp({
+    nonce: createNonce(),
+    isDev: isDevelopment,
+    apiUrl: process.env.NEXT_PUBLIC_API_URL || '',
+    allowFraming: request.nextUrl.pathname === '/extension-auth',
+    logsUrl: process.env.NEXT_PUBLIC_LOGS_URL,
+    sentryHost: process.env.NEXT_PUBLIC_SENTRY_HOST,
+    minioPublicUrl: process.env.NEXT_PUBLIC_MINIO_PUBLIC_URL,
+  })
+  const requestHeaders = new Headers(request.headers)
+  requestHeaders.set('Content-Security-Policy', csp)
+  const response = NextResponse.next({ request: { headers: requestHeaders } })
+  response.headers.set('Content-Security-Policy', csp)
+  return response
 }
 
 export async function proxy(request: NextRequest) {
@@ -79,9 +101,19 @@ export async function proxy(request: NextRequest) {
     }
   }
   
-  return NextResponse.next()
+  return nextWithCsp(request)
 }
 
 export const config = {
-  matcher: ['/', '/chat'],
+  matcher: [
+    // Every page. Not the API rewrite, build assets or files in /public (a path with an extension),
+    // and not link prefetches, which fetch data rather than a document.
+    {
+      source: '/((?!api/|_next/static|_next/image|.*\\.[a-zA-Z0-9]+$).*)',
+      missing: [
+        { type: 'header', key: 'next-router-prefetch' },
+        { type: 'header', key: 'purpose', value: 'prefetch' },
+      ],
+    },
+  ],
 }

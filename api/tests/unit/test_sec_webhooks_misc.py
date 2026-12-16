@@ -233,18 +233,23 @@ def test_add_phone_number_route_maps_errors():
 
     from src.controllers import phone_calls
     from src.core.database import get_async_db
-    from src.middleware.auth_middleware import get_current_tenant_id
+    from src.middleware.auth_middleware import get_current_account, get_current_tenant_id
+    from src.services.auth_service import AuthService
     from src.services.phone.phone_config_service import PhoneNumberAgentNotFoundError, PhoneNumberConflictError
 
     app = FastAPI()
     app.include_router(phone_calls.router)
     app.dependency_overrides[get_async_db] = lambda: MagicMock()
     app.dependency_overrides[get_current_tenant_id] = lambda: uuid.uuid4()
+    app.dependency_overrides[get_current_account] = lambda: MagicMock(id=uuid.uuid4())  # the route needs an admin
     client = TestClient(app)
     path = next(r.path for r in phone_calls.router.routes if r.path.endswith("/numbers") and "POST" in r.methods)
     body = {"agent_id": str(uuid.uuid4()), "phone_number": "+14155550000", "provider": "vapi"}
     for exc, code in ((PhoneNumberAgentNotFoundError(), 404), (PhoneNumberConflictError("taken"), 409)):
-        with patch.object(phone_calls.PhoneConfigService, "add_phone_number", AsyncMock(side_effect=exc)):
+        with (
+            patch.object(AuthService, "check_permission", AsyncMock(return_value=True)),
+            patch.object(phone_calls.PhoneConfigService, "add_phone_number", AsyncMock(side_effect=exc)),
+        ):
             assert client.post(path, json=body).status_code == code
 
 

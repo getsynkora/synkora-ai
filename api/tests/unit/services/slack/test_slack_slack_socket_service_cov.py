@@ -194,14 +194,20 @@ class TestRegisteredHandlers:
         )
 
     @pytest.mark.parametrize(("action", "decision"), [("hitl_approve", "approved"), ("hitl_reject", "rejected")])
-    async def test_hitl_actions_ack_then_record_decision(self, registered, service, action, decision):
+    async def test_hitl_actions_ack_then_record_decision(self, registered, service, bot, action, decision):
         ack = AsyncMock()
         body = {"actions": [{"value": "a1"}], "user": {"id": "U1"}}
 
         await registered.actions[action](ack, body, AsyncMock())
 
         ack.assert_awaited_once_with()
-        service._handle_hitl_button.assert_awaited_once_with(body, decision=decision)
+        service._handle_hitl_button.assert_awaited_once_with(
+            body, decision=decision, tenant_id=bot.tenant_id, agent_id=bot.agent_id
+        )
+
+
+TENANT_ID = uuid4()
+AGENT_ID = uuid4()
 
 
 class TestHitlButton:
@@ -222,18 +228,25 @@ class TestHitlButton:
 
     @pytest.mark.parametrize("body", [{}, {"actions": [], "user": {"id": "U1"}}, {"actions": [{"value": "a"}]}])
     async def test_malformed_payload_is_ignored(self, service, approval, body):
-        await service._handle_hitl_button(body, decision="approved")
+        await service._handle_hitl_button(body, decision="approved", tenant_id=TENANT_ID, agent_id=AGENT_ID)
 
         approval.assert_not_called()
 
     async def test_records_decision_with_fresh_session(self, service, approval):
         body = {"actions": [{"value": "appr-1"}], "user": {"id": "U7"}, "response_url": "https://resp"}
 
-        await service._handle_hitl_button(body, decision="rejected")
+        await service._handle_hitl_button(body, decision="rejected", tenant_id=TENANT_ID, agent_id=AGENT_ID)
 
         approval.assert_called_once_with(self.session)
         approval.return_value.respond_to_approval.assert_awaited_once_with(
-            "appr-1", "rejected", feedback_text=None, db=self.session, responded_by="U7"
+            "appr-1",
+            "rejected",
+            feedback_text=None,
+            db=self.session,
+            responded_by="U7",
+            tenant_id=TENANT_ID,
+            agent_id=AGENT_ID,
+            channel="slack",
         )
         approval.post_slack_ephemeral.assert_not_awaited()
 
@@ -251,7 +264,7 @@ class TestHitlButton:
         }
         body = {"actions": [{"value": "appr-1"}], "user": {"id": "U7"}, "response_url": "https://resp"}
 
-        await service._handle_hitl_button(body, decision="approved")
+        await service._handle_hitl_button(body, decision="approved", tenant_id=TENANT_ID, agent_id=AGENT_ID)
 
         approval.post_slack_ephemeral.assert_awaited_once_with("https://resp", note)
 
@@ -259,7 +272,7 @@ class TestHitlButton:
         approval.return_value.respond_to_approval.return_value = {"already_handled": True}
         body = {"actions": [{"value": "appr-1"}], "user": {"id": "U7"}}
 
-        await service._handle_hitl_button(body, decision="approved")
+        await service._handle_hitl_button(body, decision="approved", tenant_id=TENANT_ID, agent_id=AGENT_ID)
 
         approval.post_slack_ephemeral.assert_not_awaited()
 

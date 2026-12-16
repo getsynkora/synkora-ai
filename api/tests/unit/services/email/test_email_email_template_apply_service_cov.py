@@ -18,16 +18,23 @@ def _result(value):
     return res
 
 
+def _agent_row(template_id, tenant_id=None):
+    """Result of the agent lookup: (email_template_id, tenant_id), or no row."""
+    res = MagicMock()
+    res.first.return_value = None if template_id is None else (template_id, tenant_id or uuid4())
+    return res
+
+
 class TestResolveAgentEmailTemplate:
     async def test_agent_without_template(self):
         db = AsyncMock()
-        db.execute.return_value = _result(None)
+        db.execute.return_value = _agent_row(None)
         assert await resolve_agent_email_template(uuid4(), db) is None
         assert db.execute.await_count == 1
 
     async def test_template_inactive_or_missing(self):
         db = AsyncMock()
-        db.execute.side_effect = [_result(uuid4()), _result(None)]
+        db.execute.side_effect = [_agent_row(uuid4()), _result(None)]
         assert await resolve_agent_email_template(uuid4(), db) is None
 
     async def test_returns_lightweight_dict(self):
@@ -42,7 +49,7 @@ class TestResolveAgentEmailTemplate:
             external_config=None,
         )
         db = AsyncMock()
-        db.execute.side_effect = [_result(template_id), _result(tmpl)]
+        db.execute.side_effect = [_agent_row(template_id), _result(tmpl)]
 
         resolved = await resolve_agent_email_template(uuid4(), db)
 

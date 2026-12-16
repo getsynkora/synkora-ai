@@ -13,13 +13,16 @@ from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.database import get_async_db
-from src.middleware.auth_middleware import get_current_tenant_id
-from src.models import AgentRoleType
+from src.middleware.auth_middleware import get_current_tenant_id, require_platform_admin, require_role
+from src.models import AccountRole, AgentRoleType
 from src.services.roles.agent_role_service import AgentRoleService
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/agent-roles", tags=["agent-roles"])
+
+# Role templates are workspace configuration shared by every member: changing them is for admins
+_ADMIN_ONLY = [Depends(require_role(AccountRole.ADMIN))]
 
 
 # Request/Response Models
@@ -111,7 +114,7 @@ async def list_role_types():
     }
 
 
-@router.post("", response_model=RoleResponse, status_code=201)
+@router.post("", response_model=RoleResponse, status_code=201, dependencies=_ADMIN_ONLY)
 async def create_role(
     request: CreateRoleRequest,
     tenant_id: UUID = Depends(get_current_tenant_id),
@@ -184,7 +187,7 @@ async def get_role(
         raise HTTPException(status_code=500, detail="Internal server error")
 
 
-@router.put("/{role_id}", response_model=RoleResponse)
+@router.put("/{role_id}", response_model=RoleResponse, dependencies=_ADMIN_ONLY)
 async def update_role(
     role_id: str,
     request: UpdateRoleRequest,
@@ -225,7 +228,7 @@ async def update_role(
         raise HTTPException(status_code=500, detail="Internal server error")
 
 
-@router.delete("/{role_id}", status_code=204)
+@router.delete("/{role_id}", status_code=204, dependencies=_ADMIN_ONLY)
 async def delete_role(
     role_id: str, tenant_id: UUID = Depends(get_current_tenant_id), db: AsyncSession = Depends(get_async_db)
 ):
@@ -251,7 +254,7 @@ async def delete_role(
         raise HTTPException(status_code=500, detail="Internal server error")
 
 
-@router.post("/{role_id}/clone", response_model=RoleResponse, status_code=201)
+@router.post("/{role_id}/clone", response_model=RoleResponse, status_code=201, dependencies=_ADMIN_ONLY)
 async def clone_role(
     role_id: str,
     request: CloneRoleRequest,
@@ -289,7 +292,8 @@ async def clone_role(
         raise HTTPException(status_code=500, detail="Internal server error")
 
 
-@router.post("/seed", status_code=201)
+# System templates are shown to every tenant, so only a platform administrator may create them
+@router.post("/seed", status_code=201, dependencies=[Depends(require_platform_admin)])
 async def seed_system_roles(tenant_id: UUID = Depends(get_current_tenant_id), db: AsyncSession = Depends(get_async_db)):
     """
     Seed default system role templates.

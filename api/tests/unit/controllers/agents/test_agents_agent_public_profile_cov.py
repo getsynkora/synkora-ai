@@ -146,10 +146,12 @@ class TestPublishedProfile:
         ctx.svc.get_public_profile_full.return_value = None
         resp = ctx.client.get("/api/public/agents/missing")
         assert resp.status_code == 404
-        ctx.svc.increment_view_count.assert_awaited_once()
+        ctx.svc.increment_view_count.assert_not_awaited()
 
     def test_full_payload(self, ctx):
-        agent = SimpleNamespace(id=uuid.uuid4(), agent_name="Bot", description="d", category="sales", tags=["a"])
+        agent = SimpleNamespace(
+            id=uuid.uuid4(), agent_name="Bot", description="d", category="sales", tags=["a"], is_public=True
+        )
         pricing = SimpleNamespace(
             pricing_model="per_session",
             session_credits=5,
@@ -180,14 +182,27 @@ class TestPublishedProfile:
         assert data["creator"] == {"display_name": "Ann", "bio": "hi"}
 
     def test_minimal_payload(self, ctx):
+        agent = SimpleNamespace(
+            id=uuid.uuid4(), agent_name="Bot", description=None, category=None, tags=[], is_public=True
+        )
         ctx.svc.get_public_profile_full.return_value = {
             "profile": _profile(),
-            "agent": None,
+            "agent": agent,
             "pricing": None,
             "creator": None,
         }
         data = ctx.client.get("/api/public/agents/my-bot").json()
         assert data["slug"] == "my-bot"
-        assert data["agent"] is None
         assert data["pricing"] is None
         assert data["creator"] is None
+
+    @pytest.mark.parametrize("agent", [None, SimpleNamespace(id=uuid.uuid4(), is_public=False)])
+    def test_private_or_missing_agent_is_not_served(self, ctx, agent):
+        ctx.svc.get_public_profile_full.return_value = {
+            "profile": _profile(),
+            "agent": agent,
+            "pricing": None,
+            "creator": None,
+        }
+        assert ctx.client.get("/api/public/agents/my-bot").status_code == 404
+        ctx.svc.increment_view_count.assert_not_awaited()

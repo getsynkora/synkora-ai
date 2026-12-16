@@ -112,22 +112,22 @@ class TestCredentials:
 
 
 class TestBuildClient:
-    def test_bearer_client(self, fake_http):
+    async def test_bearer_client(self, fake_http):
         http = fake_http(lambda url, params: _resp())
-        _connector()._build_client()
+        await _connector()._build_client()
         assert http.client_kwargs[0]["headers"]["Authorization"] == "Bearer tok"
 
-    def test_basic_auth_client(self, fake_http):
+    async def test_basic_auth_client(self, fake_http):
         http = fake_http(lambda url, params: _resp())
         connector = _connector(bearer=None)
         connector._auth = ("a@acme.io", "api-1")
-        connector._build_client()
+        await connector._build_client()
         assert http.client_kwargs[0]["auth"] == ("a@acme.io", "api-1")
         assert "Authorization" not in http.client_kwargs[0]["headers"]
 
-    def test_no_credentials_raises(self):
+    async def test_no_credentials_raises(self):
         with pytest.raises(ValueError, match="No Confluence credentials configured"):
-            _connector(bearer=None)._build_client()
+            await _connector(bearer=None)._build_client()
 
 
 class TestConnect:

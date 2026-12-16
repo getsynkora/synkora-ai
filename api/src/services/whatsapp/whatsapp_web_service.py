@@ -248,7 +248,12 @@ class WhatsAppWebService:
         )
 
         # Track pod-local resources (not shared)
-        cls._local[session_id] = {"client": None, "session_dir": session_dir}
+        cls._local[session_id] = {
+            "client": None,
+            "session_dir": session_dir,
+            # Kept here too: the shared record expires minutes after linking, the linked device does not.
+            "tenant_id": str(tenant_id) if tenant_id else None,
+        }
 
         def _handle_qr(qr_string: str) -> None:
             """Render a QR string to a base64 PNG and publish to Redis."""
@@ -434,7 +439,7 @@ class WhatsAppWebService:
     @classmethod
     def session_belongs_to(cls, session_id: str, tenant_id) -> bool:
         """Whether the QR session exists and was started by this tenant."""
-        data = cls._redis_read(session_id)
+        data = cls._local.get(session_id) or cls._redis_read(session_id)
         if not data or not data.get("tenant_id") or not tenant_id:
             return False
         return data.get("tenant_id") == str(tenant_id)

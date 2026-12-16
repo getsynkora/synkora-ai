@@ -11,9 +11,10 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from src.controllers.files import stored_content_type
 from src.core.database import get_async_db
 from src.middleware.agent_api_auth import knowledge_read, knowledge_write
-from src.middleware.auth_middleware import get_current_tenant_id
+from src.middleware.auth_middleware import get_current_tenant_id, require_role
 from src.models.data_source import DataSource, DataSourceStatus, DataSourceType
 from src.models.document import Document, DocumentStatus
 from src.models.document_segment import DocumentSegment
@@ -25,7 +26,8 @@ from src.models.knowledge_base import (
     KnowledgeBaseStatus,
     VectorDBProvider,
 )
-from src.models.tenant import Tenant, TenantPlan, TenantStatus
+from src.models.tenant import AccountRole, Tenant, TenantPlan, TenantStatus
+from src.services.data_sources.config_secrets import ConfigSecretError, mask_config
 from src.services.knowledge_base import RAGService
 from src.services.knowledge_base.embedding_service import EmbeddingService
 from src.services.knowledge_base.vector_db_config_guard import (
@@ -44,6 +46,10 @@ _kb_file_security = FileSecurityService()
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/knowledge-bases", tags=["knowledge-bases"])
+
+# Creating, reconfiguring or deleting a knowledge base (its embedding / vector-DB keys and all of its
+# vectors) is an admin action, like attaching one to an agent. Members can still read, search and add documents.
+_require_admin = require_role(AccountRole.ADMIN)
 
 
 # Request/Response Models
@@ -157,7 +163,7 @@ async def get_default_tenant(db: AsyncSession) -> UUID:
     return tenant.id
 
 
-@router.post("", response_model=KnowledgeBaseResponse, status_code=201)
+@router.post("", response_model=KnowledgeBaseResponse, status_code=201, dependencies=[Depends(_require_admin)])
 async def create_knowledge_base(
     request: CreateKnowledgeBaseRequest,
     tenant_id: UUID = Depends(get_current_tenant_id),
@@ -229,9 +235,9 @@ async def create_knowledge_base(
             tenant_id=str(kb.tenant_id),
             embedding_provider=kb.embedding_provider,
             embedding_model=kb.embedding_model,
-            embedding_config=kb.get_embedding_config_decrypted(),
+            embedding_config=mask_config(kb.embedding_config),
             vector_db_provider=kb.vector_db_provider,
-            vector_db_config=kb.get_vector_db_config_decrypted(),
+            vector_db_config=mask_config(kb.vector_db_config),
             chunking_strategy=kb.chunking_strategy,
             chunk_size=kb.chunk_size,
             chunk_overlap=kb.chunk_overlap,
@@ -279,9 +285,9 @@ async def list_knowledge_bases(
                 tenant_id=str(kb.tenant_id),
                 embedding_provider=kb.embedding_provider,
                 embedding_model=kb.embedding_model,
-                embedding_config=kb.embedding_config or {},
+                embedding_config=mask_config(kb.embedding_config),
                 vector_db_provider=kb.vector_db_provider,
-                vector_db_config=kb.vector_db_config or {},
+                vector_db_config=mask_config(kb.vector_db_config),
                 chunking_strategy=kb.chunking_strategy,
                 chunk_size=kb.chunk_size,
                 chunk_overlap=kb.chunk_overlap,
@@ -330,9 +336,9 @@ async def get_knowledge_base(
             tenant_id=str(kb.tenant_id),
             embedding_provider=kb.embedding_provider,
             embedding_model=kb.embedding_model,
-            embedding_config=kb.embedding_config or {},
+            embedding_config=mask_config(kb.embedding_config),
             vector_db_provider=kb.vector_db_provider,
-            vector_db_config=kb.vector_db_config or {},
+            vector_db_config=mask_config(kb.vector_db_config),
             chunking_strategy=kb.chunking_strategy,
             chunk_size=kb.chunk_size,
             chunk_overlap=kb.chunk_overlap,
@@ -354,7 +360,7 @@ async def get_knowledge_base(
         raise HTTPException(status_code=500, detail="Internal server error")
 
 
-@router.put("/{kb_id}", response_model=KnowledgeBaseResponse)
+@router.put("/{kb_id}", response_model=KnowledgeBaseResponse, dependencies=[Depends(_require_admin)])
 async def update_knowledge_base(
     kb_id: int,
     request: UpdateKnowledgeBaseRequest,
@@ -384,8 +390,13 @@ async def update_knowledge_base(
             kb.embedding_provider = request.embedding_provider
         if request.embedding_model is not None:
             kb.embedding_model = request.embedding_model
+        # Stored keys are never shown, so an edit that omits a key or sends its mask back keeps it;
+        # moving the endpoint while keeping a stored key is refused (the key would go to the new host).
         if request.embedding_config is not None:
-            kb.set_embedding_config_encrypted(request.embedding_config)
+            try:
+                kb.update_embedding_config(request.embedding_config)
+            except ConfigSecretError as e:
+                raise HTTPException(status_code=400, detail=str(e))
         if request.vector_db_provider is not None:
             kb.vector_db_provider = request.vector_db_provider
         if request.vector_db_config is not None:
@@ -393,7 +404,10 @@ async def update_knowledge_base(
                 await validate_vector_db_config(db, request.vector_db_config, kb.id, kb.vector_db_config)
             except VectorDBConfigError as e:
                 raise HTTPException(status_code=e.status_code, detail=str(e))
-            kb.set_vector_db_config_encrypted(request.vector_db_config)
+            try:
+                kb.update_vector_db_config(request.vector_db_config)
+            except ConfigSecretError as e:
+                raise HTTPException(status_code=400, detail=str(e))
         if request.chunking_strategy is not None:
             kb.chunking_strategy = request.chunking_strategy
         if request.chunk_size is not None:
@@ -424,9 +438,9 @@ async def update_knowledge_base(
             tenant_id=str(kb.tenant_id),
             embedding_provider=kb.embedding_provider,
             embedding_model=kb.embedding_model,
-            embedding_config=kb.embedding_config or {},
+            embedding_config=mask_config(kb.embedding_config),
             vector_db_provider=kb.vector_db_provider,
-            vector_db_config=kb.vector_db_config or {},
+            vector_db_config=mask_config(kb.vector_db_config),
             chunking_strategy=kb.chunking_strategy,
             chunk_size=kb.chunk_size,
             chunk_overlap=kb.chunk_overlap,
@@ -449,7 +463,7 @@ async def update_knowledge_base(
         raise HTTPException(status_code=500, detail="Internal server error")
 
 
-@router.delete("/{kb_id}", status_code=204)
+@router.delete("/{kb_id}", status_code=204, dependencies=[Depends(_require_admin)])
 async def delete_knowledge_base(
     kb_id: int,
     tenant_id: UUID = Depends(get_current_tenant_id),
@@ -795,13 +809,19 @@ async def upload_documents(
                 # Generate S3 key with sanitized filename
                 s3_key = f"knowledge-bases/kb-{kb.id}/uploads/{unique_filename}"
 
+                # The stored object is later opened through a presigned link. HTML (or anything else a browser
+                # would run) must not be served inline from the storage origin, so it is stored as an opaque
+                # download; Document.mime_type keeps the real type for text extraction.
+                storage_content_type, storage_disposition = stored_content_type(safe_filename, mime)
+
                 # Upload to S3
                 logger.info(f"Uploading {file.filename} to S3...")
                 s3_result = await asyncio.to_thread(
                     s3_storage.upload_file,
                     file_content=content,
                     key=s3_key,
-                    content_type=mime,
+                    content_type=storage_content_type,
+                    content_disposition=storage_disposition,
                     metadata={
                         "knowledge_base_id": str(kb.id),
                         "tenant_id": str(tenant_id),

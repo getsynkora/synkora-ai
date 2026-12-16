@@ -317,12 +317,32 @@ class HumanApprovalService:
         feedback_text: str | None,
         db: AsyncSession,
         responded_by: str | None = None,
-        tenant_id: UUID | None = None,
+        *,
+        tenant_id: UUID,
+        agent_id: UUID | None = None,
+        channel: str | None = None,
     ) -> dict:
-        """Handle a dashboard-originated or button-click respond action."""
-        stmt = select(AgentApprovalRequest).filter(AgentApprovalRequest.id == approval_id)
-        if tenant_id is not None:
-            stmt = stmt.filter(AgentApprovalRequest.tenant_id == tenant_id)
+        """Handle a dashboard-originated or button-click respond action.
+
+        The approval id alone proves nothing: a Slack button value or a URL can carry any
+        tenant's id. Every caller must say which tenant it acts for, and a channel caller
+        (a Slack bot) also passes its agent and channel, so one tenant's bot can never
+        release another tenant's gated run.
+        """
+        if not tenant_id:
+            raise ValueError("tenant_id is required to respond to an approval")
+        try:
+            approval_id = approval_id if isinstance(approval_id, UUID) else UUID(str(approval_id))
+        except ValueError as exc:
+            raise ValueError("Approval not found") from exc
+        stmt = select(AgentApprovalRequest).filter(
+            AgentApprovalRequest.id == approval_id,
+            AgentApprovalRequest.tenant_id == tenant_id,
+        )
+        if agent_id is not None:
+            stmt = stmt.filter(AgentApprovalRequest.agent_id == agent_id)
+        if channel is not None:
+            stmt = stmt.filter(AgentApprovalRequest.notification_channel == channel)
         result = await db.execute(stmt)
         approval = result.scalar_one_or_none()
         if not approval:
@@ -363,12 +383,38 @@ class HumanApprovalService:
         return {"status": approval.status.value, "approval_id": str(approval.id)}
 
     @staticmethod
+    def is_slack_response_url(response_url: object) -> bool:
+        """Whether the URL is one of Slack's own interaction response hooks."""
+        from urllib.parse import urlsplit
+
+        if not isinstance(response_url, str):
+            return False
+        try:
+            parts = urlsplit(response_url)
+            port = parts.port
+        except ValueError:
+            return False
+        return (
+            parts.scheme == "https"
+            and parts.hostname == "hooks.slack.com"
+            and port in (None, 443)
+            and not parts.username
+            and not parts.password
+        )
+
+    @staticmethod
     async def post_slack_ephemeral(response_url: str, text: str) -> None:
         """Send an ephemeral message back to a Slack interaction via its response_url."""
         import httpx
 
+        # The URL comes from the interaction payload, which an Event Mode bot owner can sign
+        # themselves: posting to whatever it names would let them reach internal services.
+        if not HumanApprovalService.is_slack_response_url(response_url):
+            logger.warning("Ignoring Slack response_url that is not a Slack hooks URL")
+            return
+
         try:
-            async with httpx.AsyncClient(timeout=5.0) as client:
+            async with httpx.AsyncClient(timeout=5.0, follow_redirects=False) as client:
                 await client.post(response_url, json={"text": text, "replace_original": False})
         except Exception as exc:
             logger.warning(f"Failed to post ephemeral response via response_url: {exc}")
@@ -441,7 +487,9 @@ class HumanApprovalService:
         from src.services.agents.security import decrypt_value
 
         # Find the Slack bot linked to this agent
-        result = await self._db.execute(sa_select(SlackBot).filter(SlackBot.agent_id == approval.agent_id))
+        result = await self._db.execute(
+            sa_select(SlackBot).filter(SlackBot.agent_id == approval.agent_id, SlackBot.tenant_id == approval.tenant_id)
+        )
         bot = result.scalar_one_or_none()
         if not bot:
             logger.warning(f"No Slack bot found for agent {approval.agent_id}")
@@ -534,7 +582,15 @@ class HumanApprovalService:
         if not bot_id or not channel_id or not message_ts:
             return
 
-        bot = await self._db.get(SlackBot, bot_id)
+        # Only ever post with a bot of the approval's own tenant.
+        try:
+            bot_uuid = UUID(str(bot_id))
+        except ValueError:
+            return
+        result = await self._db.execute(
+            select(SlackBot).filter(SlackBot.id == bot_uuid, SlackBot.tenant_id == approval.tenant_id)
+        )
+        bot = result.scalar_one_or_none()
         if not bot:
             return
 
@@ -572,9 +628,19 @@ class HumanApprovalService:
             logger.warning("WhatsApp approval missing bot_id or to_phone in channel_config")
             return
 
-        bot = await self._db.get(WhatsAppBot, bot_id)
+        # bot_id comes from tenant-editable config: without the tenant filter, knowing another
+        # tenant's bot id would be enough to send messages from their business number.
+        try:
+            bot_uuid = UUID(str(bot_id))
+        except ValueError:
+            logger.warning("WhatsApp approval has an invalid bot_id in channel_config")
+            return
+        result = await self._db.execute(
+            select(WhatsAppBot).filter(WhatsAppBot.id == bot_uuid, WhatsAppBot.tenant_id == approval.tenant_id)
+        )
+        bot = result.scalar_one_or_none()
         if not bot:
-            logger.warning(f"WhatsApp bot {bot_id} not found")
+            logger.warning(f"WhatsApp bot {bot_id} not found for tenant {approval.tenant_id}")
             return
 
         try:
@@ -615,6 +681,12 @@ class HumanApprovalService:
             logger.warning("WhatsApp Web approval missing session_id or to_phone")
             return
 
+        # session_id comes from tenant-editable config: only send through a linked device
+        # session that this tenant started, never another tenant's.
+        if not WhatsAppWebService.session_belongs_to(str(session_id), approval.tenant_id):
+            logger.warning(f"WhatsApp Web session {session_id} does not belong to tenant {approval.tenant_id}")
+            return
+
         args_preview = json.dumps(approval.tool_args, ensure_ascii=False)
         if len(args_preview) > 200:
             args_preview = args_preview[:197] + "..."
@@ -633,11 +705,33 @@ class HumanApprovalService:
         """Persist an approval prompt into the agent's autonomous memory conversation."""
         import uuid as uuid_module
 
+        from src.models.agent import Agent
+        from src.models.conversation import Conversation
         from src.models.message import Message, MessageRole
 
         conv_id_str = channel_config.get("conversation_id")
         if not conv_id_str:
             logger.warning("Chat approval missing conversation_id in channel_config")
+            return
+
+        # conversation_id comes from tenant-editable config: only write into a conversation of
+        # this approval's own agent and tenant, never into another tenant's chat.
+        try:
+            conv_uuid = uuid_module.UUID(str(conv_id_str))
+        except ValueError:
+            logger.warning("Chat approval has an invalid conversation_id in channel_config")
+            return
+        owned = await self._db.scalar(
+            select(Conversation.id)
+            .join(Agent, Agent.id == Conversation.agent_id)
+            .where(
+                Conversation.id == conv_uuid,
+                Conversation.agent_id == approval.agent_id,
+                Agent.tenant_id == approval.tenant_id,
+            )
+        )
+        if owned is None:
+            logger.warning(f"Chat approval conversation {conv_id_str} does not belong to agent {approval.agent_id}")
             return
 
         args_preview = json.dumps(approval.tool_args, ensure_ascii=False)
@@ -652,7 +746,7 @@ class HumanApprovalService:
 
         msg = Message(
             id=uuid_module.uuid4(),
-            conversation_id=uuid_module.UUID(conv_id_str),
+            conversation_id=conv_uuid,
             role=MessageRole.ASSISTANT,
             content=content,
             message_metadata={"approval_id": str(approval.id), "source": "hitl"},

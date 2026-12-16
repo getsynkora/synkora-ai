@@ -19,14 +19,39 @@ from src.tasks.notification_tasks import send_task_notification
 logger = logging.getLogger(__name__)
 
 
+def scheduled_query_connector(db_connection: DatabaseConnection, query: Any):
+    """The connector a scheduled query may run on, or ValueError when the run is refused.
+
+    A scheduled query is tenant-written text run against a tenant-saved host, so it gets the same
+    guards as the agent database tool:
+    - the host is checked again right before dialling (a saved name can later resolve to an internal
+      address, and old rows were saved before hosts were checked);
+    - only a single read-only statement is accepted, and PostgreSQL runs it in a READ ONLY transaction.
+    Blocking (resolves the host): call it off the event loop.
+    """
+    from src.services.agents.internal_tools.database_tools import _write_guard_error
+    from src.services.security.url_validator import check_database_target
+
+    db_type = db_connection.database_type
+    if db_type not in (DatabaseConnectionType.POSTGRESQL, DatabaseConnectionType.ELASTICSEARCH):
+        raise ValueError(f"Unsupported database type: {db_type}")
+
+    target_error = check_database_target(db_type, db_connection.host, db_connection.port)
+    if target_error:
+        raise ValueError(f"Database target is not allowed: {target_error}")
+    if not isinstance(query, str) or not query.strip():
+        raise ValueError("Scheduled query is empty")
+    write_error = _write_guard_error(db_type, query)
+    if write_error:
+        raise ValueError(write_error)
+    if db_type == DatabaseConnectionType.POSTGRESQL:
+        return PostgreSQLConnector(db_connection, read_only=True)
+    return ElasticsearchConnector(db_connection)
+
+
 def _run_query_sync(db_connection: DatabaseConnection, query: str, task_id: Any) -> dict[str, Any]:
     """Run a database query synchronously (called via run_in_executor from async context)."""
-    if db_connection.database_type == DatabaseConnectionType.POSTGRESQL:
-        connector = PostgreSQLConnector(db_connection)
-    elif db_connection.database_type == DatabaseConnectionType.ELASTICSEARCH:
-        connector = ElasticsearchConnector(db_connection)
-    else:
-        raise ValueError(f"Unsupported database type: {db_connection.database_type}")
+    connector = scheduled_query_connector(db_connection, query)
 
     async def _run():
         await connector.connect()

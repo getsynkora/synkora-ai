@@ -5,6 +5,7 @@ Service for processing context files attached to agents.
 Handles file validation, S3 upload, and text extraction.
 """
 
+import asyncio
 import csv
 import io
 import logging
@@ -157,12 +158,21 @@ class AgentContextFileProcessor:
             file_ext = Path(filename).suffix
             s3_key = f"agent-context/agent-{agent.id}/context-files/file-{file_uuid}{file_ext}"
 
-            # Upload to S3
+            # The object is later opened through a presigned link. HTML (or anything else a browser would
+            # run) must not open as a page on the storage origin, so it is stored as an opaque download;
+            # AgentContextFile.file_type keeps the real type for text extraction.
+            from src.controllers.files import stored_content_type
+
+            storage_content_type, storage_disposition = stored_content_type(filename, content_type)
+
+            # Upload to S3 (blocking client: keep it off the event loop)
             logger.info(f"Uploading file {filename} to S3: {s3_key}")
-            await self.s3_storage.upload_file_content(
+            await asyncio.to_thread(
+                self.s3_storage.upload_file,
                 file_content=file_content,
                 key=s3_key,
-                content_type=content_type,
+                content_type=storage_content_type,
+                content_disposition=storage_disposition,
                 metadata={"agent_id": str(agent.id), "original_filename": filename, "tenant_id": str(agent.tenant_id)},
             )
 

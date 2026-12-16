@@ -10,7 +10,8 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.database import get_async_db
-from src.middleware.auth_middleware import get_current_tenant_id
+from src.middleware.auth_middleware import get_current_tenant_id, require_role
+from src.models import AccountRole
 from src.models.load_test import LoadTest, LoadTestStatus
 from src.models.test_result import MetricType, TestResult
 from src.models.test_run import TestRun, TestRunStatus
@@ -25,10 +26,15 @@ from src.schemas.load_testing import (
     TestRunListResponse,
     TestRunResponse,
 )
+from src.services.load_testing.k6_generator import redact_k6_script
+from src.services.load_testing.limits import MAX_CONCURRENT_RUNS_PER_TENANT, validate_load_config
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/test-runs", tags=["test-runs"])
+
+# Stopping a run or exporting its results is for admins, like starting it
+_ADMIN_ONLY = [Depends(require_role(AccountRole.ADMIN))]
 
 
 # ============================================================================
@@ -42,11 +48,23 @@ async def start_test_run(
     request: StartTestRunRequest | None = None,
     tenant_id: UUID = Depends(get_current_tenant_id),
     db: AsyncSession = Depends(get_async_db),
+    _: None = Depends(require_role(AccountRole.ADMIN)),
 ):
     """Start a new test run for a load test."""
     try:
+        # The checks below count the tenant's active runs and then insert one. Requests sent together would all
+        # count before any of them inserts and all pass, so take a per-tenant lock for the rest of the
+        # transaction: the next request waits here and then sees the run this one created.
+        await db.scalar(select(func.pg_advisory_xact_lock(func.hashtext(f"load-test-runs:{tenant_id}"))))
+
         # Get load test
         load_test = await _get_load_test(db, load_test_id, tenant_id)
+
+        # A configuration saved before the caps existed must not start either.
+        try:
+            validate_load_config(load_test.load_config)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=f"Invalid load_config: {e}")
 
         # Check if test is already running
         result = await db.execute(
@@ -60,6 +78,22 @@ async def start_test_run(
             raise HTTPException(
                 status_code=400,
                 detail="A test run is already in progress for this load test",
+            )
+
+        # One run per load test is not a limit when load tests are free to create: cap how many
+        # runs a tenant can have sending traffic at once.
+        active_runs = await db.execute(
+            select(func.count())
+            .select_from(TestRun)
+            .filter(
+                TestRun.tenant_id == tenant_id,
+                TestRun.status.in_([TestRunStatus.PENDING, TestRunStatus.RUNNING, TestRunStatus.INITIALIZING]),
+            )
+        )
+        if (active_runs.scalar() or 0) >= MAX_CONCURRENT_RUNS_PER_TENANT:
+            raise HTTPException(
+                status_code=429,
+                detail=f"At most {MAX_CONCURRENT_RUNS_PER_TENANT} test runs can be in progress at once",
             )
 
         # Update load test status
@@ -160,7 +194,7 @@ async def get_test_run(
         raise HTTPException(status_code=500, detail="An unexpected error occurred")
 
 
-@router.post("/{test_run_id}/cancel", response_model=TestRunResponse)
+@router.post("/{test_run_id}/cancel", response_model=TestRunResponse, dependencies=_ADMIN_ONLY)
 async def cancel_test_run(
     test_run_id: UUID,
     tenant_id: UUID = Depends(get_current_tenant_id),
@@ -319,7 +353,7 @@ async def stream_test_results(
         raise HTTPException(status_code=500, detail="An unexpected error occurred")
 
 
-@router.post("/{test_run_id}/export", response_model=ExportResponse)
+@router.post("/{test_run_id}/export", response_model=ExportResponse, dependencies=_ADMIN_ONLY)
 async def export_test_results(
     test_run_id: UUID,
     request: ExportRequest,
@@ -340,7 +374,7 @@ async def export_test_results(
             str(test_run_id),
             request.format,
             request.include_time_series,
-            request.include_k6_script,
+            request.include_k6_script,  # the task writes the masked copy
         )
 
         # Wait for result (with timeout)
@@ -422,7 +456,8 @@ def _test_run_to_detail_response(test_run: TestRun) -> TestRunDetailResponse:
         total_requests=test_run.total_requests,
         duration_seconds=test_run.duration_seconds,
         is_active=test_run.is_active,
-        k6_script=test_run.k6_script,
+        # The script that ran carries the decrypted target API key; show a masked copy.
+        k6_script=redact_k6_script(test_run.k6_script),
         k6_options=test_run.k6_options,
         executor_info=test_run.executor_info,
         created_at=test_run.created_at,

@@ -7,7 +7,8 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.database import get_async_db
-from src.middleware.auth_middleware import get_current_account, get_current_tenant_id
+from src.middleware.auth_middleware import get_current_account, get_current_tenant_id, require_role
+from src.models import AccountRole
 from src.schemas.brain_domain import (
     AssignDataSourceBody,
     BrainDomainCreate,
@@ -25,6 +26,9 @@ from src.services.company_brain.domain_service import (
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
+
+# Domains create shared permission rows and decide which sources feed the company brain: admin only.
+_require_admin = require_role(AccountRole.ADMIN)
 
 
 async def _require_tenant_kb(knowledge_base_id: int | None, tenant_id: UUID, db: AsyncSession) -> None:
@@ -53,7 +57,11 @@ async def list_brain_domains(
 
 
 @router.post(
-    "/brain/domains", response_model=BrainDomainResponse, status_code=status.HTTP_201_CREATED, tags=["company-brain"]
+    "/brain/domains",
+    response_model=BrainDomainResponse,
+    status_code=status.HTTP_201_CREATED,
+    tags=["company-brain"],
+    dependencies=[Depends(_require_admin)],
 )
 async def create_brain_domain(
     body: BrainDomainCreate,
@@ -100,7 +108,12 @@ async def get_brain_domain(
     return domain
 
 
-@router.patch("/brain/domains/{domain_id}", response_model=BrainDomainResponse, tags=["company-brain"])
+@router.patch(
+    "/brain/domains/{domain_id}",
+    response_model=BrainDomainResponse,
+    tags=["company-brain"],
+    dependencies=[Depends(_require_admin)],
+)
 async def update_brain_domain(
     domain_id: UUID,
     body: BrainDomainUpdate,
@@ -117,7 +130,12 @@ async def update_brain_domain(
     return await update_domain(domain, updates, db)
 
 
-@router.delete("/brain/domains/{domain_id}", status_code=status.HTTP_204_NO_CONTENT, tags=["company-brain"])
+@router.delete(
+    "/brain/domains/{domain_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    tags=["company-brain"],
+    dependencies=[Depends(_require_admin)],
+)
 async def delete_brain_domain(
     domain_id: UUID,
     tenant_id: UUID = Depends(get_current_tenant_id),
@@ -130,7 +148,12 @@ async def delete_brain_domain(
     await delete_domain(domain, db)
 
 
-@router.post("/brain/domains/assign-source", status_code=status.HTTP_200_OK, tags=["company-brain"])
+@router.post(
+    "/brain/domains/assign-source",
+    status_code=status.HTTP_200_OK,
+    tags=["company-brain"],
+    dependencies=[Depends(_require_admin)],
+)
 async def assign_source_to_domain(
     body: AssignDataSourceBody,
     tenant_id: UUID = Depends(get_current_tenant_id),

@@ -16,7 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 @pytest_asyncio.fixture
 async def admin_auth_headers(async_client: AsyncClient, async_db_session: AsyncSession):
-    """Create authenticated admin user and return headers with tenant info."""
+    """Create an authenticated platform administrator and return headers with tenant info."""
     from src.models import Account, AccountStatus
 
     email = f"tools_admin_{uuid.uuid4().hex[:8]}@example.com"
@@ -40,10 +40,10 @@ async def admin_auth_headers(async_client: AsyncClient, async_db_session: AsyncS
     result = await async_db_session.execute(select(Account).filter_by(email=email))
     account = result.scalar_one_or_none()
     account.status = AccountStatus.ACTIVE
+    # These settings are shared by every tenant, so the routes need a platform administrator;
+    # owning a workspace is not enough.
+    account.is_platform_admin = "true"
     await async_db_session.commit()
-
-    # Ensure user has ADMIN role (OWNER role should have admin access)
-    # The registration creates an OWNER role which has admin permissions
 
     # Login
     login_response = await async_client.post(

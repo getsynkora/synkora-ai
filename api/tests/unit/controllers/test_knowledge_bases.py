@@ -8,7 +8,7 @@ import pytest
 from fastapi import FastAPI, status
 from fastapi.testclient import TestClient
 
-from src.controllers.knowledge_bases import router
+from src.controllers.knowledge_bases import _require_admin, router
 from src.core.database import get_async_db
 from src.middleware.agent_api_auth import knowledge_read, knowledge_write
 from src.middleware.auth_middleware import get_current_tenant_id
@@ -63,6 +63,7 @@ def client(mock_db_session):
     # Mock tenant ID
     tenant_id = uuid.uuid4()
     app.dependency_overrides[get_current_tenant_id] = lambda: tenant_id
+    app.dependency_overrides[_require_admin] = lambda: None  # caller is a workspace admin
     app.dependency_overrides[knowledge_read] = lambda: tenant_id
     app.dependency_overrides[knowledge_write] = lambda: tenant_id
 

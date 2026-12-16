@@ -27,6 +27,7 @@ from .git_helpers import (
     async_run_git_command,
     git_ref_error,
 )
+from .outbound_http import checked_base_url, guarded_request
 
 logger = logging.getLogger(__name__)
 
@@ -63,6 +64,9 @@ async def _get_gitlab_credentials(runtime_context: Any, tool_name: str = "intern
     }
 
 
+_GITLAB_SAAS_URL = "https://gitlab.com"
+
+
 async def _make_gitlab_request(
     endpoint: str,
     method: str = "GET",
@@ -71,13 +75,27 @@ async def _make_gitlab_request(
     json_data: dict[str, Any] = None,
 ) -> dict[str, Any]:
     """Make authenticated request to GitLab API."""
-    base_url = credentials.get("base_url", "https://gitlab.com").rstrip("/")
+    base_url = checked_base_url(credentials.get("base_url") or _GITLAB_SAAS_URL, "GitLab base URL")
     url = f"{base_url}/api/v4{endpoint}"
+    if method not in ("GET", "POST", "PUT", "DELETE"):
+        raise ValueError(f"Unsupported HTTP method: {method}")
 
     headers = {
         "Authorization": f"Bearer {credentials.get('access_token')}",
         "Content-Type": "application/json",
     }
+
+    if base_url != _GITLAB_SAAS_URL:
+        # A self-hosted instance URL is typed in by the tenant: it must not be a way to reach
+        # internal services from the platform's network.
+        response = await guarded_request(
+            method,
+            url,
+            headers=headers,
+            params=params if method == "GET" else None,
+            json=json_data if method in ("POST", "PUT") else None,
+        )
+        return _gitlab_result(response)
 
     async with httpx.AsyncClient() as client:
         if method == "GET":
@@ -86,26 +104,29 @@ async def _make_gitlab_request(
             response = await client.post(url, headers=headers, json=json_data, timeout=30.0)
         elif method == "PUT":
             response = await client.put(url, headers=headers, json=json_data, timeout=30.0)
-        elif method == "DELETE":
-            response = await client.delete(url, headers=headers, timeout=30.0)
         else:
-            raise ValueError(f"Unsupported HTTP method: {method}")
+            response = await client.delete(url, headers=headers, timeout=30.0)
 
-        if response.status_code == 401:
-            raise ValueError("GitLab authentication failed. Token may be expired or invalid.")
-        elif response.status_code == 403:
-            raise ValueError("GitLab API access forbidden. Check your token permissions.")
-        elif response.status_code == 404:
-            raise ValueError("GitLab resource not found. Check the project/resource ID.")
-        elif response.status_code == 429:
-            raise ValueError("GitLab API rate limit exceeded. Please try again later.")
+        return _gitlab_result(response)
 
-        response.raise_for_status()
 
-        if response.status_code == 204 or not response.content:
-            return {"success": True}
+def _gitlab_result(response: httpx.Response) -> dict[str, Any]:
+    """Map a GitLab API response to its JSON body or a clear error."""
+    if response.status_code == 401:
+        raise ValueError("GitLab authentication failed. Token may be expired or invalid.")
+    elif response.status_code == 403:
+        raise ValueError("GitLab API access forbidden. Check your token permissions.")
+    elif response.status_code == 404:
+        raise ValueError("GitLab resource not found. Check the project/resource ID.")
+    elif response.status_code == 429:
+        raise ValueError("GitLab API rate limit exceeded. Please try again later.")
 
-        return response.json()
+    response.raise_for_status()
+
+    if response.status_code == 204 or not response.content:
+        return {"success": True}
+
+    return response.json()
 
 
 async def internal_gitlab_get_user(

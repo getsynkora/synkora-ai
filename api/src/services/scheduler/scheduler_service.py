@@ -27,7 +27,9 @@ class SchedulerService:
         self.task_executor = TaskExecutor(db)
         self.cron_validator = CronValidator()
 
-    async def _validate_references(self, tenant_id: uuid.UUID, task_type: str, config: dict) -> None:
+    async def _validate_references(
+        self, tenant_id: uuid.UUID, task_type: str, config: dict, previous_config: dict | None = None
+    ) -> None:
         """Validate JSON resource references before persisting a task."""
         from pydantic import BaseModel, ConfigDict
 
@@ -69,6 +71,114 @@ class SchedulerService:
             )
             if connection is None:
                 raise ValueError("Database connection is unavailable in this tenant")
+        await self._validate_channel_references(tenant_id, config, previous_config)
+
+    async def validate_autonomous_config(
+        self, tenant_id: uuid.UUID, config: dict, previous_config: dict | None = None
+    ) -> None:
+        """
+        Check an autonomous-agent task config before it is stored.
+
+        Every route that writes this config must call it, not only the scheduled-task API: the agent's own
+        autonomous routes store the same JSON, and an unchecked bot or session id there points approval
+        messages (and the reply routing for them) at another tenant's WhatsApp number.
+
+        Raises:
+            ValueError: an id in the config is not the tenant's own
+        """
+        await self._validate_references(tenant_id, "autonomous_agent", config, previous_config)
+
+    async def _validate_channel_references(
+        self, tenant_id: uuid.UUID, config: dict, previous_config: dict | None = None
+    ) -> None:
+        """Conversation, bot and session ids in a task config must be the caller's own.
+
+        The config is free-form JSON from the tenant. Without this, saving another tenant's
+        conversation id would let the task's memory routes read or wipe that conversation, and
+        another tenant's bot id would send approval messages from their number.
+
+        An id that is already stored for the same agent is not looked up again, so a task whose
+        memory conversation has since been deleted can still be edited.
+        """
+        from src.models.conversation import Conversation
+        from src.models.whatsapp_bot import WhatsAppBot
+
+        channel_config = config.get("approval_channel_config") or {}
+        if not isinstance(channel_config, dict):
+            raise ValueError("approval_channel_config must be an object")
+
+        previous = previous_config if isinstance(previous_config, dict) else {}
+        previous_channel = previous.get("approval_channel_config")
+        previous_channel = previous_channel if isinstance(previous_channel, dict) else {}
+        same_agent = bool(previous) and str(previous.get("agent_id")) == str(config.get("agent_id"))
+
+        def _changed(value, stored) -> bool:
+            # Each id is compared with the one stored in its own field: an id accepted as the approval chat
+            # must not become acceptable as the memory conversation, which has the stricter rule below.
+            return bool(value) and not (same_agent and stored and str(value) == str(stored))
+
+        memory_id = config.get("autonomous_conversation_id")
+        approval_chat_id = channel_config.get("conversation_id")
+        check_memory = _changed(memory_id, previous.get("autonomous_conversation_id"))
+        check_approval_chat = _changed(approval_chat_id, previous_channel.get("conversation_id"))
+        if check_memory or check_approval_chat:
+            try:
+                agent_id = uuid.UUID(str(config.get("agent_id", "")))
+                memory_uuid = uuid.UUID(str(memory_id)) if check_memory else None
+                approval_chat_uuid = uuid.UUID(str(approval_chat_id)) if check_approval_chat else None
+            except ValueError as e:
+                raise ValueError("Conversation is unavailable for this agent") from e
+            # agent_id was checked against the tenant above, so these also scope to the tenant.
+            if memory_uuid is not None:
+                # The run's memory is replayed into the agent's context and written to on every run. It is a
+                # conversation with no user (the scheduler creates it that way); a member's own conversation
+                # with the same agent must not be put here, or its content would surface in the run's output.
+                conversation = await self.db.scalar(
+                    select(Conversation.id).where(
+                        Conversation.id == memory_uuid,
+                        Conversation.agent_id == agent_id,
+                        Conversation.account_id.is_(None),
+                    )
+                )
+                if conversation is None:
+                    raise ValueError("Conversation is unavailable for this agent")
+            if approval_chat_uuid is not None:
+                conversation = await self.db.scalar(
+                    select(Conversation.id).where(
+                        Conversation.id == approval_chat_uuid, Conversation.agent_id == agent_id
+                    )
+                )
+                if conversation is None:
+                    raise ValueError("Conversation is unavailable for this agent")
+
+        bot_id = channel_config.get("bot_id")
+        if bot_id and str(bot_id) != str(previous_channel.get("bot_id")):
+            try:
+                bot_uuid = uuid.UUID(str(bot_id))
+            except ValueError as e:
+                raise ValueError("WhatsApp bot is unavailable in this tenant") from e
+            bot = await self.db.scalar(
+                select(WhatsAppBot.id).where(WhatsAppBot.id == bot_uuid, WhatsAppBot.tenant_id == tenant_id)
+            )
+            if bot is None:
+                raise ValueError("WhatsApp bot is unavailable in this tenant")
+
+        session_id = channel_config.get("session_id")
+        if session_id and str(session_id) != str(previous_channel.get("session_id")):
+            from src.services.whatsapp.whatsapp_web_service import WhatsAppWebService
+
+            if not WhatsAppWebService.session_belongs_to(str(session_id), tenant_id):
+                raise ValueError("WhatsApp session is unavailable in this tenant")
+
+    async def _enforce_plan_limit(self, tenant_id: uuid.UUID) -> None:
+        """Refuse a new task once the tenant's plan allows no more.
+
+        The plan middleware only sees the REST route; agent tools create tasks through this service,
+        so the limit is applied here for every caller.
+        """
+        from src.services.billing.plan_restriction_service import PlanRestrictionService
+
+        await PlanRestrictionService(self.db).enforce_creation(tenant_id, "scheduled_task")
 
     async def create_task(
         self,
@@ -114,6 +224,7 @@ class SchedulerService:
             task_config["query"] = query
 
         await self._validate_references(tenant_id, task_type, task_config)
+        await self._enforce_plan_limit(tenant_id)
 
         task = ScheduledTask(
             tenant_id=tenant_id,
@@ -168,6 +279,7 @@ class SchedulerService:
         task_config = config or {}
 
         await self._validate_references(tenant_id, task_type, task_config)
+        await self._enforce_plan_limit(tenant_id)
 
         task = ScheduledTask(
             tenant_id=tenant_id,
@@ -230,7 +342,10 @@ class SchedulerService:
             kwargs["config"] = dict(kwargs.get("config", task.config) or {})
             kwargs["config"]["database_connection_id"] = kwargs.pop("database_connection_id")
         await self._validate_references(
-            task.tenant_id, kwargs.get("task_type", task.task_type), kwargs.get("config", task.config) or {}
+            task.tenant_id,
+            kwargs.get("task_type", task.task_type),
+            kwargs.get("config", task.config) or {},
+            previous_config=task.config,
         )
 
         # Update fields

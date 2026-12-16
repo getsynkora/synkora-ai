@@ -70,12 +70,15 @@ async def test_login_policy_lookup_failure_never_issues_session(failed_query):
 async def test_reset_does_not_commit_when_revocation_fails(failure):
     account = SimpleNamespace(
         id=uuid4(),
+        email="user@example.com",
+        auth_provider="local",
         auth_version=0,
         password_history=[],
         reset_token_expires_at=(datetime.now(UTC) + timedelta(minutes=10)).isoformat(),
     )
     result = MagicMock()
     result.scalar_one_or_none.return_value = account
+    result.scalars.return_value.all.return_value = []  # no social sign-in links
     db = AsyncMock()
     db.execute.return_value = result
     kwargs = {"side_effect": failure} if isinstance(failure, Exception) else {"return_value": failure}

@@ -5,6 +5,7 @@ import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { cn } from '@/lib/utils/cn'
 import type { DebateMessage, DebateParticipant } from '@/lib/api/war-room'
+import { MarkdownImage } from '@/components/ui/MarkdownImage'
 
 interface LifeDebateArenaProps {
   messages: DebateMessage[]
@@ -67,6 +68,7 @@ function DebateMarkdown({ content, color }: { content: string; color: string }) 
       <ReactMarkdown
         remarkPlugins={[remarkGfm]}
         components={{
+          img: MarkdownImage,
           h1: ({ children }) => (
             <h3 className="text-sm font-bold text-ink mt-3 mb-1.5 first:mt-0">{children}</h3>
           ),

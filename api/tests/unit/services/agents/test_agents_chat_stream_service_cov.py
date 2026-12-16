@@ -100,26 +100,35 @@ class TestModuleHelpers:
     async def test_billing_refusal_returns_validation_error(self):
         session = MagicMock()
         billing = MagicMock()
-        billing.validate_chat_request = AsyncMock(return_value=SimpleNamespace(is_valid=False, error="No credits"))
+        billing.validate_chat_request = AsyncMock(
+            return_value=SimpleNamespace(is_valid=False, error="No credits", credit_hold_id=None)
+        )
         with (
             patch.object(mod.settings, "chat_billing_precheck_all_channels", True, create=True),
             patch.object(mod, "get_async_session_factory", return_value=_session_factory(session)),
             patch("src.services.billing.chat_billing_service.ChatBillingService", return_value=billing) as cls,
         ):
             assert await mod._billing_refusal(TENANT_ID, "gpt-4o", "widget") == "No credits"
-            billing.validate_chat_request.return_value = SimpleNamespace(is_valid=True, error=None)
+            billing.validate_chat_request.return_value = SimpleNamespace(is_valid=True, error=None, credit_hold_id=None)
             assert await mod._billing_refusal(TENANT_ID, "gpt-4o", "widget") is None
         cls.assert_called_with(session)
-        billing.validate_chat_request.assert_awaited_with(
-            tenant_id=TENANT_ID, model_name="gpt-4o", conversation_id=None, quota_pool="widget"
-        )
+        kwargs = billing.validate_chat_request.await_args.kwargs
+        assert {k: kwargs[k] for k in ("tenant_id", "model_name", "conversation_id", "quota_pool")} == {
+            "tenant_id": TENANT_ID,
+            "model_name": "gpt-4o",
+            "conversation_id": None,
+            "quota_pool": "widget",
+        }
+        # A run that will be charged reserves its credits under a hold id
+        assert kwargs["hold_id"] and kwargs["count_holds"] is True
 
-    async def test_billing_precheck_failure_never_blocks_chat(self):
+    async def test_billing_precheck_failure_refuses_chat(self):
         with (
             patch.object(mod.settings, "chat_billing_precheck_all_channels", True, create=True),
             patch.object(mod, "get_async_session_factory", side_effect=RuntimeError("db down")),
         ):
-            assert await mod._billing_refusal(TENANT_ID, "gpt-4o", None) is None
+            refusal = await mod._billing_refusal(TENANT_ID, "gpt-4o", None)
+        assert refusal.error_code.value == "BILLING_UNAVAILABLE"
 
     async def test_chat_paused_lookup(self):
         session = MagicMock()

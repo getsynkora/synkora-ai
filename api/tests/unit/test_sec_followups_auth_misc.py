@@ -108,11 +108,15 @@ async def _disable(account, body):
 
 
 def _account_with_2fa(password: str | None = "correct horse battery"):
+    from src.services.agents.security import encrypt_value
+
+    secret = pyotp.random_base32()
     return SimpleNamespace(
         id=uuid.uuid4(),
         password_hash=AuthService.hash_password(password) if password else None,
         two_factor_enabled=True,
-        two_factor_secret=pyotp.random_base32(),
+        two_factor_secret=encrypt_value(secret),  # stored encrypted, as enable_two_factor does
+        totp_secret=secret,
     )
 
 
@@ -122,7 +126,7 @@ async def test_disable_2fa_refused_without_valid_reauthentication(body):
     from src.controllers.profiles import TwoFactorDisable
 
     account = _account_with_2fa()
-    if body == {"code": "000000"} and pyotp.TOTP(account.two_factor_secret).verify("000000", valid_window=1):
+    if body == {"code": "000000"} and pyotp.TOTP(account.totp_secret).verify("000000", valid_window=1):
         pytest.skip("random secret happens to produce 000000")
     with patch.object(AuthService, "consume_backup_code", AsyncMock(return_value=False)):
         with pytest.raises(HTTPException) as exc:
@@ -150,7 +154,7 @@ async def test_disable_2fa_accepts_password_totp_or_backup_code():
     service.disable_two_factor.assert_awaited_once_with(account.id)
 
     social_only = _account_with_2fa(password=None)
-    code = pyotp.TOTP(social_only.two_factor_secret).now()
+    code = pyotp.TOTP(social_only.totp_secret).now()
     _, service = await _disable(social_only, TwoFactorDisable(code=code))
     service.disable_two_factor.assert_awaited_once_with(social_only.id)
 

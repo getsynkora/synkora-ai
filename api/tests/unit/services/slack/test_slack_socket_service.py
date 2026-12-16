@@ -402,7 +402,7 @@ class TestHitlButtonHandling:
             mock_session_cm.__aexit__ = AsyncMock(return_value=False)
             mock_factory.return_value = MagicMock(return_value=mock_session_cm)
 
-            await service._handle_hitl_button(body, decision="approved")
+            await service._handle_hitl_button(body, decision="approved", tenant_id=uuid4(), agent_id=uuid4())
 
             mock_service_instance.respond_to_approval.assert_awaited_once()
             call_args = mock_service_instance.respond_to_approval.call_args
@@ -437,7 +437,7 @@ class TestHitlButtonHandling:
             mock_session_cm.__aexit__ = AsyncMock(return_value=False)
             mock_factory.return_value = MagicMock(return_value=mock_session_cm)
 
-            await service._handle_hitl_button(body, decision="rejected")
+            await service._handle_hitl_button(body, decision="rejected", tenant_id=uuid4(), agent_id=uuid4())
 
             mock_post_ephemeral.assert_awaited_once()
             args = mock_post_ephemeral.call_args.args
@@ -447,5 +447,7 @@ class TestHitlButtonHandling:
     @pytest.mark.asyncio
     async def test_handle_hitl_button_malformed_payload_is_noop(self, service):
         # Missing 'actions' entirely
-        await service._handle_hitl_button({"user": {"id": "U1"}}, decision="approved")
+        await service._handle_hitl_button(
+            {"user": {"id": "U1"}}, decision="approved", tenant_id=uuid4(), agent_id=uuid4()
+        )
         # Should not raise; nothing further to assert since it just logs and returns

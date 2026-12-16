@@ -280,13 +280,13 @@ class TestPasswordReset:
         assert await AuthService.request_password_reset(db, "nobody@acme.io") is None
 
     async def test_request_rejects_scim_accounts(self, db):
-        db.execute.return_value = _result(SimpleNamespace(auth_provider="scim"))
-        with pytest.raises(ValueError, match="managed via SSO/SCIM"):
-            await AuthService.request_password_reset(db, "ann@acme.io")
+        db.execute.return_value = _result(SimpleNamespace(id=uuid.uuid4(), auth_provider="scim"))
+        # refused the same way as an unknown address
+        assert await AuthService.request_password_reset(db, "ann@acme.io") is None
         db.commit.assert_not_awaited()
 
     async def test_reset_rejects_scim_accounts(self, db):
-        db.execute.return_value = _result(SimpleNamespace(auth_provider="scim"))
+        db.execute.return_value = _result(SimpleNamespace(id=uuid.uuid4(), auth_provider="scim"))
         with pytest.raises(ValueError, match="managed via SSO/SCIM"):
             await AuthService.reset_password(db, "tok", "NewPassw0rd!")
 
@@ -300,6 +300,7 @@ class TestPasswordReset:
             password_hash="old",
             auth_version=2,
             email_verified_at=None,
+            email="ann@acme.io",
         )
 
     async def test_reset_rejects_reused_password(self, db):
@@ -351,7 +352,9 @@ class TestSendVerificationEmail:
         ],
     )
     async def test_sends_unhashed_token_scoped_to_first_tenant(self, db, send_result, expected):
-        account = SimpleNamespace(id=uuid.uuid4(), email="ann@acme.io", email_verification_token=None)
+        account = SimpleNamespace(
+            id=uuid.uuid4(), email="ann@acme.io", email_verification_token=None, status=AccountStatus.ACTIVE
+        )
         membership = SimpleNamespace(tenant_id=uuid.uuid4())
         db.execute.side_effect = [_result(account), _result(membership)]
 
@@ -367,7 +370,7 @@ class TestSendVerificationEmail:
         assert account.email_verification_sent_at is not None
 
     async def test_account_without_membership_sends_with_no_tenant(self, db):
-        account = SimpleNamespace(id=uuid.uuid4(), email="ann@acme.io")
+        account = SimpleNamespace(id=uuid.uuid4(), email="ann@acme.io", status=AccountStatus.ACTIVE)
         db.execute.side_effect = [_result(account), _result(None)]
         with patch.object(mod, "EmailService") as email_cls:
             email_cls.return_value.send_verification_email = AsyncMock(return_value={"success": True})
@@ -395,6 +398,7 @@ class TestVerifyEmail:
             email_verification_sent_at=datetime.now(UTC) - timedelta(hours=1),
             email_verification_token="h",
             email_verified_at=None,
+            last_login_at=None,
             status=AccountStatus.INACTIVE,
         )
         db.execute.return_value = _result(account)
@@ -518,6 +522,7 @@ class TestWelcomeEmailQueued:
             email_verification_sent_at=None,
             email_verification_token="h",
             email_verified_at=None,
+            last_login_at=None,
             status=AccountStatus.INACTIVE,
         )
         db.execute.return_value = _result(account)

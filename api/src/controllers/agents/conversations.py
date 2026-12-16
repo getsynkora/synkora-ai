@@ -161,11 +161,24 @@ async def list_agent_conversations(
             # Channel inboxes belong to the owning tenant, even for public agents.
             if agent.tenant_id != tenant_id:
                 raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Agent not found")
-            # Non-web channels may have no account_id; tenant ownership was checked above.
             base_filter = [
                 Conversation.agent_id == agent_uuid,
                 Conversation.source == source,
             ]
+            # Channel conversations are customers' conversations and have no account_id. Only tenant
+            # owners/admins and the agent's creator see them all (the rule for reading their messages);
+            # any other member sees only conversations of their own on that channel.
+            from src.models.tenant import TenantAccountJoin
+
+            membership = await db.execute(
+                select(TenantAccountJoin).filter(
+                    TenantAccountJoin.tenant_id == tenant_id,
+                    TenantAccountJoin.account_id == current_account.id,
+                )
+            )
+            join = membership.scalar_one_or_none()
+            if not (join and join.is_admin) and agent.created_by != current_account.id:
+                base_filter.append(Conversation.account_id == current_account.id)
         elif source == "web" or source is None:
             if source == "web":
                 # Web tab: source='web' OR source IS NULL (legacy rows)
@@ -188,8 +201,11 @@ async def list_agent_conversations(
                 data={"conversations": []},
             )
 
+        # Clamp the caller's limit so one request cannot pull the whole table
+        effective_limit = min(max(limit or 50, 1), 500)
+
         result = await db.execute(
-            select(Conversation).filter(*base_filter).order_by(Conversation.updated_at.desc()).limit(limit)
+            select(Conversation).filter(*base_filter).order_by(Conversation.updated_at.desc()).limit(effective_limit)
         )
         conversations = result.scalars().all()
 

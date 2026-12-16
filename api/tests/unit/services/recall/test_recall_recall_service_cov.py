@@ -54,11 +54,11 @@ def http(monkeypatch):
 
 @pytest.fixture
 def service():
-    return RecallService("api-key", region="eu-west-1", webhook_base_url="https://api.example.com")
+    return RecallService("api-key", region="eu-central-1", webhook_base_url="https://api.example.com")
 
 
 def test_init_builds_base_url_and_headers(service):
-    assert service.base_url == "https://eu-west-1.recall.ai/api/v1"
+    assert service.base_url == "https://eu-central-1.recall.ai/api/v1"
     assert service.headers == {"Authorization": "Token api-key", "Content-Type": "application/json"}
     assert service.webhook_base_url == "https://api.example.com"
     assert RecallService("k").region == "us-east-1"
@@ -80,7 +80,7 @@ async def test_send_bot_builds_default_payload(service, http):
         "join_at": join_at.isoformat(),
     }
     args, kwargs = http.post.call_args
-    assert args == ("https://eu-west-1.recall.ai/api/v1/bot/",)
+    assert args == ("https://eu-central-1.recall.ai/api/v1/bot/",)
     payload = kwargs["json"]
     assert payload["automatic_leave"] == {"waiting_room_timeout": 300, "noone_joined_timeout": 120}
     assert payload["metadata"] == {"synkora_agent_id": "agent-9"}
@@ -158,7 +158,7 @@ async def test_get_bot_success(service, http):
         "transcript_url": "https://transcript",
         "created_at": "2026-01-01",
     }
-    assert http.get.call_args.args == ("https://eu-west-1.recall.ai/api/v1/bot/bot-1/",)
+    assert http.get.call_args.args == ("https://eu-central-1.recall.ai/api/v1/bot/bot-1/",)
 
 
 async def test_get_bot_errors(service, http):
@@ -212,7 +212,7 @@ async def test_list_bots_errors(service, http):
 async def test_remove_bot(service, http):
     http.queue(_response(204))
     assert await service.remove_bot("b1") == {"success": True, "message": "Bot b1 removed from meeting"}
-    assert http.post.call_args.args == ("https://eu-west-1.recall.ai/api/v1/bot/b1/leave_call/",)
+    assert http.post.call_args.args == ("https://eu-central-1.recall.ai/api/v1/bot/b1/leave_call/",)
 
     http.queue(_response(404))
     assert await service.remove_bot("b1") == {"success": False, "error": "Bot b1 not found"}
@@ -228,19 +228,27 @@ def _bot(status="done", **data):
     return {"success": True, "data": {"status_code": status, **data}}
 
 
-async def test_get_transcript_formats_segments(service, http, monkeypatch):
+def _transcript_download(monkeypatch, status, payload=None):
+    """The transcript URL comes from a response body, so it is fetched with the guarded public fetcher."""
+    import httpx
+
+    fetch = AsyncMock(return_value=httpx.Response(status, json=payload))
+    monkeypatch.setattr("src.services.security.public_http.fetch_public_url", fetch)
+    return fetch
+
+
+async def test_get_transcript_formats_segments(service, monkeypatch):
     monkeypatch.setattr(service, "get_bot", AsyncMock(return_value=_bot(transcript_url="https://transcript")))
-    http.queue(
-        _response(
-            200,
-            [
-                {
-                    "speaker": "Ann",
-                    "words": [{"text": "Hello", "start_timestamp": 1.5}, {"text": "all"}],
-                },
-                {"words": []},
-            ],
-        )
+    fetch = _transcript_download(
+        monkeypatch,
+        200,
+        [
+            {
+                "speaker": "Ann",
+                "words": [{"text": "Hello", "start_timestamp": 1.5}, {"text": "all"}],
+            },
+            {"words": []},
+        ],
     )
 
     result = await service.get_transcript("b1")
@@ -250,7 +258,8 @@ async def test_get_transcript_formats_segments(service, http, monkeypatch):
     assert result["data"]["segments"][0] == {"speaker": "Ann", "text": "Hello all", "start_time": 1.5}
     assert result["data"]["segments"][1] == {"speaker": "Unknown", "text": "", "start_time": None}
     assert result["data"]["full_text"] == "**Ann**: Hello all\n\n**Unknown**: "
-    assert http.get.call_args.args == ("https://transcript",)
+    assert fetch.await_args.args == ("https://transcript",)
+    assert fetch.await_args.kwargs["https_only"] is True
 
 
 async def test_get_transcript_failure_paths(service, http, monkeypatch):
@@ -267,7 +276,7 @@ async def test_get_transcript_failure_paths(service, http, monkeypatch):
     assert (await service.get_transcript("b1"))["error"] == "No transcript available for this meeting"
 
     get_bot.return_value = _bot(transcript_url="https://transcript")
-    http.queue(_response(500))
+    _transcript_download(monkeypatch, 500)
     assert await service.get_transcript("b1") == {"success": False, "error": "Failed to fetch transcript"}
 
     get_bot.side_effect = RuntimeError("exploded")

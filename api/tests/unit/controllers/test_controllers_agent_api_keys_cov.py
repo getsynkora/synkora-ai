@@ -82,7 +82,7 @@ class TestUpdate:
         body = {
             "key_name": "Renamed",
             "is_active": False,
-            "permissions": ["chat", "read"],
+            "permissions": ["chat"],
             "rate_limit_per_minute": 10,
             "rate_limit_per_hour": 100,
             "rate_limit_per_day": 500,

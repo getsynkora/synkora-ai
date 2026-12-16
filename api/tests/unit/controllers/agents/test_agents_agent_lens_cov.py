@@ -27,7 +27,7 @@ def _res(scalar=None):
 def ctx():
     db = AsyncMock()
     tenant_id = uuid.uuid4()
-    agent = SimpleNamespace(id=uuid.uuid4())
+    agent = SimpleNamespace(id=uuid.uuid4(), created_by=None)
     db.execute.return_value = _res(agent)
 
     app = FastAPI()

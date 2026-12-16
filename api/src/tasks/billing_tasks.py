@@ -118,14 +118,12 @@ def deduct_credits_async(self, tenant_id: str, user_id: str | None, agent_id: st
                 # Initialize credit service
                 credit_service = CreditService(db)
 
-                # Look up any per-use pricing markup for this agent
+                # Look up any per-use pricing markup for this agent (the same amount the pre-check reserved)
                 extra_credits = 0
                 try:
-                    from src.models.agent_pricing import PricingModel
+                    from src.services.billing.chat_billing_service import per_use_markup
 
-                    pricing = await AgentPricingService.get_agent_pricing(agent_uuid, db)
-                    if pricing and pricing.pricing_model == PricingModel.PER_USE and pricing.credits_per_use:
-                        extra_credits = int(pricing.credits_per_use)
+                    extra_credits = await per_use_markup(db, agent_uuid)
                 except Exception as pricing_err:
                     logger.warning(f"Could not fetch agent pricing markup (non-fatal): {pricing_err}")
 
@@ -168,6 +166,9 @@ def deduct_credits_async(self, tenant_id: str, user_id: str | None, agent_id: st
 
     try:
         asyncio.run(_deduct_credits())
+        # The charge was applied or skipped for good, so the credits reserved for this chat are free again. On a
+        # failure the hold stays (a retry is coming) and runs out on its own.
+        _release_credit_hold(tenant_id, metadata)
     except Exception as e:
         error_msg = str(e)
         logger.error(
@@ -212,6 +213,22 @@ def deduct_credits_async(self, tenant_id: str, user_id: str | None, agent_id: st
                 error=error_msg,
                 task_id=self.request.id,
             )
+
+
+def _release_credit_hold(tenant_id: str, metadata: dict | None) -> None:
+    """
+    Release the credit hold taken when this chat was admitted. Runs carry its id as ``credit_hold_id``; a chat that
+    saved a reply renamed its hold to the deduction's own key, ``msg_<message id>``.
+    """
+    metadata = metadata or {}
+    hold_id = metadata.get("credit_hold_id")
+    if not hold_id and metadata.get("message_id"):
+        hold_id = f"msg_{metadata['message_id']}"
+    if not hold_id:
+        return
+    from src.services.billing.credit_hold_service import release_sync
+
+    release_sync(tenant_id, str(hold_id))
 
 
 def _is_retryable_error(error: Exception) -> bool:

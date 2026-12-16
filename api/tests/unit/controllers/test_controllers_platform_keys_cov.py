@@ -28,6 +28,7 @@ def _row(**fields):
         "permissions": ["billing:read"],
         "is_active": True,
         "last_used_at": None,
+        "created_by": None,
         "created_at": datetime(2026, 1, 1, tzinfo=UTC),
         "updated_at": None,
     }
@@ -75,6 +76,7 @@ def test_list_returns_keys_and_the_permissions_that_can_be_granted(client, db):
             "permissions": [],
             "is_active": True,
             "last_used_at": None,
+            "created_by": None,
             "created_at": "2026-01-01T00:00:00Z",
         }
     ]

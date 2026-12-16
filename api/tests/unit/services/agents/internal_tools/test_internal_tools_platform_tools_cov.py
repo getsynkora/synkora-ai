@@ -24,6 +24,15 @@ def tenant_admin_caller():
         yield check_permission
 
 
+@pytest.fixture(autouse=True)
+def plan_allows_creation():
+    """Creating tools check the tenant's plan first; these tests are about what happens once the plan allows it."""
+    with patch(
+        "src.services.billing.plan_restriction_service.PlanRestrictionService.enforce_creation", new=AsyncMock()
+    ) as enforce_creation:
+        yield enforce_creation
+
+
 @pytest.fixture
 def ctx():
     c = MagicMock()

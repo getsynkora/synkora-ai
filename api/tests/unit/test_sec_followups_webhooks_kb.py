@@ -9,6 +9,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 from sqlalchemy.dialects import postgresql
 
+from src.controllers.knowledge_bases import _require_admin as kb_require_admin
 from src.controllers.knowledge_bases import router as kb_router
 from src.core.database import get_async_db
 from src.middleware.agent_api_auth import knowledge_read, knowledge_write
@@ -144,6 +145,7 @@ def kb_client():
     app.dependency_overrides[get_current_tenant_id] = lambda: tenant_id
     app.dependency_overrides[knowledge_read] = lambda: tenant_id
     app.dependency_overrides[knowledge_write] = lambda: tenant_id
+    app.dependency_overrides[kb_require_admin] = lambda: None  # caller is a workspace admin
     return TestClient(app), db
 
 

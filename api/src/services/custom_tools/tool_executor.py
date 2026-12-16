@@ -78,9 +78,11 @@ class ToolExecutor:
             # Custom headers from auth_config
             custom_headers = self.auth_config.get("headers", {})
             for key, value in custom_headers.items():
-                # Decrypt if the value is encrypted
-                if isinstance(value, str) and value.startswith("encrypted:"):
-                    value = decrypt_value(value)
+                if isinstance(value, str) and value:
+                    try:
+                        value = decrypt_value(value)
+                    except Exception:
+                        pass  # stored in plaintext before header values were encrypted
                 headers[key] = value
 
         return headers

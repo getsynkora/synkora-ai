@@ -15,7 +15,11 @@ from typing import Any
 
 import httpx
 
+from .outbound_http import checked_base_url, get_from_configured_base
+
 logger = logging.getLogger(__name__)
+
+_OPENWEATHER_BASE_URL = "https://api.openweathermap.org"
 
 # Default demand-modifier rules.
 # Evaluated top-to-bottom; first match wins.
@@ -77,7 +81,7 @@ async def _get_openweather_config(runtime_context: Any, tool_name: str) -> dict[
         config = oauth_app.config or {}
         return {
             "api_key": decrypt_value(oauth_app.api_token),
-            "base_url": config.get("base_url", "https://api.openweathermap.org"),
+            "base_url": config.get("base_url") or _OPENWEATHER_BASE_URL,
             "units": config.get("units", "metric"),
             "demand_rules": config.get("weather_demand_rules", _DEFAULT_DEMAND_RULES),
             "timeout": float(config.get("timeout_seconds", 15)),
@@ -137,44 +141,52 @@ async def internal_get_weather_forecast(
         cfg = await _get_openweather_config(runtime_context, "internal_get_weather_forecast")
         hours_ahead = max(1, min(int(hours_ahead), 48))
         api_key = cfg["api_key"]
-        base_url = cfg["base_url"].rstrip("/")
+        # The base URL can be overridden in the tenant's integration settings; anything other
+        # than OpenWeather's own host is fetched through the guarded client (no internal hosts).
+        base_url = checked_base_url(cfg["base_url"], "OpenWeather base URL")
         units = cfg["units"]
         rules = cfg["demand_rules"]
-        api_version = cfg["api_version"]
+        api_version = str(cfg["api_version"])
+        if api_version not in ("2.5", "3.0"):
+            api_version = "3.0"
         timeout = cfg["timeout"]
 
         # Try One Call 3.0 first, fall back to free 2.5 forecast
         hourly: list[dict[str, Any]] = []
-        async with httpx.AsyncClient(timeout=timeout) as client:
-            url = f"{base_url}/data/{api_version}/onecall"
-            resp = await client.get(
-                url,
+        resp = await get_from_configured_base(
+            f"{base_url}/data/{api_version}/onecall",
+            base_url=base_url,
+            vendor_base_url=_OPENWEATHER_BASE_URL,
+            params={
+                "lat": lat,
+                "lon": lng,
+                "appid": api_key,
+                "units": units,
+                "exclude": "minutely,daily,alerts",
+            },
+            timeout=timeout,
+        )
+        if resp.is_success:
+            hourly = resp.json().get("hourly", [])[:hours_ahead]
+        else:
+            # Fallback to 2.5
+            resp2 = await get_from_configured_base(
+                f"{base_url}/data/2.5/forecast",
+                base_url=base_url,
+                vendor_base_url=_OPENWEATHER_BASE_URL,
                 params={
                     "lat": lat,
                     "lon": lng,
                     "appid": api_key,
                     "units": units,
-                    "exclude": "minutely,daily,alerts",
+                    "cnt": min(hours_ahead, 40),
                 },
+                timeout=timeout,
             )
-            if resp.is_success:
-                hourly = resp.json().get("hourly", [])[:hours_ahead]
+            if resp2.is_success:
+                hourly = resp2.json().get("list", [])[:hours_ahead]
             else:
-                # Fallback to 2.5
-                resp2 = await client.get(
-                    f"{base_url}/data/2.5/forecast",
-                    params={
-                        "lat": lat,
-                        "lon": lng,
-                        "appid": api_key,
-                        "units": units,
-                        "cnt": min(hours_ahead, 40),
-                    },
-                )
-                if resp2.is_success:
-                    hourly = resp2.json().get("list", [])[:hours_ahead]
-                else:
-                    return {"success": False, "error": f"OpenWeather API error {resp2.status_code}"}
+                return {"success": False, "error": f"OpenWeather API error {resp2.status_code}"}
 
         result_hours = []
         modifiers = []
@@ -233,21 +245,23 @@ async def internal_get_current_weather(
     try:
         cfg = await _get_openweather_config(runtime_context, "internal_get_current_weather")
         api_key = cfg["api_key"]
-        base_url = cfg["base_url"].rstrip("/")
+        base_url = checked_base_url(cfg["base_url"], "OpenWeather base URL")
         units = cfg["units"]
         rules = cfg["demand_rules"]
         timeout = cfg["timeout"]
 
-        async with httpx.AsyncClient(timeout=timeout) as client:
-            resp = await client.get(
-                f"{base_url}/data/2.5/weather",
-                params={
-                    "lat": lat,
-                    "lon": lng,
-                    "appid": api_key,
-                    "units": units,
-                },
-            )
+        resp = await get_from_configured_base(
+            f"{base_url}/data/2.5/weather",
+            base_url=base_url,
+            vendor_base_url=_OPENWEATHER_BASE_URL,
+            params={
+                "lat": lat,
+                "lon": lng,
+                "appid": api_key,
+                "units": units,
+            },
+            timeout=timeout,
+        )
 
         if not resp.is_success:
             return {"success": False, "error": f"OpenWeather error {resp.status_code}"}

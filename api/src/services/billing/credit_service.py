@@ -96,6 +96,21 @@ class CreditService:
             return 0
         return balance.total_credits - balance.used_credits
 
+    async def read_available_credits(self, tenant_id: UUID) -> int:
+        """
+        Available credits as committed in the database right now.
+
+        Selects the columns instead of the ORM row: a ``CreditBalance`` this session already loaded would be returned
+        from the identity map with its old values, and the credit reservation must never decide on a stale balance.
+        """
+        result = await self.db.execute(
+            select(CreditBalance.total_credits, CreditBalance.used_credits).where(CreditBalance.tenant_id == tenant_id)
+        )
+        row = result.first()
+        if not row:
+            return 0
+        return int(row[0] or 0) - int(row[1] or 0)
+
     async def add_credits(
         self,
         tenant_id: UUID,

@@ -34,6 +34,14 @@ async def _get_typesafe_client(runtime_context: Any | None) -> Any | None:
         return None
 
 
+def _attachment_error(runtime_context: Any, connection: DatabaseConnection) -> str | None:
+    """Why this agent may not use the connection, or None. Same per-agent allow-list as the SQL query tool:
+    without it, an agent could search a cluster attached only to another agent of the tenant, by name."""
+    from src.services.agents.internal_tools.database_tools import connection_attachment_error
+
+    return connection_attachment_error(runtime_context, connection.id)
+
+
 async def internal_elasticsearch_search(
     connection_name: str,
     index_pattern: str,
@@ -135,6 +143,9 @@ async def internal_elasticsearch_search(
                 )
             )
             connection = result.scalar_one_or_none()
+
+            if connection and (attachment_error := _attachment_error(runtime_context, connection)):
+                return {"success": False, "error": attachment_error}
 
             if not connection:
                 return {
@@ -280,6 +291,9 @@ async def internal_elasticsearch_list_indices(
             )
             connection = result.scalar_one_or_none()
 
+            if connection and (attachment_error := _attachment_error(runtime_context, connection)):
+                return {"success": False, "error": attachment_error}
+
             if not connection:
                 return {"success": False, "error": f"Connection '{connection_name}' not found"}
 
@@ -389,6 +403,9 @@ async def internal_elasticsearch_get_index_stats(
                 )
             )
             connection = result.scalar_one_or_none()
+
+            if connection and (attachment_error := _attachment_error(runtime_context, connection)):
+                return {"success": False, "error": attachment_error}
 
             if not connection:
                 return {"success": False, "error": f"Connection '{connection_name}' not found"}

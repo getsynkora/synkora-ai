@@ -4,6 +4,10 @@ Domain Service
 Service for managing agent domains, subdomains, and custom domain configurations.
 """
 
+import asyncio
+import base64
+import hashlib
+import hmac
 import os
 import secrets
 import string
@@ -71,10 +75,10 @@ class DomainService:
             raise ValueError(f"Subdomain '{subdomain}' already exists")
 
         # Validate custom domain if provided
+        claim_token = None
         if custom_domain:
             custom_domain = self._validate_custom_domain(custom_domain)
-            if await self._custom_domain_exists(custom_domain):
-                raise ValueError(f"Custom domain '{custom_domain}' already exists")
+            claim_token = await self._claim_custom_domain(custom_domain, tenant_id)
 
         # Create domain
         domain = AgentDomain(
@@ -84,7 +88,7 @@ class DomainService:
             domain=custom_domain,
             is_custom_domain=bool(custom_domain),
             is_verified=False,  # Custom domains need verification
-            verification_token=self._generate_verification_token() if custom_domain else None,
+            verification_token=(claim_token or self._generate_verification_token()) if custom_domain else None,
             verification_method="DNS" if custom_domain else None,
             ssl_enabled=True,
             status="pending" if custom_domain else "active",
@@ -205,6 +209,7 @@ class DomainService:
 
         # Track if DNS reconfiguration is needed
         needs_reverification = False
+        claim_token = None
 
         # Update subdomain if provided
         if subdomain is not None:
@@ -231,8 +236,8 @@ class DomainService:
 
             # Check if different from current and not already taken
             if custom_domain != domain.domain:
-                if custom_domain and await self._custom_domain_exists(custom_domain):
-                    raise ValueError(f"Custom domain '{custom_domain}' already exists")
+                if custom_domain:
+                    claim_token = await self._claim_custom_domain(custom_domain, tenant_id)
 
                 domain.domain = custom_domain
                 needs_reverification = True
@@ -248,7 +253,7 @@ class DomainService:
         if needs_reverification:
             domain.is_verified = False
             if domain.is_custom_domain:
-                domain.verification_token = self._generate_verification_token()
+                domain.verification_token = claim_token or self._generate_verification_token()
                 domain.verification_method = "DNS"
                 domain.status = "pending"
 
@@ -449,10 +454,55 @@ class DomainService:
         result = await self.db.execute(select(AgentDomain).where(AgentDomain.subdomain == subdomain))
         return result.scalar_one_or_none() is not None
 
-    async def _custom_domain_exists(self, domain: str) -> bool:
-        """Check if custom domain already exists."""
+    def _takeover_token(self, domain: str, tenant_id: UUID) -> str:
+        """TXT value with which a tenant proves it owns a domain another tenant has only claimed.
+
+        Derived from a server secret, so it is stable for (tenant, domain) and cannot be guessed by the
+        tenant holding the unverified claim.
+        """
+        from src.config.settings import settings
+
+        digest = hmac.new(
+            settings.secret_key.encode(), f"custom-domain-claim:{tenant_id}:{domain}".encode(), hashlib.sha256
+        ).digest()
+        return base64.urlsafe_b64encode(digest).decode().rstrip("=")
+
+    async def _has_txt_record(self, domain: str, token: str) -> bool:
+        from .dns_service import DNSService
+
+        verified, _ = await asyncio.to_thread(DNSService(self.db)._verify_dns_txt_record, domain, token)
+        return verified
+
+    async def _claim_custom_domain(self, domain: str, tenant_id: UUID) -> str | None:
+        """Make sure `tenant_id` may claim `domain`; returns the verification token to store, if one is fixed.
+
+        A verified domain (or one this tenant already uses) is taken. An UNVERIFIED claim by another
+        tenant proves nothing: anyone can type a domain name, so it must not lock the real owner out.
+        The owner shows control of the DNS zone with a TXT record, and the unproven claim is released.
+        """
         result = await self.db.execute(select(AgentDomain).where(AgentDomain.domain == domain))
-        return result.scalar_one_or_none() is not None
+        holder = result.scalar_one_or_none()
+        if holder is None:
+            return None
+        if holder.is_verified or holder.tenant_id == tenant_id:
+            raise ValueError(f"Custom domain '{domain}' already exists")
+
+        token = self._takeover_token(domain, tenant_id)
+        if not await self._has_txt_record(domain, token):
+            raise ValueError(
+                f"Custom domain '{domain}' has a pending claim that was never verified. To prove you own it, "
+                f"add a TXT record named _synkora-verification.{domain} with the value {token} and try again."
+            )
+
+        holder.domain = None
+        holder.is_custom_domain = False
+        holder.is_verified = False
+        holder.verification_token = None
+        holder.verification_method = None
+        holder.status = "active"
+        holder.error_message = "Custom domain released: its ownership was proven by another workspace"
+        await self.db.flush()
+        return token
 
     def _generate_verification_token(self) -> str:
         """Generate a verification token for domain ownership."""

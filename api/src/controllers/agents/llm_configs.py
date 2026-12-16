@@ -19,7 +19,7 @@ from src.schemas.agent_llm_config import (
     AgentLLMConfigResponse,
     AgentLLMConfigUpdate,
 )
-from src.services.agents.llm_config_service import LLMConfigService
+from src.services.agents.llm_config_service import LLMConfigService, StoredKeyEndpointError
 from src.services.agents.llm_provider_presets import (
     get_all_models_for_comparison,
     get_all_providers,
@@ -499,6 +499,9 @@ async def update_llm_config(
             created_at=config.created_at.isoformat(),
             updated_at=config.updated_at.isoformat(),
         )
+    except StoredKeyEndpointError as e:
+        await db.rollback()
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
     except Exception as e:
         await db.rollback()
         logger.warning(f"Failed to update LLM config: {e}")

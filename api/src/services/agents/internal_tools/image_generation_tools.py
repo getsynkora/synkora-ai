@@ -10,6 +10,7 @@ The config must be one of the agent's AgentLLMConfig rows whose model is an imag
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import logging
 import uuid
@@ -90,6 +91,12 @@ async def internal_generate_image(
     provider: str = image_llm_config["provider"].lower()
     api_key: str = image_llm_config["api_key"]
     api_base: str | None = image_llm_config.get("api_base")
+    if api_base:
+        from src.services.agents.llm_client import tenant_base_url_error
+
+        base_url_error = await asyncio.to_thread(tenant_base_url_error, api_base)
+        if base_url_error:
+            return {"success": False, "error": f"Image model api_base is not allowed: {base_url_error}"}
 
     size_key = size.lower().strip() if size.lower().strip() in _SIZE_MAP else "square"
     openai_size, google_ratio = _SIZE_MAP[size_key]

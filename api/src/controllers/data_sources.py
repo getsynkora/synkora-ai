@@ -12,10 +12,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from src.core.database import get_async_db
-from src.middleware.auth_middleware import get_current_account, get_current_tenant_id
+from src.middleware.auth_middleware import get_current_account, get_current_tenant_id, require_role
 from src.models.data_source import DataSource, DataSourceStatus, DataSourceType, SyncStatus
 from src.models.knowledge_base import KnowledgeBase
-from src.models.tenant import Account, Tenant, TenantPlan, TenantStatus
+from src.models.tenant import Account, AccountRole, Tenant, TenantPlan, TenantStatus
 from src.services.data_sources.clickup_connector import ClickUpConnector
 from src.services.data_sources.config_secrets import (
     ConfigSecretError,
@@ -28,6 +28,7 @@ from src.services.data_sources.confluence_connector import ConfluenceConnector
 from src.services.data_sources.databricks_connector import DatabricksConnector
 from src.services.data_sources.datadog_connector import DatadogConnector
 from src.services.data_sources.docker_logs_connector import DockerLogsConnector, docker_host_error
+from src.services.data_sources.endpoint_guard import EndpointError, require_allowed_endpoint
 from src.services.data_sources.github_connector import GitHubConnector
 from src.services.data_sources.gitlab_connector import GitLabConnector
 from src.services.data_sources.gmail_connector import GmailConnector
@@ -40,6 +41,10 @@ from src.services.data_sources.telegram_connector import TelegramConnector
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/data-sources", tags=["data-sources"])
+
+# Data sources carry credentials and decide what gets ingested: configuring them is an admin action, like
+# the agent-scoped settings. Members can still view them, test them and trigger a sync.
+_require_admin = require_role(AccountRole.ADMIN)
 
 
 # Request/Response Models
@@ -233,7 +238,19 @@ async def _require_allowed_docker_host(config: dict) -> None:
         raise HTTPException(status_code=400, detail=error)
 
 
-@router.post("", response_model=DataSourceResponse, status_code=201)
+async def _require_allowed_endpoint(ds_type: DataSourceType, config: dict) -> None:
+    """400 unless the connector's base_url / site / host is somewhere a tenant may point it.
+
+    These fields are tenant-supplied; unchecked, a connector could be aimed at the platform's own
+    services or cloud metadata. The connectors repeat the check right before connecting.
+    """
+    try:
+        await require_allowed_endpoint(ds_type, config)
+    except EndpointError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@router.post("", response_model=DataSourceResponse, status_code=201, dependencies=[Depends(_require_admin)])
 async def create_data_source(
     request: CreateDataSourceRequest,
     tenant_id: UUID = Depends(get_current_tenant_id),
@@ -260,6 +277,7 @@ async def create_data_source(
 
         if request.type == DataSourceType.DOCKER_LOGS:
             await _require_allowed_docker_host(config)
+        await _require_allowed_endpoint(request.type, config)
 
         # Verify OAuth app if provided
         if request.oauth_app_id:
@@ -507,7 +525,7 @@ async def get_data_source(
         raise HTTPException(status_code=500, detail="Internal server error")
 
 
-@router.put("/{ds_id}", response_model=DataSourceResponse)
+@router.put("/{ds_id}", response_model=DataSourceResponse, dependencies=[Depends(_require_admin)])
 async def update_data_source(
     ds_id: int,
     request: UpdateDataSourceRequest,
@@ -531,11 +549,20 @@ async def update_data_source(
             ds.name = request.name
         if request.config is not None:
             try:
-                config = merge_config_update(ds.config, request.config)
+                # The OAuth token on the row and the linked app's / bot's token are sent wherever the
+                # config points, so a host change must not keep them.
+                config = merge_config_update(
+                    ds.config,
+                    request.config,
+                    has_external_credential=bool(
+                        ds.access_token_encrypted or ds.refresh_token_encrypted or ds.oauth_app_id or ds.slack_bot_id
+                    ),
+                )
             except ConfigSecretError as e:
                 raise HTTPException(status_code=400, detail=str(e))
             if ds.type == DataSourceType.DOCKER_LOGS:
                 await _require_allowed_docker_host(config)
+            await _require_allowed_endpoint(ds.type, config)
             # Direct-auth providers read their token from `<field>_encrypted`.
             for field in _DIRECT_AUTH_SECRET_FIELDS.get(ds.type, ()):
                 if field in config:
@@ -564,7 +591,7 @@ async def update_data_source(
         raise HTTPException(status_code=500, detail="Internal server error")
 
 
-@router.delete("/{ds_id}", status_code=204)
+@router.delete("/{ds_id}", status_code=204, dependencies=[Depends(_require_admin)])
 async def delete_data_source(
     ds_id: int,
     tenant_id: UUID = Depends(get_current_tenant_id),
@@ -601,7 +628,7 @@ class LinkOAuthAppRequest(BaseModel):
     oauth_app_id: int
 
 
-@router.post("/{ds_id}/link-oauth-app", response_model=DataSourceResponse)
+@router.post("/{ds_id}/link-oauth-app", response_model=DataSourceResponse, dependencies=[Depends(_require_admin)])
 async def link_oauth_app_to_data_source(
     ds_id: int,
     request: LinkOAuthAppRequest,
@@ -720,7 +747,7 @@ async def get_oauth_url(
         raise HTTPException(status_code=500, detail="Internal server error")
 
 
-@router.post("/{ds_id}/oauth-callback")
+@router.post("/{ds_id}/oauth-callback", dependencies=[Depends(_require_admin)])
 async def handle_oauth_callback(
     ds_id: int,
     code: str = Query(...),
@@ -1030,7 +1057,7 @@ async def get_stream_health(
 # ---------------------------------------------------------------------------
 
 
-@router.post("/{ds_id}/activate", response_model=DataSourceResponse)
+@router.post("/{ds_id}/activate", response_model=DataSourceResponse, dependencies=[Depends(_require_admin)])
 async def activate_data_source(
     ds_id: int,
     tenant_id: UUID = Depends(get_current_tenant_id),
@@ -1059,7 +1086,7 @@ async def activate_data_source(
     return build_data_source_response(ds)
 
 
-@router.post("/{ds_id}/deactivate", response_model=DataSourceResponse)
+@router.post("/{ds_id}/deactivate", response_model=DataSourceResponse, dependencies=[Depends(_require_admin)])
 async def deactivate_data_source(
     ds_id: int,
     tenant_id: UUID = Depends(get_current_tenant_id),

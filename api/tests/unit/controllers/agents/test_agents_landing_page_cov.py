@@ -43,7 +43,8 @@ def client(db):
     app.dependency_overrides[get_async_db] = _db
     app.dependency_overrides[get_current_account] = lambda: MagicMock(id=uuid.uuid4())
     app.dependency_overrides[get_current_tenant_id] = lambda: TENANT_ID
-    return TestClient(app)
+    with patch("src.services.auth_service.AuthService.check_permission", new=AsyncMock(return_value=True)):
+        yield TestClient(app)
 
 
 def _agent(**kw):
@@ -54,6 +55,7 @@ def _agent(**kw):
         "avatar": None,
         "description": "desc",
         "allow_subscriptions": True,
+        "is_public": True,
     }
     defaults.update(kw)
     return SimpleNamespace(**defaults)
@@ -172,15 +174,21 @@ class TestPublicLanding:
         assert body["view_count"] == 5
         conv.assert_called_once()
 
-    def test_full_profile_without_agent(self, client):
-        data = {"profile": self._profile(), "agent": None, "pricing": None, "creator": None}
+    def test_full_profile_without_pricing_or_creator(self, client):
+        data = {"profile": self._profile(), "agent": _agent(), "pricing": None, "creator": None}
         with patch(f"{MOD}.AgentPublicProfileService.get_public_profile_full", new_callable=AsyncMock) as full:
             full.return_value = data
             body = client.get("/api/public/agents/s").json()
-        assert body["agent_name"] is None
-        assert body["allow_subscriptions"] is False
+        assert body["agent_name"] == "Helper"
         assert body["pricing"] is None
         assert body["creator"] is None
+
+    @pytest.mark.parametrize("agent", [None, _agent(is_public=False)])
+    def test_published_page_of_private_or_missing_agent_is_not_served(self, client, agent):
+        data = {"profile": self._profile(), "agent": agent, "pricing": None, "creator": None}
+        with patch(f"{MOD}.AgentPublicProfileService.get_public_profile_full", new_callable=AsyncMock) as full:
+            full.return_value = data
+            assert client.get("/api/public/agents/s").status_code == 404
 
     def test_fallback_not_found(self, client, db):
         db.execute.return_value = _result(None)
@@ -205,42 +213,34 @@ class TestPublicLanding:
 
 
 class TestEmailSubscribe:
+    """The route only resolves the agent; the opt-in flow itself is tested in test_sec3_widgets_portal.py."""
+
     def test_profile_not_found(self, client, db):
         db.execute.return_value = _result(None)
         resp = client.post("/api/public/agents/s/email-subscribe", json={"email": "a@b.co"})
         assert resp.status_code == 404
 
-    def test_subscriptions_disabled(self, client, db):
-        profile = SimpleNamespace(agent_id=uuid.uuid4())
-        db.execute.side_effect = [_result(profile), _result(_agent(allow_subscriptions=False))]
-        resp = client.post("/api/public/agents/s/email-subscribe", json={"email": "a@b.co"})
-        assert resp.status_code == 403
+    def test_invalid_email_rejected(self, client):
+        resp = client.post("/api/public/agents/s/email-subscribe", json={"email": "not-an-email"})
+        assert resp.status_code == 422
 
-    def test_already_subscribed(self, client, db):
-        profile = SimpleNamespace(agent_id=uuid.uuid4())
-        db.execute.side_effect = [_result(profile), _result(_agent()), _result(SimpleNamespace(is_active=True))]
-        resp = client.post("/api/public/agents/s/email-subscribe", json={"email": "a@b.co"})
-        assert resp.json() == {"message": "Already subscribed"}
-        db.commit.assert_not_awaited()
+    def test_hands_the_public_agent_to_the_opt_in_flow(self, client, db):
+        agent = _agent()
+        db.execute.side_effect = [_result(SimpleNamespace(agent_id=agent.id)), _result(agent)]
+        with patch("src.controllers.agent_subscriptions.request_subscription", new_callable=AsyncMock) as flow:
+            flow.return_value = {"message": "ok"}
+            resp = client.post("/api/public/agents/s/email-subscribe", json={"email": "a@b.co"})
+        assert resp.json() == {"message": "ok"}
+        assert flow.await_args.args[0] is agent
+        assert flow.await_args.args[1] == "a@b.co"
 
-    def test_reactivated(self, client, db):
-        profile = SimpleNamespace(agent_id=uuid.uuid4())
-        existing = SimpleNamespace(is_active=False)
-        db.execute.side_effect = [_result(profile), _result(_agent()), _result(existing)]
-        resp = client.post("/api/public/agents/s/email-subscribe", json={"email": "a@b.co"})
-        assert resp.json() == {"message": "Subscription reactivated"}
-        assert existing.is_active is True
-        db.commit.assert_awaited_once()
-
-    def test_new_subscription(self, client, db):
-        profile = SimpleNamespace(agent_id=uuid.uuid4())
-        db.execute.side_effect = [_result(profile), _result(_agent()), _result(None)]
-        resp = client.post("/api/public/agents/s/email-subscribe", json={"email": "a@b.co"})
-        assert resp.json() == {"message": "Subscribed successfully"}
-        added = db.add.call_args.args[0]
-        assert added.email == "a@b.co"
-        assert added.agent_id == profile.agent_id
-        db.commit.assert_awaited_once()
+    def test_agent_made_private_is_not_found(self, client, db):
+        agent = _agent(is_public=False)
+        db.execute.side_effect = [_result(SimpleNamespace(agent_id=agent.id)), _result(agent)]
+        with patch("src.controllers.agent_subscriptions.request_subscription", new_callable=AsyncMock) as flow:
+            resp = client.post("/api/public/agents/s/email-subscribe", json={"email": "a@b.co"})
+        assert resp.status_code == 404
+        flow.assert_not_awaited()
 
 
 class TestViewAndSubscribe:

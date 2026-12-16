@@ -9,7 +9,8 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.database import get_async_db
-from src.middleware.auth_middleware import get_current_account, get_current_tenant_id
+from src.middleware.auth_middleware import get_current_account, get_current_tenant_id, require_role
+from src.models import AccountRole
 from src.models.agent import Agent
 from src.models.agent_user_subscription import AgentUserSubscription, SubscriptionAccessStatus
 from src.services.billing.agent_user_subscription_service import AgentUserSubscriptionService
@@ -40,7 +41,8 @@ async def list_my_subscriptions(
     return {"subscriptions": [s.__dict__ for s in subs]}
 
 
-@router.delete("/my/agent-subscriptions/{sub_id}")
+# Ends access the workspace paid for: a billing action, admins only
+@router.delete("/my/agent-subscriptions/{sub_id}", dependencies=[Depends(require_role(AccountRole.ADMIN))])
 async def cancel_my_subscription(
     sub_id: UUID,
     db: AsyncSession = Depends(get_async_db),
@@ -59,7 +61,8 @@ async def cancel_my_subscription(
     return {"cancelled": True, "subscription_id": str(sub.id)}
 
 
-@router.get("/agents/{agent_slug}/paid-subscribers")
+# The list carries paying guests' email addresses: admins only
+@router.get("/agents/{agent_slug}/paid-subscribers", dependencies=[Depends(require_role(AccountRole.ADMIN))])
 async def list_agent_paid_subscribers(
     agent_slug: str,
     db: AsyncSession = Depends(get_async_db),

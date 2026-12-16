@@ -19,6 +19,8 @@ from src.models.tenant import Account, AccountStatus
 from src.tasks import scheduled_tasks as st
 
 MOD = "src.tasks.scheduled_tasks"
+EXECUTOR = "src.services.scheduler.task_executor"
+TARGET_CHECK = "src.services.security.url_validator.check_database_target"
 
 
 # ---------------------------------------------------------------------------
@@ -407,27 +409,27 @@ class TestAgentTask:
         task = self._callback_task()
         db = _make_db({ScheduledTask: task, Agent: _make_agent()})
         agent_env.events.append(_sse({"type": "chunk", "content": "done"}))
-        client = MagicMock()
-        client.__enter__.return_value = client
-        client.post.return_value = SimpleNamespace(status_code=202, text="accepted")
+        # The callback goes through the pinned request (connects to the checked address).
+        pinned = AsyncMock(return_value=SimpleNamespace(status_code=202, text="accepted"))
 
         with (
             patch(
                 "src.services.agents.internal_tools.web_tools._is_url_safe", new=AsyncMock(return_value=(True, None))
             ),
-            patch("httpx.Client", return_value=client) as client_cls,
+            patch("src.services.security.public_http.request_checked_url", new=pinned),
+            patch("httpx.Client") as plain_client,
         ):
             result = _run(db)
 
-        client_cls.assert_called_once_with(timeout=30.0, follow_redirects=False)
-        url = client.post.call_args.args[0]
-        body = client.post.call_args.kwargs["json"]
-        assert url == "https://cb.example.com/hook"
+        plain_client.assert_not_called()
+        assert pinned.await_args.args == ("POST", "https://cb.example.com/hook")
+        body = pinned.await_args.kwargs["json"]
         assert body["agent_response"] == "done"
         assert body["extra"] == 1
         assert body["task_id"] == str(task.id)
         assert result["callback_status"] == 202
-        assert result["callback_response"] == "accepted"
+        # The reply body is not stored: the caller chose the URL and can read executions back.
+        assert "callback_response" not in result
 
     def test_callback_blocked_by_ssrf_guard(self, agent_env):
         db = _make_db({ScheduledTask: self._callback_task(), Agent: _make_agent()})
@@ -449,7 +451,10 @@ class TestAgentTask:
             patch(
                 "src.services.agents.internal_tools.web_tools._is_url_safe", new=AsyncMock(return_value=(True, None))
             ),
-            patch("httpx.Client", side_effect=RuntimeError("connect refused")),
+            patch(
+                "src.services.security.public_http.request_checked_url",
+                new=AsyncMock(side_effect=RuntimeError("connect refused")),
+            ),
         ):
             result = _run(db)
         assert result["callback_error"] == "connect refused"
@@ -502,19 +507,20 @@ class TestDatabaseQueryTask:
 
     def test_postgres_query_with_chart(self):
         task = _make_task("database_query", database_connection_id="c1", config={"chart_config": {"type": "bar"}})
-        connection = SimpleNamespace(database_type=DatabaseConnectionType.POSTGRESQL)
+        connection = SimpleNamespace(database_type=DatabaseConnectionType.POSTGRESQL, host="db.example.com", port=5432)
         db = _make_db({ScheduledTask: task, DatabaseConnection: connection})
         rows = [{"a": 1}, {"a": 2}]
         connector = self._connector(rows)
 
         with (
-            patch(f"{MOD}.PostgreSQLConnector", return_value=connector) as pg_cls,
+            patch(f"{EXECUTOR}.PostgreSQLConnector", return_value=connector) as pg_cls,
+            patch(TARGET_CHECK, return_value=None),
             patch(f"{MOD}.ChartService") as chart_cls,
         ):
             chart_cls.return_value.generate_chart.return_value = {"png": "abc"}
             result = _run(db)
 
-        pg_cls.assert_called_once_with(connection)
+        pg_cls.assert_called_once_with(connection, read_only=True)
         connector.execute_query.assert_awaited_once_with("SELECT 1")
         connector.disconnect.assert_awaited_once()
         chart_cls.return_value.generate_chart.assert_called_once_with(data=rows, chart_config={"type": "bar"})
@@ -527,12 +533,15 @@ class TestDatabaseQueryTask:
 
     def test_elasticsearch_query_without_chart(self):
         task = _make_task("database_query", database_connection_id="c1", config=None)
-        connection = SimpleNamespace(database_type=DatabaseConnectionType.ELASTICSEARCH)
+        connection = SimpleNamespace(
+            database_type=DatabaseConnectionType.ELASTICSEARCH, host="es.example.com", port=9200
+        )
         db = _make_db({ScheduledTask: task, DatabaseConnection: connection})
         connector = self._connector([])
 
         with (
-            patch(f"{MOD}.ElasticsearchConnector", return_value=connector) as es_cls,
+            patch(f"{EXECUTOR}.ElasticsearchConnector", return_value=connector) as es_cls,
+            patch(TARGET_CHECK, return_value=None),
             patch(f"{MOD}.ChartService") as chart_cls,
         ):
             result = _run(db)
@@ -694,6 +703,20 @@ class TestRunAutonomousAgent:
         assert result["has_response"] is False
         assert auto_env.captured == {}
         auto_env.flush.assert_not_awaited()
+
+    async def test_memory_conversation_must_belong_to_no_person(self, auto_env):
+        """A config pointing at a member's private chat must not make that chat the agent's memory."""
+        task = _make_task(
+            "autonomous_agent", config={"agent_id": "a1", "autonomous_conversation_id": str(uuid.uuid4())}
+        )
+        db = _make_db({Agent: _make_agent()})
+        auto_env.guard.should_block = True
+
+        await st._run_autonomous_agent(task, db)
+
+        lookup = str(auto_env.async_db.execute.await_args_list[0].args[0])
+        assert "conversations.agent_id =" in lookup
+        assert "conversations.account_id IS NULL" in lookup
 
     async def test_context_guard_compacts_memory(self, auto_env):
         task = _make_task("autonomous_agent", config={"agent_id": "a1", "autonomous_conversation_id": "c1"})

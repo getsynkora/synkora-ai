@@ -21,6 +21,17 @@ from src.services.observability.trace_redactor import redact, redact_messages
 logger = logging.getLogger(__name__)
 
 
+def langfuse_host_error(host: Any) -> str | None:
+    """Why a tenant-set Langfuse host may not be used, or None when it is fine.
+
+    The server posts trace batches to this host on every traced chat, so an internal address would let
+    a tenant make the platform send requests inside its own network.
+    """
+    from src.services.agents.llm_client import tenant_base_url_error
+
+    return tenant_base_url_error(host)
+
+
 class LangfuseService:
     """
     Service for Langfuse observability integration.
@@ -71,6 +82,11 @@ class LangfuseService:
                 instance._initialized = True
                 instance._is_agent_specific = True
                 instance._client = None
+                host_error = langfuse_host_error(host)
+                if host_error:
+                    # Tracing stays off for this agent: its traces must not fall back to the platform project
+                    logger.warning(f"Per-agent Langfuse host refused, tracing disabled: {host_error}")
+                    return instance
                 try:
                     instance._client = Langfuse(
                         public_key=public_key,

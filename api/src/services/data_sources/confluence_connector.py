@@ -29,6 +29,7 @@ from src.models.data_source import DataSource
 from src.services.agents.security import decrypt_value
 
 from .base_connector import BaseConnector
+from .endpoint_guard import guarded_client
 
 logger = logging.getLogger(__name__)
 
@@ -50,20 +51,24 @@ class ConfluenceConnector(BaseConnector):
     def _is_cloud(self) -> bool:
         return self.data_source.config.get("is_cloud", True)
 
-    def _build_client(self) -> httpx.AsyncClient:
+    async def _build_client(self) -> httpx.AsyncClient:
+        # base_url is tenant-supplied: the client only talks to that checked, pinned host (no SSRF, no redirects).
         if self._bearer:
-            return httpx.AsyncClient(
+            return await guarded_client(
+                self._base_url(),
                 headers={"Authorization": f"Bearer {self._bearer}", "Accept": "application/json"},
                 timeout=30,
             )
         if self._auth:
-            return httpx.AsyncClient(auth=self._auth, headers={"Accept": "application/json"}, timeout=30)
+            return await guarded_client(
+                self._base_url(), auth=self._auth, headers={"Accept": "application/json"}, timeout=30
+            )
         raise ValueError("No Confluence credentials configured")
 
     async def connect(self) -> bool:
         try:
             await self._resolve_credentials()
-            async with self._build_client() as client:
+            async with await self._build_client() as client:
                 url = f"{self._base_url()}/rest/api/space"
                 resp = await client.get(url, params={"limit": 1})
                 resp.raise_for_status()
@@ -82,7 +87,7 @@ class ConfluenceConnector(BaseConnector):
             connected = await self.connect()
             if not connected:
                 return {"success": False, "message": "Failed to connect", "details": {}}
-            async with self._build_client() as client:
+            async with await self._build_client() as client:
                 resp = await client.get(f"{self._base_url()}/rest/api/space", params={"limit": 5})
                 data = resp.json()
             await self.disconnect()
@@ -152,7 +157,7 @@ class ConfluenceConnector(BaseConnector):
         spaces: list[dict] = []
         start = 0
         limit = self.data_source.config.get("max_page_size", 50)
-        async with self._build_client() as client:
+        async with await self._build_client() as client:
             while True:
                 resp = await client.get(
                     f"{self._base_url()}/rest/api/space",
@@ -189,7 +194,7 @@ class ConfluenceConnector(BaseConnector):
         start = 0
         limit = self.data_source.config.get("max_page_size", 50)
 
-        async with self._build_client() as client:
+        async with await self._build_client() as client:
             while True:
                 try:
                     resp = await client.get(

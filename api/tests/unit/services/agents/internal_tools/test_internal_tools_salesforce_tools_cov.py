@@ -63,22 +63,21 @@ class TestGetCredentials:
 
 class TestMakeRequest:
     async def test_returns_json_and_builds_url(self):
+        # The instance URL is the tenant's, so the call goes through the guarded request.
         response = MagicMock(status_code=200, content=b"{}")
         response.json.return_value = {"records": [1]}
-        ctx, client = _http_client(response)
-        with patch(f"{MOD}.httpx.AsyncClient", return_value=ctx):
+        with patch(f"{MOD}.guarded_request", AsyncMock(return_value=response)) as guarded:
             result = await sf._make_salesforce_request("GET", "/query", CREDS, params={"q": "x"})
         assert result == {"records": [1]}
-        kwargs = client.request.await_args.kwargs
-        assert kwargs["url"] == "https://acme.my.salesforce.com/services/data/v59.0/query"
+        assert guarded.await_args.args == ("GET", "https://acme.my.salesforce.com/services/data/v59.0/query")
+        kwargs = guarded.await_args.kwargs
         assert kwargs["headers"]["Authorization"] == "Bearer tok"
         assert kwargs["params"] == {"q": "x"}
         response.raise_for_status.assert_called_once()
 
     async def test_empty_body_returns_empty_dict(self):
         response = MagicMock(status_code=204, content=b"")
-        ctx, _ = _http_client(response)
-        with patch(f"{MOD}.httpx.AsyncClient", return_value=ctx):
+        with patch(f"{MOD}.guarded_request", AsyncMock(return_value=response)):
             assert await sf._make_salesforce_request("PATCH", "/sobjects/Case/1", CREDS, json_data={}) == {}
         response.json.assert_not_called()
 

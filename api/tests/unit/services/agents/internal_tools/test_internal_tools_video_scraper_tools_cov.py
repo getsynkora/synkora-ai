@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
+import pytest
 from bs4 import BeautifulSoup
 from PIL import Image
 
@@ -83,57 +84,42 @@ class TestExtractors:
 
 
 class TestFetchHtml:
+    """The page is fetched through fetch_public_url, which checks and pins every hop."""
+
     async def test_success_truncates(self, monkeypatch):
         monkeypatch.setattr(mod, "_MAX_CONTENT_BYTES", 5)
-        client, cm = _client(_response(200, "abcdefghij"))
-        with patch.object(mod.httpx, "AsyncClient", return_value=cm) as cls:
+        with patch.object(mod, "fetch_public_url", AsyncMock(return_value=_response(200, "abcdefghij"))) as fetch:
             assert await mod._fetch_html("https://acme.test") == "abcde"
-        assert cls.call_args.kwargs["follow_redirects"] is False
-        client.get.assert_awaited_once_with("https://acme.test")
+        fetch.assert_awaited_once_with("https://acme.test", timeout=30, headers={"User-Agent": mod._USER_AGENT})
+
+    async def test_does_not_open_its_own_http_client(self):
+        with (
+            patch.object(mod, "fetch_public_url", AsyncMock(return_value=_response(200, "ok"))),
+            patch.object(mod.httpx, "AsyncClient") as plain_client,
+        ):
+            assert await mod._fetch_html("https://acme.test") == "ok"
+        plain_client.assert_not_called()
 
     async def test_non_200(self):
-        _, cm = _client(_response(403))
-        with patch.object(mod.httpx, "AsyncClient", return_value=cm):
+        with patch.object(mod, "fetch_public_url", AsyncMock(return_value=_response(403))):
             result = await mod._fetch_html("https://acme.test")
         assert result["success"] is False
         assert result["error"].startswith("HTTP 403.")
 
-    async def test_redirect_without_location(self):
-        _, cm = _client(_response(302))
-        with patch.object(mod.httpx, "AsyncClient", return_value=cm):
-            result = await mod._fetch_html("https://acme.test")
-        assert result == {"success": False, "error": "Redirect with no location header"}
-
-    async def test_relative_redirect_followed_when_safe(self):
-        client, cm = _client(_response(301, headers={"location": "/new"}), _response(200, "moved"))
-        with (
-            patch.object(mod.httpx, "AsyncClient", return_value=cm),
-            patch(IS_SAFE, AsyncMock(return_value=(True, None))) as safe,
-        ):
-            assert await mod._fetch_html("https://acme.test/old") == "moved"
-        safe.assert_awaited_once_with("https://acme.test/new")
-        assert client.get.await_args_list[1].args == ("https://acme.test/new",)
-
-    async def test_absolute_redirect_blocked(self):
-        client, cm = _client(_response(307, headers={"location": "http://169.254.169.254/"}))
-        with (
-            patch.object(mod.httpx, "AsyncClient", return_value=cm),
-            patch(IS_SAFE, AsyncMock(return_value=(False, "private address"))) as safe,
-        ):
+    async def test_refused_destination_or_redirect(self):
+        refused = ValueError("Private MCP destinations require the deployment's explicit hostname allowlist")
+        with patch.object(mod, "fetch_public_url", AsyncMock(side_effect=refused)):
             result = await mod._fetch_html("https://acme.test/old")
-        safe.assert_awaited_once_with("http://169.254.169.254/")
-        assert result == {"success": False, "error": "Redirect target blocked: private address"}
-        assert client.get.await_count == 1
+        assert result == {"success": False, "error": f"Failed to fetch URL: {refused}"}
 
-    async def test_timeout(self):
-        _, cm = _client(error=httpx.TimeoutException("slow"))
-        with patch.object(mod.httpx, "AsyncClient", return_value=cm):
+    @pytest.mark.parametrize("error", [httpx.TimeoutException("slow"), TimeoutError()])
+    async def test_timeout(self, error):
+        with patch.object(mod, "fetch_public_url", AsyncMock(side_effect=error)):
             result = await mod._fetch_html("https://acme.test")
         assert result == {"success": False, "error": "Request timed out. Try a direct product page URL."}
 
     async def test_generic_error(self):
-        _, cm = _client(error=RuntimeError("dns"))
-        with patch.object(mod.httpx, "AsyncClient", return_value=cm):
+        with patch.object(mod, "fetch_public_url", AsyncMock(side_effect=RuntimeError("dns"))):
             result = await mod._fetch_html("https://acme.test")
         assert result == {"success": False, "error": "Failed to fetch URL: dns"}
 

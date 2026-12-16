@@ -11,6 +11,8 @@ from typing import Any
 
 import httpx
 
+from .outbound_http import dns_label
+
 logger = logging.getLogger(__name__)
 
 _PRIORITY = {"low": 1, "medium": 2, "normal": 2, "high": 3, "urgent": 4}
@@ -59,7 +61,9 @@ async def _make_freshdesk_request(
     json_data: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Make an authenticated request to the Freshdesk v2 API."""
-    subdomain = creds["subdomain"]
+    # The subdomain is tenant configuration placed in the host name: anything but a plain label
+    # ("acme") could send the request, and its API key, to a different host.
+    subdomain = dns_label(creds["subdomain"], "Freshdesk subdomain")
     api_key = creds["api_key"]
     base_url = f"https://{subdomain}.freshdesk.com/api/v2"
 

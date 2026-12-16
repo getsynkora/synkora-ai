@@ -121,6 +121,7 @@ class TestInternalElasticsearchSearch:
         mock_context = MagicMock()
         mock_context.tenant_id = "tenant-123"
         mock_context.db_session = mock_db
+        mock_context.allowed_database_connections = [str(mock_connection.id)]
 
         result = await internal_elasticsearch_search(
             connection_name="Main ES",

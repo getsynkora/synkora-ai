@@ -121,10 +121,16 @@ async def internal_render_newsletter(
             template = "editorial"
     elif template not in _builtin_names:
         try:
+            from src.controllers.newsletter_templates import _TEMPLATE_NAME_RE
             from src.services.storage.s3_storage import get_s3_storage
 
+            # Same rule as on upload: the name becomes part of the storage key, which ends in .html
+            template_name = str(template).removesuffix(".html")
+            if not _TEMPLATE_NAME_RE.fullmatch(template_name):
+                raise ValueError("invalid template name")
+
             s3 = get_s3_storage()
-            s3_key = f"newsletter-templates/{tenant_id}/{template}"
+            s3_key = f"newsletter-templates/{tenant_id}/{template_name}.html"
             raw = s3.download_file(s3_key)
             custom_template_html = raw.decode("utf-8")
             logger.info(f"Loaded custom newsletter template from S3: {s3_key}")

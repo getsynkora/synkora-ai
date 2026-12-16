@@ -11,7 +11,8 @@ from sqlalchemy.inspection import inspect
 from sqlalchemy.orm import selectinload
 
 from src.core.database import get_async_db
-from src.middleware.auth_middleware import get_current_tenant_id
+from src.middleware.auth_middleware import get_current_tenant_id, require_role
+from src.models import AccountRole
 from src.models.load_test import LoadTest, LoadTestStatus, TargetType
 from src.models.test_scenario import TestScenario
 from src.schemas.load_testing import (
@@ -28,6 +29,10 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/load-tests", tags=["load-tests"])
 
+# A scenario is sent to the target with the tenant's stored key on the next run, and deleting a test removes its
+# runs: changing either is for admins, like creating and running a test
+_ADMIN_ONLY = [Depends(require_role(AccountRole.ADMIN))]
+
 
 async def _check_target_resolves_publicly(target_url: str) -> None:
     """Reject targets whose hostname resolves to a private/internal address (SSRF)."""
@@ -40,6 +45,16 @@ async def _check_target_resolves_publicly(target_url: str) -> None:
         raise HTTPException(status_code=400, detail=f"Invalid target_url: {error}")
 
 
+def _check_load_limits(load_config: dict | None) -> dict:
+    """Refuse a load shape above the platform caps (virtual users, stages, total duration)."""
+    from src.services.load_testing.limits import validate_load_config
+
+    try:
+        return validate_load_config(load_config)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=f"Invalid load_config: {e}")
+
+
 # ============================================================================
 # Load Test CRUD Endpoints
 # ============================================================================
@@ -50,6 +65,7 @@ async def create_load_test(
     request: CreateLoadTestRequest,
     tenant_id: UUID = Depends(get_current_tenant_id),
     db: AsyncSession = Depends(get_async_db),
+    _: None = Depends(require_role(AccountRole.ADMIN)),
 ):
     """Create a new load test configuration."""
     try:
@@ -60,6 +76,7 @@ async def create_load_test(
             raise HTTPException(status_code=400, detail=f"Invalid target type: {request.target_type}")
 
         await _check_target_resolves_publicly(request.target_url)
+        load_config = _check_load_limits(request.load_config.model_dump() if request.load_config else None)
 
         # Create load test
         load_test = LoadTest(
@@ -69,7 +86,7 @@ async def create_load_test(
             target_url=request.target_url,
             target_type=target_type,
             request_config=request.request_config,
-            load_config=request.load_config.model_dump() if request.load_config else {},
+            load_config=load_config,
             proxy_config_id=request.proxy_config_id,
             status=LoadTestStatus.DRAFT,
         )
@@ -172,6 +189,7 @@ async def update_load_test(
     request: UpdateLoadTestRequest,
     tenant_id: UUID = Depends(get_current_tenant_id),
     db: AsyncSession = Depends(get_async_db),
+    _: None = Depends(require_role(AccountRole.ADMIN)),
 ):
     """Update a load test configuration."""
     try:
@@ -199,7 +217,7 @@ async def update_load_test(
         if request.request_config is not None:
             load_test.request_config = request.request_config
         if request.load_config is not None:
-            load_test.load_config = request.load_config
+            load_test.load_config = _check_load_limits(request.load_config)
         if request.proxy_config_id is not None:
             load_test.proxy_config_id = request.proxy_config_id
         if request.status is not None:
@@ -223,7 +241,7 @@ async def update_load_test(
         raise HTTPException(status_code=500, detail="Internal server error")
 
 
-@router.delete("/{load_test_id}", status_code=204)
+@router.delete("/{load_test_id}", status_code=204, dependencies=_ADMIN_ONLY)
 async def delete_load_test(
     load_test_id: UUID,
     tenant_id: UUID = Depends(get_current_tenant_id),
@@ -280,7 +298,9 @@ async def list_scenarios(
         raise HTTPException(status_code=500, detail="Internal server error")
 
 
-@router.post("/{load_test_id}/scenarios", response_model=TestScenarioResponse, status_code=201)
+@router.post(
+    "/{load_test_id}/scenarios", response_model=TestScenarioResponse, status_code=201, dependencies=_ADMIN_ONLY
+)
 async def create_scenario(
     load_test_id: UUID,
     request: CreateTestScenarioRequest,
@@ -326,7 +346,7 @@ async def create_scenario(
         raise HTTPException(status_code=500, detail="Internal server error")
 
 
-@router.put("/{load_test_id}/scenarios/{scenario_id}", response_model=TestScenarioResponse)
+@router.put("/{load_test_id}/scenarios/{scenario_id}", response_model=TestScenarioResponse, dependencies=_ADMIN_ONLY)
 async def update_scenario(
     load_test_id: UUID,
     scenario_id: UUID,
@@ -380,7 +400,7 @@ async def update_scenario(
         raise HTTPException(status_code=500, detail="Internal server error")
 
 
-@router.delete("/{load_test_id}/scenarios/{scenario_id}", status_code=204)
+@router.delete("/{load_test_id}/scenarios/{scenario_id}", status_code=204, dependencies=_ADMIN_ONLY)
 async def delete_scenario(
     load_test_id: UUID,
     scenario_id: UUID,

@@ -587,6 +587,8 @@ class TestEmailVerification:
         account.auth_version = 0
         account.email_verification_token = token_hash
         account.status = AccountStatus.INACTIVE
+        account.email_verified_at = None
+        account.last_login_at = None
         account.email_verification_sent_at = None  # no expiry check needed
 
         mock_result = MagicMock()

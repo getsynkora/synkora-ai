@@ -103,7 +103,17 @@ class TestGetCurrentTenantIdOptional:
         assert await self._call(authorization=None) is None
 
     async def test_valid_access_token(self):
-        assert await self._call({"type": "access", "ver": 2, "tenant_id": str(TENANT_ID)}) == TENANT_ID
+        # A presented token gets the full checks of a required route (revocation, account, membership)
+        payload = {"type": "access", "ver": 2, "sub": str(ACCOUNT_ID), "tenant_id": str(TENANT_ID)}
+        account = SimpleNamespace(id=ACCOUNT_ID, status=AccountStatus.ACTIVE)
+        with (
+            patch.object(mod.AuthService, "decode_token", return_value=payload),
+            patch.object(mod, "get_current_account", AsyncMock(return_value=account)) as current_account,
+            patch.object(mod, "get_current_tenant_id", AsyncMock(return_value=TENANT_ID)) as membership,
+        ):
+            assert await mod.get_current_tenant_id_optional(authorization="Bearer tok", db=_db()) == TENANT_ID
+        current_account.assert_awaited_once()
+        membership.assert_awaited_once()
 
     @pytest.mark.parametrize(
         "payload",
@@ -147,7 +157,7 @@ class TestGetOptionalAccount:
     async def test_cookie_token_is_used(self):
         account = SimpleNamespace(id=ACCOUNT_ID, status=AccountStatus.ACTIVE)
         redis, pipe = _redis_with_pipeline([0, None])
-        payload = {"sub": str(ACCOUNT_ID), "ver": 0}
+        payload = {"sub": str(ACCOUNT_ID), "ver": 0, "type": "access"}
         with (
             patch.object(mod.AuthService, "decode_token", return_value=payload) as decode,
             patch.object(mod.AuthService, "validate_account_auth_version") as validate,

@@ -28,6 +28,9 @@ def service(db):
     return HumanApprovalService(db)
 
 
+BOT_ID = str(uuid4())
+
+
 def _result(value):
     res = MagicMock()
     res.scalar_one_or_none.return_value = value
@@ -332,7 +335,9 @@ class TestRespondToApproval:
         approval = make_approval()
         db.execute.return_value = _result(approval)
 
-        result = await stubbed.respond_to_approval(approval.id, "rejected", None, db, responded_by="U1")
+        result = await stubbed.respond_to_approval(
+            approval.id, "rejected", None, db, responded_by="U1", tenant_id=approval.tenant_id
+        )
 
         assert result == {"status": "rejected", "approval_id": str(approval.id)}
         assert approval.status == ApprovalStatus.REJECTED
@@ -344,7 +349,9 @@ class TestRespondToApproval:
         approval = make_approval()
         db.execute.return_value = _result(approval)
 
-        result = await stubbed.respond_to_approval(approval.id, "feedback", "make it shorter", db, responded_by="U1")
+        result = await stubbed.respond_to_approval(
+            approval.id, "feedback", "make it shorter", db, responded_by="U1", tenant_id=approval.tenant_id
+        )
 
         assert result["status"] == "rejected"
         assert approval.responded_by == "U1"
@@ -355,11 +362,11 @@ class TestPostSlackEphemeral:
     async def test_posts_text_to_response_url(self):
         patcher, _cls, client = _http_client_patch()
         try:
-            await HumanApprovalService.post_slack_ephemeral("https://hooks.slack.test/resp", "Done")
+            await HumanApprovalService.post_slack_ephemeral("https://hooks.slack.com/actions/T1/2/abc", "Done")
         finally:
             patcher.stop()
         client.post.assert_awaited_once_with(
-            "https://hooks.slack.test/resp", json={"text": "Done", "replace_original": False}
+            "https://hooks.slack.com/actions/T1/2/abc", json={"text": "Done", "replace_original": False}
         )
 
     async def test_swallows_http_errors(self):
@@ -367,7 +374,7 @@ class TestPostSlackEphemeral:
         client.post.side_effect = RuntimeError("network down")
         try:
             with patch("src.services.human_approval_service.logger.warning") as warn:
-                await HumanApprovalService.post_slack_ephemeral("https://hooks.slack.test/resp", "Done")
+                await HumanApprovalService.post_slack_ephemeral("https://hooks.slack.com/actions/T1/2/abc", "Done")
         finally:
             patcher.stop()
         warn.assert_called_once()
@@ -475,7 +482,7 @@ class TestUpdateSlackMessage:
         service._update_slack_message.assert_not_awaited()
 
     async def test_bot_not_found_is_noop(self, service, db):
-        db.get.return_value = None
+        db.execute.return_value = _result(None)
         with patch(SLACK_CLIENT) as client_cls:
             await service._update_slack_message(make_approval(status=ApprovalStatus.APPROVED))
         client_cls.assert_not_called()
@@ -489,7 +496,7 @@ class TestUpdateSlackMessage:
         ],
     )
     async def test_outcome_text(self, service, db, status, responded_by, expected):
-        db.get.return_value = SimpleNamespace(slack_bot_token="raw-token")
+        db.execute.return_value = _result(SimpleNamespace(slack_bot_token="raw-token"))
         approval = make_approval(status=status, responded_by=responded_by, tool_args={"body": "y" * 400})
         client = AsyncMock()
 
@@ -508,24 +515,24 @@ class TestUpdateSlackMessage:
 class TestSendWhatsappBusiness:
     async def test_missing_config_is_noop(self, service, db):
         await service._send_whatsapp_business(make_approval(), {"bot_id": "b1"})
-        db.get.assert_not_awaited()
+        db.execute.assert_not_awaited()
 
     async def test_bot_not_found_is_noop(self, service, db):
-        db.get.return_value = None
+        db.execute.return_value = _result(None)
         patcher, cls, _client = _http_client_patch()
         try:
-            await service._send_whatsapp_business(make_approval(), {"bot_id": "b1", "to_phone": "+1555"})
+            await service._send_whatsapp_business(make_approval(), {"bot_id": BOT_ID, "to_phone": "+1555"})
         finally:
             patcher.stop()
         cls.assert_not_called()
 
     async def test_sends_graph_api_message(self, service, db):
-        db.get.return_value = SimpleNamespace(access_token="enc", phone_number_id="PN1")
+        db.execute.return_value = _result(SimpleNamespace(access_token="enc", phone_number_id="PN1"))
         approval = make_approval(tool_args={"body": "z" * 300})
         patcher, _cls, client = _http_client_patch()
         try:
             with patch(DECRYPT, return_value="plain-token"):
-                await service._send_whatsapp_business(approval, {"bot_id": "b1", "to_phone": "+1555"})
+                await service._send_whatsapp_business(approval, {"bot_id": BOT_ID, "to_phone": "+1555"})
         finally:
             patcher.stop()
 
@@ -540,11 +547,11 @@ class TestSendWhatsappBusiness:
         assert "z" * 300 not in body  # preview truncated
 
     async def test_falls_back_to_raw_token_when_decrypt_fails(self, service, db):
-        db.get.return_value = SimpleNamespace(access_token="raw-token", phone_number_id="PN1")
+        db.execute.return_value = _result(SimpleNamespace(access_token="raw-token", phone_number_id="PN1"))
         patcher, _cls, client = _http_client_patch()
         try:
             with patch(DECRYPT, side_effect=ValueError("bad key")):
-                await service._send_whatsapp_business(make_approval(), {"bot_id": "b1", "to_phone": "+1555"})
+                await service._send_whatsapp_business(make_approval(), {"bot_id": BOT_ID, "to_phone": "+1555"})
         finally:
             patcher.stop()
         assert client.post.call_args.kwargs["headers"] == {"Authorization": "Bearer raw-token"}

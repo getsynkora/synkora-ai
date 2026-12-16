@@ -92,6 +92,8 @@ async def _collect_agent_response(agent, message: str, conversation_id: str | No
         attachments=None,
         llm_config_id=None,
         db=db,
+        # Scope the run to the agent's tenant; the stream service also ties the conversation id to this agent
+        tenant_id=agent.tenant_id,
     ):
         if sse_event.startswith("data: "):
             try:
@@ -267,6 +269,8 @@ class A2AService:
                 attachments=None,
                 llm_config_id=None,
                 db=db,
+                # Scope the run to the agent's tenant; the stream service also ties the conversation id to this agent
+                tenant_id=agent.tenant_id,
             ):
                 if sse_event.startswith("data: "):
                     try:

@@ -84,14 +84,16 @@ class TestCreateDomain:
     async def test_duplicate_custom_domain_rejected(self, service):
         service._get_agent = AsyncMock(return_value=SimpleNamespace(agent_name="x"))
         service._subdomain_exists = AsyncMock(return_value=False)
-        service._custom_domain_exists = AsyncMock(return_value=True)
+        service._claim_custom_domain = AsyncMock(
+            side_effect=ValueError("Custom domain 'chat.example.com' already exists")
+        )
         with pytest.raises(ValueError, match="Custom domain 'chat.example.com' already exists"):
             await service.create_domain(uuid4(), uuid4(), subdomain="mybot", custom_domain="Chat.Example.com")
 
     async def test_custom_domain_is_pending_with_token(self, service):
         service._get_agent = AsyncMock(return_value=SimpleNamespace(agent_name="x"))
         service._subdomain_exists = AsyncMock(return_value=False)
-        service._custom_domain_exists = AsyncMock(return_value=False)
+        service._claim_custom_domain = AsyncMock(return_value=None)
 
         domain = await service.create_domain(
             uuid4(), uuid4(), subdomain="mybot", custom_domain="chat.example.com", chat_page_config={"a": 1}
@@ -125,10 +127,8 @@ class TestLookups:
     async def test_exists_helpers(self, service, db):
         db.execute.return_value = _result(_domain())
         assert await service._subdomain_exists("helper") is True
-        assert await service._custom_domain_exists("chat.example.com") is True
         db.execute.return_value = _result(None)
         assert await service._subdomain_exists("helper") is False
-        assert await service._custom_domain_exists("chat.example.com") is False
 
 
 class TestUpdateDomain:
@@ -176,14 +176,16 @@ class TestUpdateDomain:
 
     async def test_custom_domain_taken(self, service):
         service.get_domain = AsyncMock(return_value=_domain())
-        service._custom_domain_exists = AsyncMock(return_value=True)
+        service._claim_custom_domain = AsyncMock(
+            side_effect=ValueError("Custom domain 'chat.example.com' already exists")
+        )
         with pytest.raises(ValueError, match="Custom domain 'chat.example.com' already exists"):
             await service.update_domain(uuid4(), uuid4(), custom_domain="chat.example.com")
 
     async def test_custom_domain_change_sets_pending_and_token(self, service):
         domain = _domain()
         service.get_domain = AsyncMock(return_value=domain)
-        service._custom_domain_exists = AsyncMock(return_value=False)
+        service._claim_custom_domain = AsyncMock(return_value=None)
 
         await service.update_domain(
             uuid4(), uuid4(), custom_domain="chat.example.com", is_custom_domain=True, chat_page_config={"t": 1}

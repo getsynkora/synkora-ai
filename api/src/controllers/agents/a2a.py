@@ -104,15 +104,16 @@ async def get_agent_card(
     Otherwise Bearer token with 'a2a' permission is required.
     """
     # For public agents, load without tenant filter (discovery use-case).
-    # For private agents, authenticate first and then enforce tenant isolation.
-    # We do a preliminary load (no tenant filter) only to check the a2a_public flag;
-    # if the agent is private we re-load after authentication using the caller's tenant.
-    agent = await _get_agent(agent_id, db)
-    await _check_a2a_enabled(agent)
-
-    metadata = agent.agent_metadata or {}
-    integrations = metadata.get("integrations_config", {})
-    if not integrations.get("a2a_public", False):
+    # Anything else (private, A2A switched off, or no such agent) is authenticated before it is answered, so a
+    # caller without a key cannot tell those cases apart; the agent is then re-loaded inside the caller's tenant.
+    try:
+        agent_uuid = uuid.UUID(agent_id)
+    except ValueError:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid agent ID")
+    preliminary = (await db.execute(select(Agent).where(Agent.id == agent_uuid))).scalar_one_or_none()
+    integrations = ((preliminary.agent_metadata or {}) if preliminary else {}).get("integrations_config", {})
+    agent = preliminary
+    if not (integrations.get("a2a_enabled", False) and integrations.get("a2a_public", False)):
         await _authenticate_a2a(request, agent)
         # Re-fetch with tenant isolation to prevent cross-tenant information disclosure.
         api_key_record = request.state.api_key

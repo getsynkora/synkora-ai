@@ -22,6 +22,20 @@ from src.services.audit_chain_service import verify_chain
 
 logger = logging.getLogger(__name__)
 
+_CSV_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+
+
+def _csv_text_cell(value):
+    """Make a spreadsheet show the value as text.
+
+    Fields such as the User-Agent and the description are written by whoever made the request. A cell
+    starting with one of these characters is run as a formula when the export is opened.
+    """
+    if isinstance(value, str) and value.startswith(_CSV_FORMULA_PREFIXES):
+        return "'" + value
+    return value
+
+
 router = APIRouter(prefix="/api/v1/activity-logs", tags=["activity-logs"])
 
 
@@ -166,20 +180,19 @@ async def export_activity_logs(
             writer = csv.DictWriter(output, fieldnames=fieldnames, extrasaction="ignore")
             writer.writeheader()
             for log in logs:
-                writer.writerow(
-                    {
-                        "id": str(log.id) if log.id else "",
-                        "action": log.action or "",
-                        "resource_type": log.resource_type or "",
-                        "resource_id": str(log.resource_id) if log.resource_id else "",
-                        "description": log.description or "",
-                        "ip_address": log.ip_address or "",
-                        "user_agent": log.user_agent or "",
-                        "status": log.status or "",
-                        "account_id": str(log.account_id) if log.account_id else "",
-                        "created_at": log.created_at.isoformat() if log.created_at else "",
-                    }
-                )
+                row = {
+                    "id": str(log.id) if log.id else "",
+                    "action": log.action or "",
+                    "resource_type": log.resource_type or "",
+                    "resource_id": str(log.resource_id) if log.resource_id else "",
+                    "description": log.description or "",
+                    "ip_address": log.ip_address or "",
+                    "user_agent": log.user_agent or "",
+                    "status": log.status or "",
+                    "account_id": str(log.account_id) if log.account_id else "",
+                    "created_at": log.created_at.isoformat() if log.created_at else "",
+                }
+                writer.writerow({key: _csv_text_cell(value) for key, value in row.items()})
             csv_content = output.getvalue()
             extra_headers["Content-Disposition"] = f'attachment; filename="audit-logs-{today}.csv"'
             return Response(

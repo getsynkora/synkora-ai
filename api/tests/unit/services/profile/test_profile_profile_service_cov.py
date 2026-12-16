@@ -2,7 +2,7 @@
 
 import sys
 from datetime import datetime
-from types import ModuleType, SimpleNamespace
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
@@ -16,6 +16,16 @@ from src.services.profile.profile_service import ProfileService
 
 ACCOUNT_ID = uuid4()
 _REAL_GENSALT = bcrypt.gensalt
+
+
+@pytest.fixture(autouse=True)
+def _credential_attempt_counter():
+    """The per-account attempt counter lives in Redis; these tests are not about it."""
+    with (
+        patch("src.services.auth_service.AuthService.register_credential_attempt", AsyncMock()),
+        patch("src.services.auth_service.AuthService.clear_credential_attempts", AsyncMock()),
+    ):
+        yield
 
 
 def _hash(password):
@@ -341,21 +351,26 @@ async def test_disable_two_factor(service, db):
 # --------------------------------------------------------------------------- change_password
 
 
-async def test_change_password_success_updates_hash_and_history(service, db, fast_bcrypt, monkeypatch):
+BLACKLIST = "src.services.security.token_blacklist.TokenBlacklistService"
+
+
+async def test_change_password_success_updates_hash_and_history(service, db, fast_bcrypt):
     old_hash = _hash("old-password")
     history = [old_hash] + [f"corrupt-{i}" for i in range(12)]
-    account = _found(db, _account(password_hash=old_hash, password_history=history))
-    invalidate = MagicMock()
-    monkeypatch.setattr(service, "_invalidate_all_sessions", invalidate)
+    account = _found(db, _account(password_hash=old_hash, password_history=history, auth_version=4))
 
-    assert await service.change_password(ACCOUNT_ID, "old-password", "new-password-1") == (True, None)
+    with patch(BLACKLIST) as blacklist:
+        blacklist.return_value.blacklist_all_account_tokens.return_value = True
+        assert await service.change_password(ACCOUNT_ID, "old-password", "new-password-1") == (True, None)
 
     assert bcrypt.checkpw(b"new-password-1", account.password_hash.encode())
     assert account.password_history[0] == account.password_hash
     assert account.password_history[1] == old_hash
     assert len(account.password_history) == 12
     db.commit.assert_awaited_once()
-    invalidate.assert_called_once_with(ACCOUNT_ID)
+    # Every session opened before the change is revoked (token version + auth_version)
+    assert account.auth_version == 5
+    blacklist.return_value.blacklist_all_account_tokens.assert_called_once_with(ACCOUNT_ID)
 
 
 async def test_change_password_validation_errors(service, db, fast_bcrypt):
@@ -394,50 +409,34 @@ async def test_change_password_rejects_reused_password(service, db, fast_bcrypt)
     assert account.password_hash == old_hash
 
 
-async def test_change_password_rolls_back_on_commit_failure(service, db, fast_bcrypt, monkeypatch):
-    _found(db, _account(password_hash=_hash("old-password")))
+async def test_change_password_rolls_back_on_commit_failure(service, db, fast_bcrypt):
+    _found(db, _account(password_hash=_hash("old-password"), auth_version=0))
     db.commit.side_effect = RuntimeError("db down")
-    invalidate = MagicMock()
-    monkeypatch.setattr(service, "_invalidate_all_sessions", invalidate)
 
-    assert await service.change_password(ACCOUNT_ID, "old-password", "new-password-1") == (
-        False,
-        "Failed to update password",
-    )
+    with patch(BLACKLIST) as blacklist:
+        blacklist.return_value.blacklist_all_account_tokens.return_value = True
+        assert await service.change_password(ACCOUNT_ID, "old-password", "new-password-1") == (
+            False,
+            "Failed to update password",
+        )
     db.rollback.assert_awaited_once()
-    invalidate.assert_not_called()
 
 
-# --------------------------------------------------------------------------- session invalidation
+@pytest.mark.parametrize("failure", [False, ConnectionError("redis down")])
+async def test_change_password_is_not_reported_when_sessions_cannot_be_revoked(service, db, fast_bcrypt, failure):
+    _found(db, _account(password_hash=_hash("old-password"), auth_version=0))
 
+    with patch(BLACKLIST) as blacklist:
+        revoke = blacklist.return_value.blacklist_all_account_tokens
+        if isinstance(failure, Exception):
+            revoke.side_effect = failure
+        else:
+            revoke.return_value = failure
+        ok, reason = await service.change_password(ACCOUNT_ID, "old-password", "new-password-1")
 
-def _install_redis_module(monkeypatch, get_redis_client):
-    # NOTE: src.core.redis_client does not exist in the repo (see report); provide it for the intended behaviour.
-    module = ModuleType("src.core.redis_client")
-    module.get_redis_client = get_redis_client
-    monkeypatch.setitem(sys.modules, "src.core.redis_client", module)
-
-
-def test_invalidate_all_sessions_writes_marker_with_ttl(service, monkeypatch):
-    redis = MagicMock()
-    _install_redis_module(monkeypatch, lambda: redis)
-
-    service._invalidate_all_sessions(ACCOUNT_ID)
-
-    key, value = redis.set.call_args.args
-    assert key == f"session_invalidation:{ACCOUNT_ID}"
-    assert abs(int(value) - int(datetime.now().timestamp())) < 5
-    redis.expire.assert_called_once_with(key, 30 * 24 * 3600)
-
-
-def test_invalidate_all_sessions_tolerates_missing_or_failing_redis(service, monkeypatch):
-    _install_redis_module(monkeypatch, lambda: None)
-    assert service._invalidate_all_sessions(ACCOUNT_ID) is None
-
-    failing = MagicMock(side_effect=ConnectionError("redis down"))
-    _install_redis_module(monkeypatch, failing)
-    assert service._invalidate_all_sessions(ACCOUNT_ID) is None
-    failing.assert_called_once_with()
+    assert ok is False and "temporarily unavailable" in reason
+    db.commit.assert_not_awaited()
+    db.rollback.assert_awaited_once()
 
 
 # --------------------------------------------------------------------------- misc

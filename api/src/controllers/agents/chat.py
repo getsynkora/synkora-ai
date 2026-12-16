@@ -323,6 +323,9 @@ async def chat_stream(
                 model_name=llm_config.model_name,
                 conversation_id=conversation_uuid,
                 quota_pool=_preflight_agent.quota_pool,
+                # The agent's per-use markup is part of what this chat costs. Nothing is reserved here: the stream
+                # reserves the credits when the run starts, so a request that never streams leaves no hold behind.
+                agent_id=_preflight_agent.id,
             )
 
             if not billing_result.is_valid:
@@ -331,7 +334,11 @@ async def chat_stream(
                     f"error_code={billing_result.error.error_code}"
                 )
                 raise HTTPException(
-                    status_code=status.HTTP_402_PAYMENT_REQUIRED,
+                    status_code=(
+                        status.HTTP_503_SERVICE_UNAVAILABLE
+                        if billing_result.error.error_code.value == "BILLING_UNAVAILABLE"
+                        else status.HTTP_402_PAYMENT_REQUIRED
+                    ),
                     detail={
                         "error": billing_result.error.error_code.value,
                         "message": billing_result.error.message,
@@ -343,7 +350,16 @@ async def chat_stream(
     except HTTPException:
         raise
     except Exception as e:
-        logger.warning(f"Billing validation failed, allowing chat to proceed: {e}")
+        # A billing check that breaks must not turn into free usage: refuse instead of letting the chat through.
+        logger.error(f"Billing validation failed, refusing chat: {type(e).__name__}: {e}")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={
+                "error": "BILLING_UNAVAILABLE",
+                "message": "We couldn't verify your billing status right now. Please try again.",
+                "error_code": "BILLING_UNAVAILABLE",
+            },
+        )
 
     # AGENT PAYWALL: Check paid agent access (creator monetization, separate from platform billing)
     try:
@@ -593,6 +609,8 @@ async def _ws_chat_pipeline(
                 model_name=llm_config.model_name,
                 conversation_id=conversation_uuid,
                 quota_pool=db_agent.quota_pool,
+                # Per-use markup counts; the credits themselves are reserved by the stream when the run starts
+                agent_id=db_agent.id,
             )
             if not billing_result.is_valid:
                 yield _json.dumps(
@@ -605,8 +623,16 @@ async def _ws_chat_pipeline(
                 return
             billing_prechecked = True
     except Exception as _billing_err:
-        # Fail open for non-critical billing errors (same behaviour as SSE endpoint)
-        logger.warning("WS billing validation error: %s", _billing_err)
+        # A billing check that breaks must not turn into free usage: refuse (same behaviour as SSE endpoint)
+        logger.error("WS billing validation error, refusing chat: %s", _billing_err)
+        yield _json.dumps(
+            {
+                "type": "error",
+                "error": "We couldn't verify your billing status right now. Please try again.",
+                "error_code": "BILLING_UNAVAILABLE",
+            }
+        )
+        return
 
     # ── Agent paywall (creator monetisation, separate from platform billing) ──
     try:

@@ -18,11 +18,11 @@ from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.responses import PlainTextResponse
 
-from src.core.database import get_async_db
+from src.core.database import get_async_db, get_async_session_factory
 from src.middleware.auth_middleware import get_current_account, get_current_tenant_id
 from src.models.agent import Agent
 from src.models.debate_session import DebateSession
@@ -260,7 +260,14 @@ async def list_debates(
     db: AsyncSession = Depends(get_async_db),
 ):
     """List debate sessions for the tenant."""
-    query = select(DebateSession).filter(DebateSession.tenant_id == tenant_id)
+    # Another member's life audit is personal: it is listed only for the account that created it
+    query = select(DebateSession).filter(
+        DebateSession.tenant_id == tenant_id,
+        or_(
+            DebateSession.debate_metadata["type"].as_string().is_distinct_from("life-audit"),
+            DebateSession.created_by == current_account.id,
+        ),
+    )
     if status:
         query = query.filter(DebateSession.status == status)
     query = query.order_by(DebateSession.created_at.desc()).limit(limit)
@@ -294,7 +301,7 @@ async def get_debate(
     db: AsyncSession = Depends(get_async_db),
 ):
     """Get debate session details."""
-    session = await _get_debate_session(db, debate_id, tenant_id)
+    session = await _get_debate_session(db, debate_id, tenant_id, current_account.id)
     return _session_to_schema(session, requesting_account_id=current_account.id)
 
 
@@ -307,7 +314,7 @@ async def update_debate(
     db: AsyncSession = Depends(get_async_db),
 ):
     """Update a pending debate session."""
-    session = await _get_debate_session(db, debate_id, tenant_id)
+    session = await _get_debate_session(db, debate_id, tenant_id, current_account.id)
     if session.status != "pending":
         raise HTTPException(status_code=400, detail="Can only edit pending debates")
 
@@ -367,7 +374,7 @@ async def start_debate(
     db: AsyncSession = Depends(get_async_db),
 ):
     """Start executing a debate. Returns SSE stream of debate events."""
-    session = await _get_debate_session(db, debate_id, tenant_id)
+    session = await _get_debate_session(db, debate_id, tenant_id, current_account.id)
     if session.status not in ("pending", "error"):
         raise HTTPException(status_code=400, detail=f"Debate already {session.status}")
 
@@ -392,7 +399,7 @@ async def stop_debate(
     db: AsyncSession = Depends(get_async_db),
 ):
     """Stop a running debate and mark it as completed."""
-    session = await _get_debate_session(db, debate_id, tenant_id)
+    session = await _get_debate_session(db, debate_id, tenant_id, current_account.id)
     if session.status not in ("active", "synthesizing"):
         raise HTTPException(status_code=400, detail=f"Debate is not running (status: {session.status})")
 
@@ -410,7 +417,7 @@ async def delete_debate(
     db: AsyncSession = Depends(get_async_db),
 ):
     """Delete a debate session."""
-    session = await _get_debate_session(db, debate_id, tenant_id)
+    session = await _get_debate_session(db, debate_id, tenant_id, current_account.id)
     await db.delete(session)
     await db.commit()
     return {"status": "deleted"}
@@ -428,7 +435,7 @@ async def join_debate(
     db: AsyncSession = Depends(get_async_db),
 ):
     """Add an external agent to a debate (tenant-authenticated)."""
-    session = await _get_debate_session(db, debate_id, tenant_id)
+    session = await _get_debate_session(db, debate_id, tenant_id, current_account.id)
     return await _join_debate_internal(session, request, db)
 
 
@@ -441,7 +448,7 @@ async def external_respond(
     db: AsyncSession = Depends(get_async_db),
 ):
     """External agent submits a response (tenant-authenticated)."""
-    session = await _get_debate_session(db, debate_id, tenant_id)
+    session = await _get_debate_session(db, debate_id, tenant_id, current_account.id)
     return await _respond_internal(session, request, db)
 
 
@@ -547,41 +554,67 @@ async def get_public_debate(
     return _session_to_schema(session)
 
 
-@public_router.get("/api/v1/war-room/{share_token}/live")
-async def stream_public_debate(
-    share_token: str,
-    db: AsyncSession = Depends(get_async_db),
-):
-    """SSE stream for public spectators (no auth, read-only)."""
+# How often a spectator stream looks for new messages, and how long one stream may stay open
+_LIVE_POLL_SECONDS = 1
+_LIVE_MAX_SECONDS = 2 * 60 * 60
+
+
+async def _load_public_debate(db: AsyncSession, share_token: str) -> DebateSession | None:
     result = await db.execute(
         select(DebateSession).filter(
             DebateSession.share_token == share_token,
             DebateSession.is_public.is_(True),
         )
     )
-    session = result.scalar_one_or_none()
-    if not session:
+    return result.scalar_one_or_none()
+
+
+@public_router.get("/api/v1/war-room/{share_token}/live")
+async def stream_public_debate(
+    share_token: str,
+    db: AsyncSession = Depends(get_async_db),
+):
+    """SSE stream for public spectators (no auth, read-only)."""
+    if not await _load_public_debate(db, share_token):
         raise HTTPException(status_code=404, detail="Debate not found")
+    # Anyone can open this stream and keep it open. Give the request's connection back to the pool now and
+    # read each poll with its own short session, so open streams cannot use up the database pool.
+    await db.close()
 
     async def event_stream():
         """Poll for new messages and stream them."""
         last_count = 0
+        deadline = asyncio.get_running_loop().time() + _LIVE_MAX_SECONDS
         while True:
-            await db.refresh(session)
-            messages = session.messages or []
+            async with get_async_session_factory()() as poll_db:
+                session = await _load_public_debate(poll_db, share_token)
+                # Copy what is needed so nothing is read from the row after its session is closed
+                snapshot = (
+                    (list(session.messages or []), session.status, session.verdict) if session is not None else None
+                )
+            if snapshot is None:
+                # Deleted or no longer public
+                yield f"data: {json.dumps({'type': 'debate_end', 'status': 'error'})}\n\n"
+                return
+            messages, debate_status, verdict = snapshot
             new_messages = messages[last_count:]
             last_count = len(messages)
 
             for msg in new_messages:
                 yield f"data: {json.dumps({'type': 'message', **msg})}\n\n"
 
-            if session.status in ("completed", "error"):
-                if session.verdict:
-                    yield f"data: {json.dumps({'type': 'verdict', 'content': session.verdict})}\n\n"
-                yield f"data: {json.dumps({'type': 'debate_end', 'status': session.status})}\n\n"
+            if debate_status in ("completed", "error"):
+                if verdict:
+                    yield f"data: {json.dumps({'type': 'verdict', 'content': verdict})}\n\n"
+                yield f"data: {json.dumps({'type': 'debate_end', 'status': debate_status})}\n\n"
                 return
 
-            await asyncio.sleep(1)
+            if asyncio.get_running_loop().time() >= deadline:
+                # A debate that never starts or finishes must not keep a stream open for ever
+                yield f"data: {json.dumps({'type': 'stream_timeout'})}\n\n"
+                return
+
+            await asyncio.sleep(_LIVE_POLL_SECONDS)
 
     return StreamingResponse(
         event_stream(),
@@ -870,8 +903,20 @@ if __name__ == "__main__":
 # ── Helpers ───────────────────────────────────────────────────────────────────
 
 
-async def _get_debate_session(db: AsyncSession, debate_id: uuid.UUID, tenant_id: uuid.UUID) -> DebateSession:
-    """Fetch a debate session with tenant check."""
+def _is_life_audit(session: DebateSession) -> bool:
+    return (session.debate_metadata or {}).get("type") == "life-audit"
+
+
+async def _get_debate_session(
+    db: AsyncSession, debate_id: uuid.UUID, tenant_id: uuid.UUID, account_id: uuid.UUID
+) -> DebateSession:
+    """
+    Fetch a debate session of the tenant that this account may open.
+
+    A life audit is stored as a debate but holds one member's private answers about their life. The life-audit
+    routes give it only to the account that created it, so these routes must not hand it to the rest of the
+    workspace by id.
+    """
     result = await db.execute(
         select(DebateSession).filter(
             DebateSession.id == debate_id,
@@ -879,7 +924,7 @@ async def _get_debate_session(db: AsyncSession, debate_id: uuid.UUID, tenant_id:
         )
     )
     session = result.scalar_one_or_none()
-    if not session:
+    if not session or (_is_life_audit(session) and session.created_by != account_id):
         raise HTTPException(status_code=404, detail="Debate not found")
     return session
 

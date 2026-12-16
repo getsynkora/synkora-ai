@@ -18,6 +18,7 @@ const SyntaxHighlighter = dynamic(
 )
 import { BadgeCheck, ExternalLink, Copy, Check } from 'lucide-react'
 import { cn } from '@/lib/utils/cn'
+import { MarkdownImage } from '@/components/ui/MarkdownImage'
 import { useState, useCallback } from 'react'
 
 interface ParticipantCardProps {
@@ -146,6 +147,8 @@ export function ParticipantCard({
             <ReactMarkdown
               remarkPlugins={[remarkGfm]}
               components={{
+                // Images on outside hosts are click-to-load: this is model output
+                img: MarkdownImage,
                 h1: ({ children }) => (
                   <h1 className="text-lg font-bold text-ink mt-4 mb-2 first:mt-0">{children}</h1>
                 ),

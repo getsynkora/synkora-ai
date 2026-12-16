@@ -79,7 +79,7 @@ class TestAgentContextFileProcessor:
     async def test_process_file_success(self, processor, mock_agent):
         file_content = b"Hello World"
         file_obj = io.BytesIO(file_content)
-        processor.s3_storage.upload_file_content = AsyncMock(return_value="s3://url")
+        processor.s3_storage.upload_file = MagicMock(return_value={"url": "s3://url"})
         processor.s3_storage.bucket_name = "test-bucket"
 
         result = await processor.process_file(mock_agent, file_obj, "test.txt", "text/plain")
@@ -95,7 +95,7 @@ class TestAgentContextFileProcessor:
     async def test_process_file_extraction_failure(self, processor, mock_agent):
         file_content = b"Bad Content"
         file_obj = io.BytesIO(file_content)
-        processor.s3_storage.upload_file_content = AsyncMock(return_value="s3://url")
+        processor.s3_storage.upload_file = MagicMock(return_value={"url": "s3://url"})
         processor.s3_storage.bucket_name = "test-bucket"
 
         # Mock extraction failure

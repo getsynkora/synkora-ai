@@ -172,8 +172,8 @@ class TestUpdateKnowledgeBase:
             response = await mod.update_knowledge_base(kb_id=11, request=request, tenant_id=TENANT_ID, db=db)
 
         validate.assert_awaited_once_with(db, {"index": "i"}, 11, {"collection": "c"})
-        kb.set_embedding_config_encrypted.assert_called_once_with({"api_key": "k"})
-        kb.set_vector_db_config_encrypted.assert_called_once_with({"index": "i"})
+        kb.update_embedding_config.assert_called_once_with({"api_key": "k"})
+        kb.update_vector_db_config.assert_called_once_with({"index": "i"})
         assert kb.ingestion_mode == IngestionMode.STANDARD
         assert response.name == "Renamed"
         assert response.embedding_provider == "OPENAI"

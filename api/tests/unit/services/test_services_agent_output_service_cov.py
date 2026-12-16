@@ -213,8 +213,8 @@ class TestEmailOutputProvider:
                 AsyncMock(return_value=("<html>branded</html>", "ignored")),
             ) as apply,
         ):
-            await EmailOutputProvider.send(None, config, "hello", db=db)
-        resolve.assert_awaited_once_with(AGENT_ID, db)
+            await EmailOutputProvider.send(None, config, "hello", db=db, tenant_id=TENANT_ID)
+        resolve.assert_awaited_once_with(AGENT_ID, db, tenant_id=TENANT_ID)
         assert apply.await_args.args[1] is template
         assert apply.await_args.kwargs["tenant_id"] == TENANT_ID
         assert service.send_email.await_args.kwargs["html_content"] == "<html>branded</html>"
@@ -557,7 +557,9 @@ class TestRetryFailedDelivery:
         service, provider = _service(db)
         await service.retry_failed_delivery(delivery.id)
         args, kwargs = provider.send.await_args
-        assert args == (None, {"recipients": ["a@b.c"]}, "formatted")
+        # The agent and tenant are taken from the output's own row, never from its stored config.
+        expected = {"recipients": ["a@b.c"], "agent_id": str(config.agent_id), "tenant_id": str(config.tenant_id)}
+        assert args == (None, expected, "formatted")
         assert kwargs == {"db": db, "tenant_id": TENANT_ID}
         assert delivery.status == DeliveryStatus.DELIVERED
 

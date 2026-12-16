@@ -151,6 +151,7 @@ class AgentApiKeyService:
         allowed_ips: list[str] | None = None,
         allowed_origins: list[str] | None = None,
         expires_at: datetime | None = None,
+        created_by: UUID | None = None,
     ) -> tuple[AgentApiKey, str]:
         """
         Create a new API key for an agent.
@@ -167,6 +168,8 @@ class AgentApiKeyService:
             allowed_ips: List of allowed IP addresses
             allowed_origins: List of allowed CORS origins
             expires_at: Optional expiration datetime
+            created_by: The signed-in account creating the key (never taken from request input); None when
+                the key is not created by a person
 
         Returns:
             Tuple of (AgentApiKey, plain_text_key)
@@ -192,6 +195,7 @@ class AgentApiKeyService:
             allowed_origins=allowed_origins or [],
             expires_at=expires_at,
             is_active=True,
+            created_by=created_by,
         )
 
         db.add(api_key)
@@ -641,6 +645,34 @@ class AgentApiKeyService:
 
         logger.info(f"Revoked API key {api_key_id}")
         return True
+
+    @staticmethod
+    async def revoke_keys_created_by(db: AsyncSession, tenant_id: UUID, account_id: UUID) -> list[AgentApiKey]:
+        """
+        Switch off every active key of this tenant that the account created or last regenerated.
+
+        Called when the account stops being a member of the tenant: it has seen those secrets, so they would
+        keep working for it after the removal. Agent keys and platform keys alike. Keys of other tenants, keys
+        of other members and keys with no recorded creator are left alone.
+
+        Does not commit: the caller commits it together with the membership change.
+
+        Returns:
+            The keys that were switched off
+        """
+        result = await db.execute(
+            select(AgentApiKey).where(
+                AgentApiKey.tenant_id == tenant_id,
+                AgentApiKey.created_by == account_id,
+                AgentApiKey.is_active == True,  # noqa: E712
+            )
+        )
+        keys = list(result.scalars().all())
+        for key in keys:
+            key.is_active = False
+        if keys:
+            logger.info(f"Revoked {len(keys)} API key(s) created by account {account_id} in tenant {tenant_id}")
+        return keys
 
     @staticmethod
     async def update_api_key(

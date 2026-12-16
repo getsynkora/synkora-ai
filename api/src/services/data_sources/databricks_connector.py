@@ -1,5 +1,6 @@
 """Databricks connector for data analysis."""
 
+import asyncio
 import logging
 import re
 from datetime import datetime
@@ -11,6 +12,7 @@ from src.models.data_source import DataSource
 from src.services.data_sources.config_secrets import config_secret
 
 from .base_connector import BaseConnector
+from .endpoint_guard import EndpointError, clean_hostname, hostname_error
 
 logger = logging.getLogger(__name__)
 
@@ -71,6 +73,17 @@ class DatabricksConnector(BaseConnector):
         self.catalog = self.config.get("catalog", "main")
         self.schema = self.config.get("schema", "default")
 
+    async def _checked_host(self) -> str:
+        """The workspace hostname to dial, checked right before every connect.
+
+        `host` is tenant-supplied: without the check the connector (and the access token) could be
+        pointed at the platform's own services or another internal address.
+        """
+        error = await asyncio.to_thread(hostname_error, self.host)
+        if error:
+            raise EndpointError(error)
+        return clean_hostname(self.host)
+
     async def test_connection(self) -> dict[str, Any]:
         """Test connection to Databricks.
 
@@ -91,7 +104,9 @@ class DatabricksConnector(BaseConnector):
                     "details": {},
                 }
 
-            connection = sql.connect(server_hostname=self.host, http_path=self.http_path, access_token=self.token)
+            connection = sql.connect(
+                server_hostname=await self._checked_host(), http_path=self.http_path, access_token=self.token
+            )
 
             cursor = connection.cursor()
             cursor.execute("SELECT 1")
@@ -123,7 +138,7 @@ class DatabricksConnector(BaseConnector):
             from databricks import sql
 
             connection = sql.connect(
-                server_hostname=self.host,
+                server_hostname=await self._checked_host(),
                 http_path=self.http_path,
                 access_token=self.token,
                 catalog=self.catalog,

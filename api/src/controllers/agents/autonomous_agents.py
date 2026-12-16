@@ -31,6 +31,13 @@ from src.schemas.autonomous_agent import (
     parse_schedule,
 )
 from src.services.auth_service import AuthService
+from src.services.billing.plan_restriction_service import (
+    PlanRestrictionError,
+    PlanRestrictionService,
+    SubscriptionCancelledError,
+    SubscriptionExpiredError,
+    SubscriptionSuspendedError,
+)
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -60,12 +67,73 @@ async def _require_admin_or_creator(agent: Agent, account, tenant_id: UUID, db: 
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Insufficient permissions")
 
 
+async def _enforce_scheduled_task_limit(tenant_id: UUID, db: AsyncSession) -> None:
+    """
+    Refuse a new autonomous schedule when the plan's scheduled-task limit is reached.
+
+    An autonomous schedule is a ScheduledTask row. The plan middleware applies the scheduled-task limit to
+    POST /api/v1/scheduled-tasks only, so without this check enabling autonomous mode on agent after agent
+    would create schedules past the limit. Same status codes as the middleware.
+    """
+    try:
+        await PlanRestrictionService(db).enforce_creation(tenant_id, "scheduled_task")
+    except (SubscriptionExpiredError, SubscriptionCancelledError, SubscriptionSuspendedError) as e:
+        raise HTTPException(status_code=status.HTTP_402_PAYMENT_REQUIRED, detail=str(e)) from e
+    except PlanRestrictionError as e:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e)) from e
+
+
 async def _get_task(agent_id: UUID, tenant_id: UUID, db: AsyncSession) -> ScheduledTask | None:
     result = await db.execute(
         select(ScheduledTask).filter(
             ScheduledTask.config["agent_id"].as_string() == str(agent_id),
             ScheduledTask.task_type == "autonomous_agent",
             ScheduledTask.tenant_id == tenant_id,
+        )
+    )
+    return result.scalar_one_or_none()
+
+
+async def _validate_task_config(
+    agent: Agent, tenant_id: UUID, config: dict, previous_config: dict | None, db: AsyncSession
+) -> None:
+    """
+    Apply the scheduled-task API's reference checks to a config written here.
+
+    approval_channel_config is free-form JSON from the caller. A WhatsApp bot, session or conversation id in it
+    must be the tenant's own, or approval prompts and their reply routing would go through another tenant's bot.
+    """
+    from src.services.scheduler.scheduler_service import SchedulerService
+
+    try:
+        # Checked against the agent of this route, whatever agent id the stored config carries
+        await SchedulerService(db).validate_autonomous_config(
+            tenant_id, {**config, "agent_id": str(agent.id)}, previous_config
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+
+
+async def _memory_conversation(task: ScheduledTask, agent: Agent, db: AsyncSession) -> Conversation | None:
+    """
+    The task's memory conversation, only if it really is this agent's.
+
+    The id sits in the task's JSON config, which a tenant admin can rewrite through the scheduled-task API. Left
+    unchecked, the memory routes would read or wipe any conversation id put there, of any agent or tenant. The
+    scheduler applies the same agent check before a run; a memory conversation also never belongs to a user.
+    """
+    conv_id = (task.config or {}).get("autonomous_conversation_id")
+    if not conv_id:
+        return None
+    try:
+        conv_uuid = uuid.UUID(str(conv_id))
+    except ValueError:
+        return None
+    result = await db.execute(
+        select(Conversation).filter(
+            Conversation.id == conv_uuid,
+            Conversation.agent_id == agent.id,
+            Conversation.account_id.is_(None),
         )
     )
     return result.scalar_one_or_none()
@@ -177,6 +245,22 @@ async def create_autonomous_config(
 
     sched = parse_schedule(body.schedule)
 
+    config = {
+        "agent_id": str(agent.id),
+        "goal": body.goal,
+        "max_steps": body.max_steps,
+        "autonomous_conversation_id": None,
+        # HITL approval settings
+        "require_approval": body.require_approval,
+        "approval_mode": body.approval_mode,
+        "require_approval_tools": body.require_approval_tools,
+        "approval_channel": body.approval_channel,
+        "approval_channel_config": body.approval_channel_config,
+        "approval_timeout_minutes": body.approval_timeout_minutes,
+    }
+    await _validate_task_config(agent, tenant_id, config, None, db)
+    await _enforce_scheduled_task_limit(tenant_id, db)
+
     task = ScheduledTask(
         id=uuid.uuid4(),
         tenant_id=tenant_id,
@@ -188,19 +272,7 @@ async def create_autonomous_config(
         interval_seconds=sched.get("interval_seconds"),
         is_active=True,
         created_by=account.id,
-        config={
-            "agent_id": str(agent.id),
-            "goal": body.goal,
-            "max_steps": body.max_steps,
-            "autonomous_conversation_id": None,
-            # HITL approval settings
-            "require_approval": body.require_approval,
-            "approval_mode": body.approval_mode,
-            "require_approval_tools": body.require_approval_tools,
-            "approval_channel": body.approval_channel,
-            "approval_channel_config": body.approval_channel_config,
-            "approval_timeout_minutes": body.approval_timeout_minutes,
-        },
+        config=config,
     )
     db.add(task)
 
@@ -253,6 +325,7 @@ async def update_autonomous_config(
     if body.approval_timeout_minutes is not None:
         cfg["approval_timeout_minutes"] = body.approval_timeout_minutes
 
+    await _validate_task_config(agent, tenant_id, cfg, task.config, db)
     task.config = cfg
 
     if body.schedule is not None:
@@ -342,14 +415,13 @@ async def get_autonomous_memory(
     if not task:
         return []
 
-    conv_id = (task.config or {}).get("autonomous_conversation_id")
-    if not conv_id:
+    conv = await _memory_conversation(task, agent, db)
+    if conv is None:
         return []
 
-    conv_uuid = uuid.UUID(conv_id)
     result = await db.execute(
         select(Message)
-        .filter(Message.conversation_id == conv_uuid)
+        .filter(Message.conversation_id == conv.id)
         .order_by(Message.created_at.desc())
         .limit(_MAX_MEMORY_MESSAGES)
     )
@@ -471,19 +543,15 @@ async def clear_autonomous_memory(
     if not task:
         return
 
-    conv_id = (task.config or {}).get("autonomous_conversation_id")
-    if not conv_id:
+    conv = await _memory_conversation(task, agent, db)
+    if conv is None:
         return
 
-    conv_uuid = uuid.UUID(conv_id)
-    result = await db.execute(select(Conversation).filter(Conversation.id == conv_uuid))
-    conv = result.scalar_one_or_none()
-    if conv:
-        await db.execute(delete(Message).where(Message.conversation_id == conv_uuid))
-        conv.context_summary = None
-        conv.summary_updated_at = None
-        conv.summary_message_count = 0
-        conv.total_tokens_estimated = 0
-        conv.message_count = 0
+    await db.execute(delete(Message).where(Message.conversation_id == conv.id))
+    conv.context_summary = None
+    conv.summary_updated_at = None
+    conv.summary_message_count = 0
+    conv.total_tokens_estimated = 0
+    conv.message_count = 0
 
     await db.commit()

@@ -25,7 +25,8 @@ def client(monkeypatch):
 
     app.dependency_overrides[get_async_db] = _db
     app.dependency_overrides[get_current_tenant_id] = lambda: uuid.uuid4()
-    app.dependency_overrides[get_current_account] = lambda: MagicMock(id=uuid.uuid4())
+    # These routes change process-wide settings, so the caller is a platform administrator.
+    app.dependency_overrides[get_current_account] = lambda: MagicMock(id=uuid.uuid4(), is_platform_admin=True)
     return TestClient(app)
 
 
@@ -171,7 +172,8 @@ class TestGmailCheck:
         missing = str(tmp_path / "creds.json")
         monkeypatch.setenv("GMAIL_CREDENTIALS_PATH", missing)
 
-        assert await _test_gmail() == {"success": False, "error": f"Credentials file not found: {missing}"}
+        # The path is not echoed back: the reply must not confirm which files exist on the host.
+        assert await _test_gmail() == {"success": False, "error": "Credentials file not found"}
 
     async def test_file_found(self, monkeypatch, tmp_path):
         creds = tmp_path / "creds.json"

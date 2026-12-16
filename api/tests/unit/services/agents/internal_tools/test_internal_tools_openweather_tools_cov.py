@@ -8,9 +8,11 @@ import pytest
 
 from src.services.agents.internal_tools import openweather_tools as mod
 
+# OpenWeather's own host is called with a plain client; any other base URL is tenant-set and
+# goes through the guarded request (covered in tests/unit/test_sec3_tools_exec.py).
 CFG = {
     "api_key": "KEY",
-    "base_url": "https://ow.example/",
+    "base_url": "https://api.openweathermap.org/",
     "units": "metric",
     "demand_rules": mod._DEFAULT_DEMAND_RULES,
     "timeout": 7.0,
@@ -164,7 +166,7 @@ class TestForecast:
         assert result["hours"][1]["description"] == ""
         assert result["overall_modifier"] == 1.25
         assert result["summary"] == "Favorable conditions — estimated demand +25%"
-        assert client.get.await_args.args[0] == "https://ow.example/data/3.0/onecall"
+        assert client.get.await_args.args[0] == "https://api.openweathermap.org/data/3.0/onecall"
         assert client.get.await_args.kwargs["params"]["appid"] == "KEY"
         factory.assert_called_once_with(timeout=7.0)
 
@@ -178,7 +180,7 @@ class TestForecast:
         assert result["overall_modifier"] == 0.3
         assert result["summary"] == "Poor conditions — estimated demand -70%"
         second = client.get.await_args_list[1]
-        assert second.args[0] == "https://ow.example/data/2.5/forecast"
+        assert second.args[0] == "https://api.openweathermap.org/data/2.5/forecast"
         assert second.kwargs["params"]["cnt"] == 40
 
     async def test_both_endpoints_fail(self, monkeypatch):
@@ -228,7 +230,7 @@ class TestCurrent:
             "units": "metric",
             "demand_modifier": 0.3,
         }
-        assert client.get.await_args.args[0] == "https://ow.example/data/2.5/weather"
+        assert client.get.await_args.args[0] == "https://api.openweathermap.org/data/2.5/weather"
 
     async def test_api_error(self, monkeypatch):
         monkeypatch.setattr(mod, "_get_openweather_config", AsyncMock(return_value=CFG))

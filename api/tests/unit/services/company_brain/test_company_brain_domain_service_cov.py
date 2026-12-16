@@ -146,7 +146,8 @@ class TestAssignDataSource:
     async def test_assign_and_unassign(self, redis):
         source = SimpleNamespace(brain_domain_id=None)
         domain_id = uuid.uuid4()
-        db = _db(_result(scalar=source), _result(scalar=source))
+        # lookups: the source, then the domain (which must be the caller's), then the source again for the unassign
+        db = _db(_result(scalar=source), _result(scalar=SimpleNamespace(id=domain_id)), _result(scalar=source))
 
         assert await ds.assign_data_source(1, domain_id, TENANT, db) is True
         assert source.brain_domain_id == domain_id

@@ -17,6 +17,7 @@ from src.models.data_source import DataSource
 from src.services.agents.security import decrypt_value
 
 from .base_connector import BaseConnector
+from .endpoint_guard import guarded_client
 
 logger = logging.getLogger(__name__)
 
@@ -99,7 +100,9 @@ class GitLabConnector(BaseConnector):
 
         url = f"{self.base_url}{endpoint}"
 
-        async with httpx.AsyncClient() as client:
+        # base_url is tenant-supplied (self-hosted GitLab): only that checked, pinned host is contacted, so the
+        # token cannot be sent to an internal service or follow a redirect to one.
+        async with await guarded_client(self.base_url) as client:
             response = await client.request(
                 method=method, url=url, headers=headers, params=params, json=json_data, timeout=30.0
             )

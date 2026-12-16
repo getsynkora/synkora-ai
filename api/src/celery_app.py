@@ -16,6 +16,11 @@ from sentry_sdk.integrations.logging import LoggingIntegration
 
 from src.config.settings import settings
 
+# httpx logs every request URL at INFO, and some vendor APIs carry a tenant's secret in the URL
+# (Telegram bot token, OpenWeather and Mapbox keys). Same setting as the API process.
+logging.getLogger("httpx").setLevel(logging.WARNING)
+logging.getLogger("httpcore").setLevel(logging.WARNING)
+
 # Initialize Sentry for Celery workers if configured
 if settings.sentry_dsn:
     sentry_sdk.init(

@@ -10,6 +10,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src.models.agent_llm_config import AgentLLMConfig
 from src.services.agents.security import decrypt_value, encrypt_value
 
+STORED_KEY_ENDPOINT_MESSAGE = "Re-enter the API key to change the provider or API base URL."
+
+
+class StoredKeyEndpointError(ValueError):
+    """An update tried to move a stored API key to another provider or API base URL."""
+
 
 class LLMConfigService:
     """Service for managing agent LLM configurations."""
@@ -114,6 +120,15 @@ class LLMConfigService:
 
         if not config:
             return None
+
+        # The stored key is write-only and must only ever go to the provider and endpoint it was saved for.
+        # Changing either without a new key would have the server send the old key to a server of the
+        # caller's choosing on the next chat.
+        if config.api_key and not updates.get("api_key"):
+            provider_changed = "provider" in updates and updates["provider"] != config.provider
+            api_base_changed = "api_base" in updates and (updates["api_base"] or None) != (config.api_base or None)
+            if provider_changed or api_base_changed:
+                raise StoredKeyEndpointError(STORED_KEY_ENDPOINT_MESSAGE)
 
         # If setting as default, unset other defaults
         if updates.get("is_default"):

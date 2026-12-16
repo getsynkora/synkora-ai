@@ -365,6 +365,12 @@ class ProfileService:
         if not account.password_hash:
             return False, "Password authentication not enabled for this account"
 
+        # SECURITY: guesses of the current password are counted per account (shared with the
+        # other re-authentication prompts), so a stolen session cannot be used to brute-force it.
+        from ...services.auth_service import AuthService
+
+        await AuthService.register_credential_attempt(account_id, "reauth")
+
         try:
             # Check current password
             if not bcrypt.checkpw(
@@ -376,6 +382,8 @@ class ProfileService:
         except Exception as e:
             logger.error(f"Error verifying current password for account {account_id}: {e}")
             return False, "Password verification failed"
+
+        await AuthService.clear_credential_attempts(account_id, "reauth")
 
         # Validate new password strength
         if len(new_password) < 8:
@@ -398,53 +406,36 @@ class ProfileService:
             ).decode("utf-8")
 
             account.password_hash = new_hash
+            # SECURITY: a password is usually changed because it (or a session) may be in someone
+            # else's hands, so every session opened before the change must stop working — access
+            # and refresh tokens alike. Same as a password reset.
+            account.auth_version = (account.auth_version or 0) + 1
 
             # Prepend new hash to history, keep only 12 most recent
             updated_history = [new_hash] + history
             account.password_history = updated_history[:12]
 
+            # Revoke before committing: never report a password change whose old sessions survive
+            from ...services.security.token_blacklist import TokenBlacklistService
+
+            revoked = False
+            try:
+                revoked = bool(TokenBlacklistService().blacklist_all_account_tokens(account.id))
+            except Exception as e:
+                logger.error(f"Session revocation failed for account {account_id}: {e}")
+            if not revoked:
+                await self.db.rollback()
+                return False, "Password change is temporarily unavailable; please retry"
+
             await self.db.commit()
 
-            # SECURITY: Invalidate all existing sessions/tokens for this account
-            # This ensures that if the password was compromised, attackers are logged out
-            self._invalidate_all_sessions(account_id)
-
-            logger.info(f"Password changed for account {account_id}")
+            logger.info(f"Password changed for account {account_id}; all sessions revoked")
             return True, None
 
         except Exception as e:
             logger.error(f"Error changing password for account {account_id}: {e}")
             await self.db.rollback()
             return False, "Failed to update password"
-
-    def _invalidate_all_sessions(self, account_id: UUID) -> None:
-        """
-        Invalidate all active sessions for an account.
-
-        SECURITY: Called after password change to ensure any compromised sessions
-        are terminated. Uses Redis to blacklist all refresh tokens.
-        """
-        try:
-            from src.core.redis_client import get_redis_client
-
-            redis = get_redis_client()
-            if redis:
-                # Store a marker indicating all tokens before this time should be invalid
-                import time
-
-                invalidation_key = f"session_invalidation:{account_id}"
-                redis.set(invalidation_key, str(int(time.time())))
-                # Keep the invalidation marker for 30 days (max token lifetime)
-                redis.expire(invalidation_key, 30 * 24 * 3600)
-                logger.info(f"Invalidated all sessions for account {account_id}")
-            else:
-                logger.warning(
-                    f"Redis unavailable - could not invalidate sessions for account {account_id}. "
-                    f"User should manually sign out of other devices."
-                )
-        except Exception as e:
-            # Don't fail password change if session invalidation fails
-            logger.error(f"Failed to invalidate sessions for account {account_id}: {e}")
 
     async def disable_two_factor(self, account_id: UUID) -> Account | None:
         """Disable two-factor authentication for user.

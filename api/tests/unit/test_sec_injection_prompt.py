@@ -405,6 +405,7 @@ class TestPlatformToolsRBAC:
         ctx.db_session.refresh = AsyncMock()
         with (
             patch.object(platform_tools, "_tenant_admin_error", AsyncMock(return_value=None)),
+            patch.object(platform_tools, "_plan_refusal", AsyncMock(return_value=None)),  # the plan allows it
             patch("src.services.mcp.http_transport.validate_mcp_url", return_value=None),
         ):
             result = await platform_tools.platform_create_mcp_server(

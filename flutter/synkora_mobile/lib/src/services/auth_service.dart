@@ -1,5 +1,10 @@
+import 'dart:convert';
+import 'dart:math';
+import 'dart:typed_data';
 import 'dart:ui' show Locale;
+import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter_web_auth_2/flutter_web_auth_2.dart';
 
 import '../config/app_environment.dart';
@@ -141,14 +146,42 @@ class SynkoraAuthService implements AuthService {
     }
   }
 
+  /// A fresh PKCE code verifier (RFC 7636): 32 bytes from the platform's
+  /// secure random source, as 43 base64url characters.
+  @visibleForTesting
+  static String generatePkceVerifier() {
+    final random = Random.secure();
+    final bytes = Uint8List.fromList(
+      List<int>.generate(32, (_) => random.nextInt(256)),
+    );
+    return base64Url.encode(bytes).replaceAll('=', '');
+  }
+
+  /// The S256 code challenge for [verifier]: base64url(sha256(verifier)),
+  /// without padding.
+  @visibleForTesting
+  static String pkceChallengeFor(String verifier) {
+    return base64Url
+        .encode(sha256.convert(ascii.encode(verifier)).bytes)
+        .replaceAll('=', '');
+  }
+
   @override
   Future<TokenEnvelope> signInWithProvider(String provider) async {
+    // The callback link reaches the app through a custom URL scheme that other
+    // apps can register and that anyone can send as a link. The verifier never
+    // leaves this call, so only the app that started this sign-in can redeem
+    // the code in the callback: a link built from somebody else's sign-in, or
+    // a code captured by another app, is refused by the server.
+    final codeVerifier = generatePkceVerifier();
     final loginUrl =
         Uri.parse('${_dio.options.baseUrl}/api/v1/auth/$provider/login')
             .replace(
               queryParameters: {
                 'redirect_url':
                     '${AppEnvironment.mobileOAuthRedirectScheme}://auth-callback',
+                'code_challenge': pkceChallengeFor(codeVerifier),
+                'code_challenge_method': 'S256',
               },
             )
             .toString();
@@ -169,9 +202,10 @@ class SynkoraAuthService implements AuthService {
     }
 
     try {
-      final response = await _dio.get<Map<String, dynamic>>(
+      // POST keeps the code and the verifier out of URLs and access logs.
+      final response = await _dio.post<Map<String, dynamic>>(
         '/api/v1/auth/token-exchange',
-        queryParameters: {'code': callback.exchangeCode},
+        data: {'code': callback.exchangeCode, 'code_verifier': codeVerifier},
       );
       return TokenEnvelope.fromJson(response.data ?? const {});
     } on DioException catch (error) {

@@ -57,6 +57,10 @@ class SlackEventService:
 
         try:
             decrypted_secret = decrypt_value(slack_bot.signing_secret)
+            # An HMAC keyed with an empty secret can be computed by anyone who knows the bot id.
+            if not decrypted_secret or not decrypted_secret.strip():
+                logger.error(f"Slack bot {slack_bot.id} has an empty signing secret")
+                return False
             return SignatureVerifier.verify_slack(
                 timestamp=timestamp,
                 signature_header=signature,
@@ -321,9 +325,23 @@ class SlackEventService:
 
         decision = "approved" if action_id == "hitl_approve" else "rejected"
 
-        result = await HumanApprovalService(self.db_session).respond_to_approval(
-            approval_id, decision, feedback_text=None, db=self.db_session, responded_by=slack_user_id
-        )
+        # The button value is whatever the sender put in it (an Event Mode bot owner signs their
+        # own requests), so only an approval that was sent to Slack for this bot's own agent and
+        # tenant can be answered here.
+        try:
+            result = await HumanApprovalService(self.db_session).respond_to_approval(
+                approval_id,
+                decision,
+                feedback_text=None,
+                db=self.db_session,
+                responded_by=slack_user_id,
+                tenant_id=slack_bot.tenant_id,
+                agent_id=slack_bot.agent_id,
+                channel="slack",
+            )
+        except ValueError:
+            logger.warning(f"Slack bot {slack_bot.id}: approval button for an unknown approval ignored")
+            return {"status": "ok"}
 
         if result.get("already_handled") and response_url:
             responded_by = result.get("responded_by")

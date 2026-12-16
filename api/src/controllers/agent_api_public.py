@@ -115,10 +115,12 @@ async def _precheck_billing(db: AsyncSession, api_key: AgentApiKey, agent: Agent
         model_name=model_name,
         conversation_id=conversation_id,
         quota_pool=agent.quota_pool,
+        # Per-use markup counts; the credits themselves are reserved by the stream when the run starts
+        agent_id=agent.id,
     )
     if not result.is_valid:
         raise HTTPException(
-            status_code=402,
+            status_code=503 if result.error.error_code.value == "BILLING_UNAVAILABLE" else 402,
             detail={
                 "error_code": result.error.error_code.value,
                 "message": result.error.message,

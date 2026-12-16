@@ -318,8 +318,12 @@ class TestExecuteAgent:
     """Tests for execute_agent endpoint."""
 
     @pytest.mark.asyncio
+    @patch("src.controllers.agents.index._queue_execute_charge")
+    @patch("src.controllers.agents.index._execute_billing_refusal", new_callable=AsyncMock, return_value=None)
     @patch("src.controllers.agents.index.agent_manager")
-    async def test_execute_agent_success(self, mock_manager, mock_db, mock_tenant_id, sample_agent):
+    async def test_execute_agent_success(
+        self, mock_manager, _mock_billing, mock_charge, mock_db, mock_tenant_id, sample_agent
+    ):
         """Test successful agent execution."""
         from src.controllers.agents.index import execute_agent
 
@@ -336,6 +340,7 @@ class TestExecuteAgent:
 
         assert result.success is True
         assert "executed" in result.message
+        mock_charge.assert_called_once()
 
     @pytest.mark.asyncio
     @patch("src.controllers.agents.index.agent_manager")
@@ -356,8 +361,9 @@ class TestExecuteAgent:
         assert exc_info.value.status_code == 404
 
     @pytest.mark.asyncio
+    @patch("src.controllers.agents.index._execute_billing_refusal", new_callable=AsyncMock, return_value=None)
     @patch("src.controllers.agents.index.agent_manager")
-    async def test_execute_agent_exception(self, mock_manager, mock_db, mock_tenant_id, sample_agent):
+    async def test_execute_agent_exception(self, mock_manager, _mock_billing, mock_db, mock_tenant_id, sample_agent):
         """Test execution error handling."""
         from src.controllers.agents.index import execute_agent
 
@@ -970,7 +976,11 @@ class TestCloneAgent:
             # Just mock the db operations and let the controller create real Agent instances
             with patch("src.services.agents.security.encrypt_value", return_value="encrypted"):
                 result = await clone_agent(
-                    agent_slug="test-agent", request=request, tenant_id=mock_tenant_id, db=mock_db
+                    agent_slug="test-agent",
+                    request=request,
+                    tenant_id=mock_tenant_id,
+                    current_account=Mock(id=uuid4()),
+                    db=mock_db,
                 )
 
                 assert result.success is True
@@ -1013,7 +1023,13 @@ class TestCloneAgent:
         ):
             from src.controllers.agents.index import clone_agent
 
-            return await clone_agent(agent_slug="otomate", request=request, tenant_id=mock_tenant_id, db=mock_db)
+            return await clone_agent(
+                agent_slug="otomate",
+                request=request,
+                tenant_id=mock_tenant_id,
+                current_account=Mock(id=uuid4()),
+                db=mock_db,
+            )
 
     @pytest.mark.asyncio
     async def test_clone_name_taken_in_this_workspace(self, mock_db, mock_tenant_id, sample_agent):
@@ -1074,7 +1090,13 @@ class TestCloneAgent:
             from src.controllers.agents.index import clone_agent
 
             with pytest.raises(HTTPException) as exc_info:
-                await clone_agent(agent_slug="nonexistent", request=request, tenant_id=mock_tenant_id, db=mock_db)
+                await clone_agent(
+                    agent_slug="nonexistent",
+                    request=request,
+                    tenant_id=mock_tenant_id,
+                    current_account=Mock(id=uuid4()),
+                    db=mock_db,
+                )
 
             assert exc_info.value.status_code == 404
         finally:
@@ -1123,7 +1145,13 @@ class TestCloneAgent:
             from src.controllers.agents.index import clone_agent
 
             with pytest.raises(HTTPException) as exc_info:
-                await clone_agent(agent_slug="test-agent", request=request, tenant_id=mock_tenant_id, db=mock_db)
+                await clone_agent(
+                    agent_slug="test-agent",
+                    request=request,
+                    tenant_id=mock_tenant_id,
+                    current_account=Mock(id=uuid4()),
+                    db=mock_db,
+                )
 
             assert exc_info.value.status_code == 409
         finally:

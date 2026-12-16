@@ -6,7 +6,7 @@ This script creates system roles and their associated permissions.
 import logging
 import uuid
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.models.permission import Permission
@@ -69,9 +69,11 @@ ROLE_CONFIGS = {
         "is_system": True,
         "is_default": False,
         "permissions": {
-            # Admin has all permissions except manage on teams and billing
+            # Admin has all permissions except manage on teams and billing.
+            # "platform" is platform-wide configuration shared by every tenant: Platform Owner only.
             resource: ACTIONS if resource not in ["teams", "billing"] else ["create", "read", "update", "delete"]
             for resource in RESOURCES
+            if resource != "platform"
         },
     },
     "editor": {
@@ -83,7 +85,7 @@ ROLE_CONFIGS = {
             # Editor can create, read, update but not delete or manage
             resource: ["create", "read", "update"]
             for resource in RESOURCES
-            if resource not in ["teams", "billing", "integration_configs"]
+            if resource not in ["teams", "billing", "integration_configs", "platform"]
         }
         | {
             # Read-only for sensitive resources
@@ -101,7 +103,7 @@ ROLE_CONFIGS = {
             # Viewer has read-only access
             resource: ["read"]
             for resource in RESOURCES
-            if resource not in ["billing", "integration_configs", "teams"]
+            if resource not in ["billing", "integration_configs", "teams", "platform"]
         },
     },
 }
@@ -167,6 +169,16 @@ async def create_roles(db: AsyncSession, permissions: dict[str, Permission]) -> 
             logger.debug(f"Created role: {config['name']}")
 
         roles[role_key] = role
+
+        # Earlier seeds gave tenant roles platform.* permissions, which read as "Platform Owner".
+        # Take them back from every role that should not have them.
+        if "platform" not in config["permissions"]:
+            await db.execute(
+                delete(RolePermission).where(
+                    RolePermission.role_id == role.id,
+                    RolePermission.permission_id.in_(select(Permission.id).where(Permission.resource == "platform")),
+                )
+            )
 
         # Assign permissions to role
         for resource, actions in config["permissions"].items():

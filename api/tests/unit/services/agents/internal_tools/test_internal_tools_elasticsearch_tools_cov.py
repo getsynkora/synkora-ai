@@ -35,7 +35,9 @@ def _connection(**overrides):
 def _runtime(connection):
     db = MagicMock()
     db.execute = AsyncMock(return_value=MagicMock(scalar_one_or_none=MagicMock(return_value=connection)))
-    return SimpleNamespace(tenant_id=uuid.uuid4(), db_session=db)
+    # The connection is attached to the agent (per-agent allow-list).
+    allowed = [str(connection.id)] if connection is not None else []
+    return SimpleNamespace(tenant_id=uuid.uuid4(), db_session=db, allowed_database_connections=allowed)
 
 
 def _es(**methods):

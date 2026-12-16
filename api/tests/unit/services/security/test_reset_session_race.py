@@ -53,7 +53,10 @@ async def test_login_using_old_password_cannot_survive_overlapping_reset(monkeyp
     monkeypatch.setattr(AuthService, "verify_password", lambda plain, hashed: hashed == "hash:" + plain)
     monkeypatch.setattr(AuthService, "hash_password", lambda plain: "hash:" + plain)
     reset_db = AsyncMock()
-    reset_db.execute.return_value = SimpleNamespace(scalar_one_or_none=lambda: account)
+    reset_db.execute.return_value = SimpleNamespace(
+        scalar_one_or_none=lambda: account,
+        scalars=lambda: SimpleNamespace(all=list),  # no social sign-in links
+    )
 
     async def commit():
         await allow_commit.wait()

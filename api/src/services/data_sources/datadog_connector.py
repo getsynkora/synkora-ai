@@ -10,6 +10,7 @@ from src.models.data_source import DataSource
 from src.services.data_sources.config_secrets import config_secret
 
 from .base_connector import BaseConnector
+from .endpoint_guard import DEFAULT_DATADOG_SITE, EndpointError, datadog_site, guarded_client
 
 logger = logging.getLogger(__name__)
 
@@ -28,8 +29,18 @@ class DatadogConnector(BaseConnector):
         self.config = data_source.config or {}
         self.api_key = config_secret(self.config, "api_key")
         self.app_key = config_secret(self.config, "app_key")
-        self.site = self.config.get("site", "datadoghq.com")
-        self.base_url = f"https://api.{self.site}"
+        self.site = self.config.get("site", DEFAULT_DATADOG_SITE)
+        # `site` is tenant-supplied and becomes part of the URL the API keys are sent to: only Datadog's real
+        # sites are accepted ("x@10.0.0.5:8443" would otherwise aim the request at an internal host).
+        try:
+            self.base_url = f"https://api.{datadog_site(self.site)}"
+        except EndpointError:
+            self.base_url = ""
+
+    async def _client(self):
+        """HTTP client for this Datadog site; refuses to connect when the configured site is not Datadog's."""
+        self.base_url = f"https://api.{datadog_site(self.site)}"
+        return await guarded_client(self.base_url)
 
     async def test_connection(self) -> dict[str, Any]:
         """Test connection to Datadog API.
@@ -42,11 +53,9 @@ class DatadogConnector(BaseConnector):
                 return {"success": False, "message": "API key and App key are required", "details": {}}
 
             # Test connection by validating API keys
-            import httpx
-
             headers = {"DD-API-KEY": self.api_key, "DD-APPLICATION-KEY": self.app_key}
 
-            async with httpx.AsyncClient() as client:
+            async with await self._client() as client:
                 response = await client.get(f"{self.base_url}/api/v1/validate", headers=headers, timeout=10.0)
 
             if response.status_code == 200:
@@ -81,8 +90,6 @@ class DatadogConnector(BaseConnector):
             Dict with metrics data
         """
         try:
-            import httpx
-
             if not from_time:
                 from_time = datetime.now(UTC) - timedelta(hours=1)
             if not to_time:
@@ -92,7 +99,7 @@ class DatadogConnector(BaseConnector):
 
             params = {"query": query, "from": int(from_time.timestamp()), "to": int(to_time.timestamp())}
 
-            async with httpx.AsyncClient() as client:
+            async with await self._client() as client:
                 response = await client.get(
                     f"{self.base_url}/api/v1/query", headers=headers, params=params, timeout=30.0
                 )
@@ -131,8 +138,6 @@ class DatadogConnector(BaseConnector):
             Dict with logs data
         """
         try:
-            import httpx
-
             if not from_time:
                 from_time = datetime.now(UTC) - timedelta(hours=1)
             if not to_time:
@@ -149,7 +154,7 @@ class DatadogConnector(BaseConnector):
                 "page": {"limit": limit},
             }
 
-            async with httpx.AsyncClient() as client:
+            async with await self._client() as client:
                 response = await client.post(
                     f"{self.base_url}/api/v2/logs/events/search", headers=headers, json=body, timeout=30.0
                 )

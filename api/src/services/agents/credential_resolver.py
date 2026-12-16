@@ -443,10 +443,11 @@ class CredentialResolver:
                 logger.warning(f"GitLab OAuth app {agent_tool.oauth_app_id} not found or inactive")
                 return None, None
 
-            # Get base URL from config (default to gitlab.com)
-            base_url = "https://gitlab.com"
-            if oauth_app.config and isinstance(oauth_app.config, dict):
-                base_url = oauth_app.config.get("base_url", base_url)
+            # Get base URL from config (default to gitlab.com). For a clone of a platform app the host
+            # comes from the platform app: token refresh sends the platform's client secret there.
+            from src.services.oauth.endpoint_guard import provider_config
+
+            base_url = (await provider_config(self.db, oauth_app)).get("base_url") or "https://gitlab.com"
 
             client_id = oauth_app.client_id
             client_secret = decrypt_value(oauth_app.client_secret) if oauth_app.client_secret else None
@@ -2572,13 +2573,13 @@ class CredentialResolver:
             # Get config values (region, webhook_secret)
             region = default_region
             webhook_secret = None
-            logger.info(f"🔧 Recall OAuth app config: {oauth_app.config}")
+            # The config holds the webhook signing secret: log the app id only, never the config.
             if oauth_app.config and isinstance(oauth_app.config, dict):
                 region = oauth_app.config.get("region", default_region)
                 webhook_secret = oauth_app.config.get("webhook_secret")
                 if webhook_secret and webhook_secret.startswith("enc:"):
                     webhook_secret = decrypt_value(webhook_secret)
-            logger.info(f"🔧 Recall region resolved: {region}")
+            logger.info(f"🔧 Recall OAuth app {oauth_app.id}: region resolved: {region}")
 
             # Try user token first (user-first resolution)
             try:

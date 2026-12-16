@@ -178,6 +178,8 @@ async def add_phone_number(
     body: AddPhoneNumberBody,
     tenant_id: UUID = Depends(get_current_tenant_id),
     db: AsyncSession = Depends(get_async_db),
+    # Telephony setup (provider key, inbound numbers) is an admin action, like the agent phone config.
+    _: None = Depends(require_role(AccountRole.ADMIN)),
 ):
     try:
         pn = await PhoneConfigService.add_phone_number(
@@ -199,6 +201,8 @@ async def remove_phone_number(
     number_id: UUID,
     tenant_id: UUID = Depends(get_current_tenant_id),
     db: AsyncSession = Depends(get_async_db),
+    # Telephony setup (provider key, inbound numbers) is an admin action, like the agent phone config.
+    _: None = Depends(require_role(AccountRole.ADMIN)),
 ):
     deleted = await PhoneConfigService.remove_phone_number(number_id, tenant_id, db)
     if not deleted:
@@ -266,6 +270,8 @@ async def save_credential(
     body: SaveCredentialBody,
     tenant_id: UUID = Depends(get_current_tenant_id),
     db: AsyncSession = Depends(get_async_db),
+    # Telephony setup (provider key, inbound numbers) is an admin action, like the agent phone config.
+    _: None = Depends(require_role(AccountRole.ADMIN)),
 ):
     if body.provider != "vapi":
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Unsupported provider")

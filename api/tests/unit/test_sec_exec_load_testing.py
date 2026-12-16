@@ -37,7 +37,7 @@ def _load_test(url):
     lt.target_url = url
     lt.target_type = "openai_compatible"
     lt.get_auth_config.return_value = {}
-    lt.load_config = {"executor": "ramping-vus'};require('x');//", "max_vus": "1;evil()", "think_time_min_ms": "1"}
+    lt.load_config = {"executor": "ramping-vus", "max_vus": 20, "think_time_min_ms": 1}
     lt.request_config = {}
     return lt
 
@@ -47,8 +47,25 @@ def test_generator_json_encodes_interpolated_values():
     with patch("src.services.security.url_validator.resolve_hostname", return_value=["93.184.216.34"]):
         script = K6ScriptGenerator(_load_test(url), []).generate()
     assert f"const TARGET_URL = {json.dumps(url)};" in script
-    assert "executor: \"ramping-vus'};require('x');//\"" in script
-    assert 'maxVUs: "1;evil()"' in script
+    assert 'executor: "ramping-vus"' in script
+    assert "maxVUs: 20" in script
+
+
+@pytest.mark.parametrize(
+    "load_config",
+    [
+        {"executor": "ramping-vus'};require('x');//"},
+        {"max_vus": "1;evil()"},
+        {"think_time_min_ms": "1"},
+        {"stages": [{"duration": "30s'};evil()//", "target": 1}]},
+    ],
+)
+def test_generator_refuses_load_config_that_is_not_plain_values(load_config):
+    lt = _load_test("https://api.example.com/v1")
+    lt.load_config = load_config
+    with patch("src.services.security.url_validator.resolve_hostname", return_value=["93.184.216.34"]):
+        with pytest.raises(ValueError):
+            K6ScriptGenerator(lt, []).generate()
 
 
 def test_generator_rejects_private_target_at_runtime():

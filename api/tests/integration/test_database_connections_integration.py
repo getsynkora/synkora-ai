@@ -119,6 +119,8 @@ class TestDatabaseConnectionsCRUDIntegration:
                 "name": f"{connection_name}_updated",
                 "host": "db.example.com",
                 "port": 5433,
+                # moving the connection to another host requires re-entering its password
+                "password": "test_password",
             },
             headers=headers,
         )

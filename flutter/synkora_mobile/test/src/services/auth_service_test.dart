@@ -45,7 +45,8 @@ void main() {
     test('exchanges the callback code for tokens on success', () async {
       final dio = _dioWithAdapter((options) {
         expect(options.path, '/api/v1/auth/token-exchange');
-        expect(options.queryParameters['code'], 'abc123');
+        expect(options.method, 'POST');
+        expect((options.data as Map)['code'], 'abc123');
         return _jsonResponse({
           'access_token': 'access-1',
           'refresh_token': 'refresh-1',
@@ -66,6 +67,72 @@ void main() {
 
       expect(tokens.accessToken, 'access-1');
       expect(tokens.refreshToken, 'refresh-1');
+    });
+
+    test(
+      'starts with an S256 challenge and redeems the code with its verifier',
+      () async {
+        String? challenge;
+        Map<dynamic, dynamic>? exchangeBody;
+        Uri? exchangeUri;
+        final dio = _dioWithAdapter((options) {
+          exchangeBody = options.data as Map;
+          exchangeUri = options.uri;
+          return _jsonResponse({
+            'access_token': 'access-1',
+            'refresh_token': 'refresh-1',
+            'expires_in': 3600,
+          });
+        });
+        final service = SynkoraAuthService(
+          dio: dio,
+          webAuthenticate: ({required url, required callbackUrlScheme}) async {
+            final query = Uri.parse(url).queryParameters;
+            expect(query['redirect_url'], 'synkora://auth-callback');
+            expect(query['code_challenge_method'], 'S256');
+            challenge = query['code_challenge'];
+            // The verifier itself must never appear in the browser URL.
+            expect(query.containsKey('code_verifier'), isFalse);
+            return 'synkora://auth-callback?login=success&provider=google&exchange_code=abc123';
+          },
+        );
+
+        await service.signInWithProvider('google');
+
+        expect(challenge, matches(RegExp(r'^[A-Za-z0-9_-]{43}$')));
+        final verifier = exchangeBody!['code_verifier'] as String;
+        expect(verifier, matches(RegExp(r'^[A-Za-z0-9_-]{43}$')));
+        expect(SynkoraAuthService.pkceChallengeFor(verifier), challenge);
+        expect(exchangeBody!['code'], 'abc123');
+        // Neither the code nor the verifier travels in the exchange URL.
+        expect(exchangeUri!.query, isEmpty);
+      },
+    );
+
+    test('uses a new verifier for every sign-in attempt', () async {
+      final challenges = <String>[];
+      final verifiers = <String>[];
+      final dio = _dioWithAdapter((options) {
+        verifiers.add((options.data as Map)['code_verifier'] as String);
+        return _jsonResponse({
+          'access_token': 'access-1',
+          'refresh_token': 'refresh-1',
+          'expires_in': 3600,
+        });
+      });
+      final service = SynkoraAuthService(
+        dio: dio,
+        webAuthenticate: ({required url, required callbackUrlScheme}) async {
+          challenges.add(Uri.parse(url).queryParameters['code_challenge']!);
+          return 'synkora://auth-callback?login=success&provider=google&exchange_code=abc123';
+        },
+      );
+
+      await service.signInWithProvider('google');
+      await service.signInWithProvider('google');
+
+      expect(challenges.toSet(), hasLength(2));
+      expect(verifiers.toSet(), hasLength(2));
     });
 
     test('throws with the provider error message when login fails', () async {
@@ -106,5 +173,42 @@ void main() {
         );
       },
     );
+  });
+
+  group('PKCE helpers', () {
+    test('challenge matches the RFC 7636 appendix B example', () {
+      expect(
+        SynkoraAuthService.pkceChallengeFor(
+          'dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk',
+        ),
+        'E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM',
+      );
+    });
+
+    test('challenge is correct for inputs spanning more than one block', () {
+      // base64url(sha256(...)) computed independently with Python's hashlib.
+      expect(
+        SynkoraAuthService.pkceChallengeFor('v' * 64),
+        'w1TpKUdYE9hUAcNSeeSRFioHDxfUxuHho_JHAfZ_vDM',
+      );
+      expect(
+        SynkoraAuthService.pkceChallengeFor('a' * 128),
+        'aDbPE7rEAOkQUHHNavRwhN-srU5eMCyUv-0k4BOvtz4',
+      );
+      expect(
+        SynkoraAuthService.pkceChallengeFor('abc'),
+        'ungWv48Bz-pBQUDeXa4iI7ADYaOWF3qctBD_YfIAFa0',
+      );
+    });
+
+    test('verifiers are 43 base64url characters and differ each time', () {
+      final verifiers = {
+        for (var i = 0; i < 50; i++) SynkoraAuthService.generatePkceVerifier(),
+      };
+      expect(verifiers, hasLength(50));
+      for (final verifier in verifiers) {
+        expect(verifier, matches(RegExp(r'^[A-Za-z0-9_-]{43}$')));
+      }
+    });
   });
 }

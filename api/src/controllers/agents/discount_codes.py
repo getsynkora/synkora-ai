@@ -70,7 +70,8 @@ class ValidateDiscountRequest(BaseModel):
     agent_pricing_id: UUID
 
 
-@router.get("/{agent_slug}/discount-codes")
+# The code strings are worth money: only the role that creates and deletes them may list them
+@router.get("/{agent_slug}/discount-codes", dependencies=[Depends(require_role(AccountRole.ADMIN))])
 async def list_discount_codes(
     agent_slug: str,
     db: AsyncSession = Depends(get_async_db),

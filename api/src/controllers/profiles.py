@@ -5,7 +5,7 @@ Profile management controller
 import logging
 from typing import Any
 
-from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile, status
+from fastapi import APIRouter, Depends, File, HTTPException, Request, Response, UploadFile, status
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -151,6 +151,13 @@ class TwoFactorEnable(BaseModel):
 
 class TwoFactorDisable(BaseModel):
     """Re-authentication for turning 2FA off: the current password, or a TOTP / backup code."""
+
+    password: str | None = Field(None, max_length=128)
+    code: str | None = Field(None, max_length=64)
+
+
+class BackupCodesRegenerate(BaseModel):
+    """Re-authentication for new backup codes: the current password, or a TOTP / backup code."""
 
     password: str | None = Field(None, max_length=128)
     code: str | None = Field(None, max_length=64)
@@ -406,10 +413,13 @@ async def delete_avatar(current_account=Depends(get_current_account), db: AsyncS
 @router.post("/me/password", status_code=status.HTTP_204_NO_CONTENT, dependencies=[Depends(require_unpinned_session)])
 async def change_password(
     password_data: PasswordChange,
+    request: Request,
+    response: Response,
     current_account=Depends(get_current_account),
     db: AsyncSession = Depends(get_async_db),
+    token_payload: dict = Depends(get_token_payload),
 ):
-    """Change user password"""
+    """Change user password. Every existing session is signed out; this browser gets a new one."""
     try:
         profile_service = ProfileService(db)
         outcome = await profile_service.change_password(
@@ -419,11 +429,64 @@ async def change_password(
         if isinstance(outcome, tuple) and outcome and outcome[0] is False:
             raise ValueError(outcome[1] or "Failed to change password")
 
+        await _reissue_session_after_password_change(request, response, current_account.id, token_payload, db)
+
+    except HTTPException:
+        raise  # e.g. 429 from the per-account password attempt counter
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
     except Exception as e:
         logger.error(f"Error changing password: {str(e)}")
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to change password")
+
+
+async def _reissue_session_after_password_change(
+    request: Request, response: Response, account_id, token_payload: dict, db: AsyncSession
+) -> None:
+    """
+    The password change revoked every session of the account, including the caller's.
+    Open a new one for the person who just proved the current password, so the dashboard
+    stays signed in: the refresh cookie is replaced and the SPA picks up a new access token
+    on its next request. Best effort — on failure the user simply signs in again.
+    """
+    try:
+        from sqlalchemy import select as _select
+
+        from src.config import settings as _settings
+        from src.models.tenant import Account as _Account
+        from src.services.session_service import SessionService
+        from src.utils.ip_utils import get_client_ip
+
+        account = (await db.execute(_select(_Account).where(_Account.id == account_id))).scalar_one_or_none()
+        if account is None:
+            return
+        tenant_id = None
+        if token_payload.get("tenant_id"):
+            import uuid as _uuid
+
+            tenant_id = _uuid.UUID(str(token_payload["tenant_id"]))
+        client_ip = get_client_ip(
+            request.client.host if request.client else "",
+            request.headers.get("x-forwarded-for"),
+            request.headers.get("x-real-ip"),
+        )
+        session_data = await SessionService.create_session(
+            db, account, tenant_id, ip_address=client_ip, user_agent=request.headers.get("user-agent", "")
+        )
+        # Same attributes as the cookie set at sign-in
+        response.set_cookie(
+            key="refresh_token",
+            value=session_data["refresh_token"],
+            httponly=True,
+            secure=_settings.is_production,
+            samesite="strict",
+            max_age=30 * 24 * 3600,
+            path="/console/api/auth/refresh",
+            domain=_settings.cookie_domain if hasattr(_settings, "cookie_domain") else None,
+        )
+        response.headers["Cache-Control"] = "no-store"
+    except Exception:
+        logger.warning("Could not open a new session after the password change", exc_info=True)
 
 
 @router.post("/me/2fa/enable", response_model=TwoFactorSetupResponse, dependencies=[Depends(require_unpinned_session)])
@@ -442,8 +505,11 @@ async def enable_two_factor(
         # Verify the user's current password before showing the 2FA secret. Accounts without a
         # password (social sign-in) re-authenticate by having signed in during the last 10 minutes.
         if current_account.password_hash:
+            # SECURITY: password guesses are counted per account, as on the other re-authentication prompts
+            await AuthService.register_credential_attempt(current_account.id, "reauth")
             if not AuthService.verify_password(request.password, current_account.password_hash):
                 raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid password")
+            await AuthService.clear_credential_attempts(current_account.id, "reauth")
         elif not _is_fresh_session(current_account.id, token_payload):
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -755,15 +821,7 @@ async def disable_two_factor(
             )
         password = request.password if request else None
         code = (request.code or "").strip() if request else ""
-        verified = False
-        if password and current_account.password_hash:
-            verified = AuthService.verify_password(password, current_account.password_hash)
-        if not verified and code and current_account.two_factor_secret:
-            import pyotp
-
-            verified = pyotp.TOTP(current_account.two_factor_secret).verify(code, valid_window=1)
-            if not verified:
-                verified = await AuthService.consume_backup_code(current_account.id, code, db)
+        verified = await AuthService.verify_reauthentication(db, current_account, password=password, code=code)
         if not verified and current_account.two_factor_enabled:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -805,9 +863,11 @@ async def disable_two_factor(
 
 @router.post("/me/2fa/backup-codes", status_code=status.HTTP_200_OK, dependencies=[Depends(require_unpinned_session)])
 async def regenerate_backup_codes(
-    current_account=Depends(get_current_account), db: AsyncSession = Depends(get_async_db)
+    request: BackupCodesRegenerate | None = None,
+    current_account=Depends(get_current_account),
+    db: AsyncSession = Depends(get_async_db),
 ):
-    """Regenerate 2FA backup/recovery codes. Previous codes are invalidated."""
+    """Regenerate 2FA backup/recovery codes. Requires the current password or a valid TOTP / backup code."""
     try:
         if not current_account.two_factor_enabled or current_account.two_factor_enabled == "false":
             raise HTTPException(
@@ -816,6 +876,25 @@ async def regenerate_backup_codes(
             )
 
         from src.services.auth_service import AuthService as _AuthService
+
+        # SECURITY: a backup code is accepted in place of the authenticator (also to turn 2FA
+        # off), so handing out new ones needs re-authentication — otherwise a stolen access
+        # token alone could mint a code and strip the second factor.
+        if not _check_2fa_rate_limit(current_account.id):
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Too many attempts. Please wait 5 minutes before trying again.",
+            )
+        if not await _AuthService.verify_reauthentication(
+            db,
+            current_account,
+            password=request.password if request else None,
+            code=request.code if request else None,
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Enter your current password or a valid two-factor code to generate new backup codes",
+            )
 
         codes = await _AuthService.generate_backup_codes(current_account.id, db)
         return {

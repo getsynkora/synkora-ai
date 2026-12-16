@@ -55,6 +55,13 @@ def _execution(result=None):
     )
 
 
+@pytest.fixture(autouse=True)
+def plan_allows_creation():
+    """A new autonomous schedule is checked against the plan's scheduled-task limit; here the plan allows it."""
+    with patch.object(mod, "_enforce_scheduled_task_limit", new=AsyncMock()) as enforce:
+        yield enforce
+
+
 @pytest.fixture
 def ctx():
     db = AsyncMock()
@@ -267,7 +274,8 @@ class TestMemory:
         task = _task(config={"autonomous_conversation_id": str(uuid.uuid4())})
         newer = SimpleNamespace(id=uuid.uuid4(), role="assistant", content="second", created_at=NOW)
         older = SimpleNamespace(id=uuid.uuid4(), role="user", content="first", created_at=NOW)
-        ctx.db.execute.side_effect = [_res(_agent()), _res(task), _res(items=[newer, older])]
+        conv = SimpleNamespace(id=uuid.uuid4())
+        ctx.db.execute.side_effect = [_res(_agent()), _res(task), _res(conv), _res(items=[newer, older])]
         resp = ctx.client.get("/bot/autonomous/memory")
         assert resp.status_code == 200
         assert [m["content"] for m in resp.json()] == ["first", "second"]
@@ -287,6 +295,7 @@ class TestMemory:
     def test_clear_memory_resets_conversation(self, ctx):
         task = _task(config={"autonomous_conversation_id": str(uuid.uuid4())})
         conv = SimpleNamespace(
+            id=uuid.uuid4(),
             context_summary="s",
             summary_updated_at=NOW,
             summary_message_count=4,
@@ -308,7 +317,7 @@ class TestMemory:
         resp = ctx.client.delete("/bot/autonomous/memory")
         assert resp.status_code == 204
         assert ctx.db.execute.await_count == 3
-        ctx.db.commit.assert_awaited_once()
+        ctx.db.commit.assert_not_awaited()
 
 
 class TestApprovals:

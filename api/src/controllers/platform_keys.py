@@ -60,6 +60,7 @@ class PlatformKeyInfo(BaseModel):
     is_active: bool
     last_used_at: datetime | None
     created_at: datetime
+    created_by: UUID | None = None
 
 
 class CreatedPlatformKey(PlatformKeyInfo):
@@ -95,6 +96,7 @@ def _info(key: AgentApiKey) -> PlatformKeyInfo:
         is_active=bool(key.is_active),
         last_used_at=key.last_used_at,
         created_at=key.created_at,
+        created_by=key.created_by,
     )
 
 
@@ -163,6 +165,8 @@ async def create_platform_key(
         tenant_id=tenant_id,
         name=body.name,
         permissions=body.permissions,
+        # From the session, never from the request body
+        created_by=account.id,
     )
     _log(tenant_id, account, "platform_key.created", key, request)
     return CreatedPlatformKey(**_info(key).model_dump(), api_key=plain)
@@ -180,6 +184,8 @@ async def regenerate_platform_key(
     plain, hashed = AgentApiKeyService.generate_api_key()
     key.api_key = hashed
     key.key_prefix = plain[:20]  # must match the 20-character prefix used when validating
+    # The new secret is known to whoever regenerated it, no longer to the original creator
+    key.created_by = account.id
     key.updated_at = datetime.now(UTC)
     await db.commit()
     await db.refresh(key)

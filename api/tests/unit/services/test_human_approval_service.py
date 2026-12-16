@@ -93,7 +93,12 @@ class TestRespondToApprovalSlackUpdate:
         service._update_slack_message = AsyncMock()
 
         result = await service.respond_to_approval(
-            approval.id, "approved", feedback_text=None, db=mock_db_session, responded_by="U123"
+            approval.id,
+            "approved",
+            feedback_text=None,
+            db=mock_db_session,
+            responded_by="U123",
+            tenant_id=approval.tenant_id,
         )
 
         assert approval.responded_by == "U123"
@@ -113,7 +118,12 @@ class TestRespondToApprovalSlackUpdate:
         service._update_slack_message = AsyncMock(side_effect=Exception("chat_update failed"))
 
         result = await service.respond_to_approval(
-            approval.id, "approved", feedback_text=None, db=mock_db_session, responded_by="U123"
+            approval.id,
+            "approved",
+            feedback_text=None,
+            db=mock_db_session,
+            responded_by="U123",
+            tenant_id=approval.tenant_id,
         )
 
         assert result["status"] == "approved"
@@ -126,7 +136,12 @@ class TestRespondToApprovalSlackUpdate:
         mock_db_session.execute.return_value = mock_result
 
         result = await service.respond_to_approval(
-            approval.id, "rejected", feedback_text=None, db=mock_db_session, responded_by="U999"
+            approval.id,
+            "rejected",
+            feedback_text=None,
+            db=mock_db_session,
+            responded_by="U999",
+            tenant_id=approval.tenant_id,
         )
 
         assert result["already_handled"] is True
@@ -142,7 +157,12 @@ class TestRespondToApprovalSlackUpdate:
         mock_db_session.execute.return_value = mock_result
 
         result = await service.respond_to_approval(
-            approval.id, "approved", feedback_text=None, db=mock_db_session, responded_by="U123"
+            approval.id,
+            "approved",
+            feedback_text=None,
+            db=mock_db_session,
+            responded_by="U123",
+            tenant_id=approval.tenant_id,
         )
 
         assert result["status"] == "expired"
@@ -155,7 +175,9 @@ class TestUpdateSlackMessage:
         approval = make_approval(status=ApprovalStatus.APPROVED, responded_by="U123")
         mock_bot = MagicMock()
         mock_bot.slack_bot_token = "encrypted_token"
-        mock_db_session.get.return_value = mock_bot
+        mock_bot_result = MagicMock()
+        mock_bot_result.scalar_one_or_none.return_value = mock_bot
+        mock_db_session.execute.return_value = mock_bot_result
 
         mock_client = AsyncMock()
         with (
@@ -174,7 +196,7 @@ class TestUpdateSlackMessage:
     async def test_update_slack_message_noop_when_ref_incomplete(self, service, mock_db_session):
         approval = make_approval(status=ApprovalStatus.APPROVED, notification_ref={})
         await service._update_slack_message(approval)
-        mock_db_session.get.assert_not_called()
+        mock_db_session.execute.assert_not_called()
 
 
 class TestHandleReplyUpdatesSlackMessage:

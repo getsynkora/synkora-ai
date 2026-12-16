@@ -12,9 +12,9 @@ from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...core.database import get_async_db
-from ...middleware.auth_middleware import get_current_tenant_id, get_optional_account
-from ...models.oauth_app import OAuthApp
-from ...models.tenant import Account
+from ...middleware.auth_middleware import get_current_tenant_id, get_optional_account, require_role
+from ...models.oauth_app import OAuthApp, merge_masked_config
+from ...models.tenant import Account, AccountRole
 from ...models.user_oauth_token import UserOAuthToken
 from ...services.agents.security import encrypt_value, normalize_pem_private_key
 from ...services.cloud_providers.credential_validators import (
@@ -22,6 +22,11 @@ from ...services.cloud_providers.credential_validators import (
     validate_azure_credentials,
     validate_digitalocean_credentials,
     validate_gcp_credentials,
+)
+from ...services.oauth.endpoint_guard import (
+    PLATFORM_LOCKED_KEYS,
+    carries_platform_credentials,
+    validate_endpoint_config,
 )
 from .base import (
     OAuthAppCreate,
@@ -45,6 +50,52 @@ def _validate_mailisk_config(provider: str, auth_method: str, config: dict | Non
 
     if not namespace:
         raise HTTPException(status_code=400, detail="Mailisk integrations require config.namespace")
+
+
+# Marks a tenant row as a clone of a platform app. Only the server sets it: the platform's rotated
+# client secret is copied into every row that carries it.
+_PLATFORM_CLONE_KEY = "platform_app_id"
+
+
+async def _tenant_config(provider: str, config: dict | None, existing: dict | None = None) -> dict | None:
+    """Config a tenant may store: no clone marker of its own, no placeholder secrets, checked host settings."""
+    if config is None:
+        return None
+    if not isinstance(config, dict):
+        raise HTTPException(status_code=400, detail="config must be an object")
+    existing = existing if isinstance(existing, dict) else {}
+    cleaned = merge_masked_config({k: v for k, v in config.items() if k != _PLATFORM_CLONE_KEY}, existing)
+    if existing.get(_PLATFORM_CLONE_KEY):
+        cleaned[_PLATFORM_CLONE_KEY] = existing[_PLATFORM_CLONE_KEY]
+    try:
+        # Host settings decide where the app's credentials are sent, so they go through the egress check.
+        await validate_endpoint_config(provider, cleaned)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    return cleaned
+
+
+def _reject_platform_credential_change(app: OAuthApp, data: OAuthAppUpdate) -> None:
+    """A clone holds the platform's client secret, which is sent to whatever host the app's settings name.
+
+    Its credentials and host settings are therefore managed by the platform only. The edit form sends
+    back what it was shown, so only an actual change is refused.
+    """
+    stored = app.config if isinstance(app.config, dict) else {}
+    sent = data.config if isinstance(data.config, dict) else None
+    changed = (
+        (data.auth_method and data.auth_method != app.auth_method)
+        or (data.client_id and data.client_id != app.client_id)
+        or (data.redirect_uri and data.redirect_uri != app.redirect_uri)
+        or bool(data.client_secret)
+        or bool(data.api_token)
+        or (sent is not None and any(sent.get(k) != stored.get(k) for k in PLATFORM_LOCKED_KEYS))
+    )
+    if changed:
+        raise HTTPException(
+            status_code=403,
+            detail="This app uses platform-managed credentials; its credentials and host settings cannot be changed",
+        )
 
 
 async def _validate_cloud_provider_config(
@@ -227,8 +278,9 @@ async def create_oauth_app(
     data: OAuthAppCreate,
     tenant_id: uuid.UUID = Depends(get_current_tenant_id),
     db: AsyncSession = Depends(get_async_db),
+    _: None = Depends(require_role(AccountRole.ADMIN)),
 ):
-    """Create a new OAuth app."""
+    """Create a new OAuth app. Shared tenant credentials: admins only."""
     try:
         # Validate authentication method and required fields
         if data.auth_method not in ["oauth", "api_token", "basic_auth", "github_app"]:
@@ -256,11 +308,11 @@ async def create_oauth_app(
                     detail="client_id (App ID) and client_secret (private key) are required for GitHub App method",
                 )
 
-        _validate_mailisk_config(data.provider, data.auth_method, data.config)
+        config = await _tenant_config(data.provider, data.config)
 
-        await _validate_cloud_provider_config(
-            data.provider, data.auth_method, data.client_id, data.api_token, data.config
-        )
+        _validate_mailisk_config(data.provider, data.auth_method, config)
+
+        await _validate_cloud_provider_config(data.provider, data.auth_method, data.client_id, data.api_token, config)
 
         # Check if app with same provider and name exists for this tenant
         existing_result = await db.execute(
@@ -306,7 +358,7 @@ async def create_oauth_app(
             redirect_uri=data.redirect_uri,
             scopes=data.scopes,
             api_token=encrypted_api_token,
-            config=data.config,
+            config=config,
             is_default=data.is_default,
             description=data.description,
             tags=data.tags or [],
@@ -335,8 +387,9 @@ async def update_oauth_app(
     data: OAuthAppUpdate,
     tenant_id: uuid.UUID = Depends(get_current_tenant_id),
     db: AsyncSession = Depends(get_async_db),
+    _: None = Depends(require_role(AccountRole.ADMIN)),
 ):
-    """Update an OAuth app.
+    """Update an OAuth app. Shared tenant credentials: admins only.
 
     SECURITY: Requires authentication and verifies app belongs to tenant.
     """
@@ -359,10 +412,15 @@ async def update_oauth_app(
                 status_code=400, detail="auth_method must be 'oauth', 'api_token', 'basic_auth', or 'github_app'"
             )
 
+        platform_managed = await carries_platform_credentials(db, app)
+        if platform_managed:
+            _reject_platform_credential_change(app, data)
+        config = await _tenant_config(app.provider, data.config, app.config)
+
         _validate_mailisk_config(
             app.provider,
             data.auth_method or app.auth_method,
-            data.config if data.config is not None else app.config,
+            config if config is not None else app.config,
         )
 
         await _validate_cloud_provider_config(
@@ -370,36 +428,38 @@ async def update_oauth_app(
             data.auth_method or app.auth_method,
             data.client_id if data.client_id is not None else app.client_id,
             data.api_token,
-            data.config if data.config is not None else app.config,
+            config if config is not None else app.config,
         )
 
         # Update fields if provided
         if data.app_name is not None:
             app.app_name = data.app_name
 
-        if data.auth_method is not None:
-            app.auth_method = data.auth_method
+        if not platform_managed:
+            if data.auth_method is not None:
+                app.auth_method = data.auth_method
 
-        # OAuth fields
-        if data.client_id is not None:
-            app.client_id = data.client_id
-        if data.client_secret is not None:
-            secret = data.client_secret
-            if (data.auth_method or app.auth_method) == "github_app":
-                secret = normalize_pem_private_key(secret)
-            app.client_secret = encrypt_value(secret)
-        if data.redirect_uri is not None:
-            app.redirect_uri = data.redirect_uri
+            # OAuth fields
+            if data.client_id is not None:
+                app.client_id = data.client_id
+            if data.client_secret is not None:
+                secret = data.client_secret
+                if (data.auth_method or app.auth_method) == "github_app":
+                    secret = normalize_pem_private_key(secret)
+                app.client_secret = encrypt_value(secret)
+            if data.redirect_uri is not None:
+                app.redirect_uri = data.redirect_uri
+
+            # API Token field
+            if data.api_token is not None:
+                app.api_token = encrypt_value(data.api_token)
+
         if data.scopes is not None:
             app.scopes = data.scopes
 
-        # API Token field
-        if data.api_token is not None:
-            app.api_token = encrypt_value(data.api_token)
-
         # Provider-specific config
-        if data.config is not None:
-            app.config = data.config
+        if config is not None:
+            app.config = config
 
         # Common fields
         if data.is_active is not None:
@@ -449,8 +509,9 @@ async def delete_oauth_app(
     app_id: int,
     tenant_id: uuid.UUID = Depends(get_current_tenant_id),
     db: AsyncSession = Depends(get_async_db),
+    _: None = Depends(require_role(AccountRole.ADMIN)),
 ):
-    """Delete an OAuth app.
+    """Delete an OAuth app. Removes every member's connection to it: admins only.
 
     SECURITY: Requires authentication and verifies app belongs to tenant.
     """

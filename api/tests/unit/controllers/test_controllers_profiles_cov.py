@@ -21,6 +21,16 @@ JPEG = b"\xff\xd8\xff\xe0" + b"0" * 16
 STRONG_PASSWORD = "Xk9#mQ2$vLp7!wRz"
 
 
+@pytest.fixture(autouse=True)
+def _credential_attempt_counter():
+    """The per-account attempt counter lives in Redis; these tests are not about it."""
+    with (
+        patch("src.services.auth_service.AuthService.register_credential_attempt", AsyncMock()),
+        patch("src.services.auth_service.AuthService.clear_credential_attempts", AsyncMock()),
+    ):
+        yield
+
+
 def _profile(account_id=None, **overrides):
     data = {
         "id": account_id or uuid.uuid4(),
@@ -466,14 +476,13 @@ class TestDisableTwoFactor:
         account.two_factor_secret = "JBSWY3DPEHPK3PXP"
         service.disable_two_factor.return_value = _profile(account.id)
         with (
-            patch("pyotp.TOTP") as totp,
+            patch.object(AuthService, "verify_totp", return_value=False) as totp,
             patch.object(AuthService, "consume_backup_code", new=AsyncMock(return_value=True)) as consume,
         ):
-            totp.return_value.verify.return_value = False
             resp = client.post("/profile/me/2fa/disable", json={"code": " backup-1 "})
         assert resp.status_code == 200
         assert resp.json()["two_factor_enabled"] is False
-        totp.return_value.verify.assert_called_once_with("backup-1", valid_window=1)
+        totp.assert_called_once_with(account, "backup-1")
         consume.assert_awaited_once_with(account.id, "backup-1", db)
         service.disable_two_factor.assert_awaited_once_with(account.id)
 
@@ -503,8 +512,11 @@ class TestBackupCodes:
 
     def test_regenerate_success(self, client, db, account):
         account.two_factor_enabled = "true"
-        with patch.object(AuthService, "generate_backup_codes", new=AsyncMock(return_value=["a", "b"])) as gen:
-            resp = client.post("/profile/me/2fa/backup-codes")
+        with (
+            patch.object(AuthService, "generate_backup_codes", new=AsyncMock(return_value=["a", "b"])) as gen,
+            patch.object(AuthService, "verify_password", return_value=True),
+        ):
+            resp = client.post("/profile/me/2fa/backup-codes", json={"password": "pw"})
         assert resp.status_code == 200
         assert resp.json()["backup_codes"] == ["a", "b"]
         assert "will not be shown again" in resp.json()["message"]
@@ -512,8 +524,11 @@ class TestBackupCodes:
 
     def test_regenerate_error(self, client, account):
         account.two_factor_enabled = "true"
-        with patch.object(AuthService, "generate_backup_codes", new=AsyncMock(side_effect=RuntimeError("db"))):
-            resp = client.post("/profile/me/2fa/backup-codes")
+        with (
+            patch.object(AuthService, "generate_backup_codes", new=AsyncMock(side_effect=RuntimeError("db"))),
+            patch.object(AuthService, "verify_password", return_value=True),
+        ):
+            resp = client.post("/profile/me/2fa/backup-codes", json={"password": "pw"})
         assert resp.status_code == 500
         assert resp.json()["detail"] == "Failed to regenerate backup codes"
 

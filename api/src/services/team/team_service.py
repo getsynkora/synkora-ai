@@ -5,11 +5,12 @@ import secrets
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
-from sqlalchemy import and_, select
+from sqlalchemy import and_, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from ...models import Account, TeamInvitation, Tenant, TenantAccountJoin
+from ...models.role import Role
 from ...models.team_invitation import InvitationStatus
 
 logger = logging.getLogger(__name__)
@@ -26,6 +27,86 @@ def _normalize_role_for_response(role) -> str:
     if role_upper == "NORMAL":
         return "member"
     return role_upper.lower()
+
+
+async def _forget_cached_membership(account_id, tenant_id) -> None:
+    """Drop the cached "is a member" answer the auth dependency keeps for 60 seconds.
+
+    Without this a removed member's token keeps working in the workspace until the entry expires.
+    With it, the next request re-reads the membership table and is refused; a token refresh already
+    re-checks membership.
+    """
+    try:
+        from src.config.redis import get_redis_async
+
+        await get_redis_async().delete(f"membership:{account_id}:{tenant_id}")
+    except Exception as exc:
+        # Redis down: the auth dependency cannot read the cache either and falls back to the table
+        logger.warning(f"Could not clear cached membership of {account_id} in {tenant_id}: {exc}")
+
+
+async def revoke_member_api_keys(db: AsyncSession, tenant_id, account_id) -> list:
+    """Switch off the tenant's API keys this account created, as part of ending its membership.
+
+    A member can copy any key they create. If the keys stayed valid, removing the member would close the
+    dashboard to them and leave the API open. Not committed here: the caller commits it with the removal,
+    so a removal never succeeds while the keys stay active. Returns the keys switched off.
+    """
+    from ..agent_api.api_key_service import AgentApiKeyService
+
+    account_uuid = account_id if isinstance(account_id, UUID) else UUID(str(account_id))
+    return await AgentApiKeyService.revoke_keys_created_by(db, tenant_id, account_uuid)
+
+
+def _record_member_removed(tenant_id, actor_id, account_id, revoked_keys) -> None:
+    """Write the removal, and the keys it switched off, to the tenant's activity log. Never raises."""
+    try:
+        from ..activity.activity_log_service import ActivityLogService
+
+        account_uuid = account_id if isinstance(account_id, UUID) else UUID(str(account_id))
+        ActivityLogService.queue_activity(
+            tenant_id=tenant_id,
+            account_id=actor_id or account_uuid,
+            action="team.member_removed",
+            resource_type="account",
+            resource_id=account_uuid,
+            details={
+                "removed_account_id": str(account_uuid),
+                "revoked_api_keys": [
+                    {"id": str(key.id), "name": key.key_name, "key_prefix": key.key_prefix} for key in revoked_keys
+                ],
+            },
+        )
+    except Exception:
+        logger.warning("Could not record the removal of a team member in the activity log", exc_info=True)
+
+
+# System role (roles table) that carries the permissions of each membership role
+_SYSTEM_ROLE_NAMES = {"OWNER": "owner", "ADMIN": "admin", "EDITOR": "editor", "NORMAL": "member"}
+
+
+async def system_role_id_for(db: AsyncSession, role) -> UUID | None:
+    """
+    The id of the system role matching a membership role (owner/admin/editor/member).
+
+    Permission checks decide on ``TenantAccountJoin.role_id`` while everything else reads
+    ``role``; whoever writes ``role`` must write this next to it, or a demoted member keeps
+    the permissions of the old role. None (no role-based permissions) when no such system
+    role is seeded.
+    """
+    key = (role.value if hasattr(role, "value") else str(role or "")).upper()
+    if key == "MEMBER":
+        key = "NORMAL"
+    name = _SYSTEM_ROLE_NAMES.get(key)
+    if name is None:
+        return None
+    result = await db.execute(
+        select(Role.id)
+        .where(func.lower(Role.name) == name, Role.tenant_id.is_(None), Role.is_system.is_(True))
+        .order_by(Role.created_at)
+        .limit(1)
+    )
+    return result.scalar_one_or_none()
 
 
 class TeamService:
@@ -177,6 +258,8 @@ class TeamService:
 
         if role is not None:
             member.role = role
+            # Keep the permission role in step, so a demotion also removes the old role's permissions
+            member.role_id = await system_role_id_for(self.db, role)
         if custom_permissions is not None:
             member.custom_permissions = custom_permissions
 
@@ -215,7 +298,11 @@ class TeamService:
             raise ValueError("Team member not found")
 
         await self.db.delete(member)
+        # Same transaction as the removal: the keys this member created (and may have copied) stop working too
+        revoked_keys = await revoke_member_api_keys(self.db, tenant_id, account_id)
         await self.db.commit()
+        await _forget_cached_membership(account_id, tenant_id)
+        _record_member_removed(tenant_id, actor_id, account_id, revoked_keys)
 
     async def get_pending_invitations(self, tenant_id: UUID) -> list[TeamInvitation]:
         """Get pending invitations for a tenant.
@@ -518,12 +605,23 @@ class TeamService:
         if result.scalar_one_or_none():
             raise ValueError("You are already a member of this team")
 
+        # The seat limit is checked when an invitation is sent, but any number can be sent while the
+        # team is still under it. Check again here, where the seat is taken. The tenant row is locked
+        # first so invitations accepted at the same moment are counted one after another.
+        from ..billing import PlanRestrictionService
+
+        await self.db.execute(
+            select(Tenant.id).where(Tenant.id == invitation.tenant_id).with_for_update(key_share=True)
+        )
+        await PlanRestrictionService(self.db).enforce_team_member_limit(invitation.tenant_id)
+
         # Create team membership
         joined_at = datetime.now(UTC)
         membership = TenantAccountJoin(
             tenant_id=invitation.tenant_id,
             account_id=account_uuid,
             role=invitation.role,
+            role_id=await system_role_id_for(self.db, invitation.role),
             invited_by=invitation.invited_by,
             joined_at=joined_at.isoformat(),
         )
@@ -600,6 +698,7 @@ class TeamService:
             return None
 
         membership.role = new_role
+        membership.role_id = await system_role_id_for(self.db, new_role)
         await self.db.commit()
         await self.db.refresh(membership)
 
@@ -625,7 +724,11 @@ class TeamService:
             return False
 
         await self.db.delete(membership)
+        # Same rules as remove_team_member: the member's keys go with the membership, and so does the cached answer
+        revoked_keys = await revoke_member_api_keys(self.db, tenant_id, account_id)
         await self.db.commit()
+        await _forget_cached_membership(account_id, tenant_id)
+        _record_member_removed(tenant_id, None, account_id, revoked_keys)
 
         return True
 

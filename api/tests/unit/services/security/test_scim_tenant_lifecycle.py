@@ -7,9 +7,20 @@ import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Session
 
+from src.models.agent_api_key import AgentApiKey
 from src.models.scim_membership import SCIMMembership
 from src.models.tenant import Account, AccountRole, AccountStatus, TenantAccountJoin
 from src.services import scim_service as service
+
+
+@pytest.fixture(autouse=True)
+def provisioning_gates(monkeypatch):
+    """These tests are about the tenant boundary: the workspace owns the domain and has free seats."""
+    from unittest.mock import AsyncMock
+
+    monkeypatch.setattr(service, "tenant_vouches_for_email", AsyncMock(return_value=True))
+    monkeypatch.setattr(service, "enforce_seat_limit", AsyncMock())
+    monkeypatch.setattr(service, "system_role_id_for", AsyncMock(return_value=None))
 
 
 @pytest.fixture
@@ -17,10 +28,10 @@ def database():
     engine = sa.create_engine("sqlite://")
     metadata = sa.MetaData()
     # Clone only the needed tables; keep real ORM mapping and SQL execution.
-    for model in (Account, TenantAccountJoin, SCIMMembership):
+    for model in (Account, TenantAccountJoin, SCIMMembership, AgentApiKey):
         table = model.__table__.to_metadata(metadata)
         for column in table.columns:
-            if isinstance(column.type, JSONB):
+            if isinstance(column.type, (JSONB, sa.ARRAY)):
                 column.type = sa.JSON()
         for constraint in list(table.foreign_key_constraints):
             table.constraints.remove(constraint)

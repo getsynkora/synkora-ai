@@ -370,7 +370,8 @@ class TestCaching:
 
 
 def _topup():
-    return SimpleNamespace(credits_amount=500, price=9.99)
+    # credits / amount are the model's columns; credits_amount / price are what the Paddle branch still reads
+    return SimpleNamespace(id=uuid.uuid4(), credits=500, amount=9.99, credits_amount=500, price=9.99)
 
 
 def _tenant(metadata=None):
@@ -442,6 +443,7 @@ class TestTopupCheckout:
         kwargs = ctx.stripe.create_topup_checkout_session.await_args.kwargs
         assert kwargs["success_url"] == "https://app.test/billing?session_id={CHECKOUT_SESSION_ID}"
         assert kwargs["customer_id"] == "cus_1"
+        assert (kwargs["credits_amount"], kwargs["price_cents"]) == (500, 999)
 
     def test_topup_stripe_not_configured(self, ctx):
         ctx.db.execute.side_effect = [_result(_topup()), _result(_tenant())]
@@ -626,7 +628,7 @@ class TestCancelAndVerify:
         resp = ctx.client.post("/api/v1/billing/subscription/verify-checkout?session_id=cs_1")
         assert resp.status_code == 200
         assert resp.json()["status"] == expected
-        ctx.stripe.verify_checkout_session.assert_awaited_once_with("cs_1")
+        ctx.stripe.verify_checkout_session.assert_awaited_once_with("cs_1", ctx.tenant_id)
 
     def test_verify_checkout_error(self, ctx):
         ctx.stripe.verify_checkout_session.side_effect = RuntimeError("bad session")

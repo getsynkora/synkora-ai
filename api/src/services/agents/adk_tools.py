@@ -91,6 +91,13 @@ async def _maybe_defer_to_background(
     except Exception:
         pass
 
+    from src.services.agents.internal_tools.database_tools import _write_guard_error
+
+    # Same read-only guard as the inline path, so a write statement is refused now rather than queued
+    # (the job runner checks again before it executes).
+    if guard_error := _write_guard_error(source_type, query):
+        return {"error": guard_error, "rows": [], "columns": [], "success": False}
+
     job_id = await _create_analysis_job(
         tenant_id=str(tenant_id),
         agent_id=str(agent_id),
@@ -991,6 +998,8 @@ internal_write_file instead. To inspect files, use internal_read_file or interna
         register_git_commit_tools(self)
 
         # Internal database tools - create wrappers that extract tenant_id and db_session from _runtime_context
+        from src.services.agents.internal_tools.database_tools import connection_attachment_error
+
         async def internal_query_database_wrapper(
             connection_id: str, query: str, background: bool = False, config: dict[str, Any] | None = None
         ):
@@ -1021,19 +1030,8 @@ internal_write_file instead. To inspect files, use internal_read_file or interna
                 return {"success": False, "error": error_msg}
 
             # Enforce per-agent allowed connections — no attachment means no access
-            allowed = getattr(runtime_context, "allowed_database_connections", None) or []
-            if not allowed:
-                return {
-                    "success": False,
-                    "error": "No database connections are attached to this agent. "
-                    "Attach connections in the agent's Database Connections settings first.",
-                }
-            if connection_id not in allowed:
-                return {
-                    "success": False,
-                    "error": f"Database connection '{connection_id}' is not attached to this agent. "
-                    "Use internal_list_database_connections to see available connections.",
-                }
+            if attachment_error := connection_attachment_error(runtime_context, connection_id):
+                return {"success": False, "error": attachment_error}
 
             # Merge explicit background flag into config
             if background:
@@ -1129,6 +1127,10 @@ internal_write_file instead. To inspect files, use internal_read_file or interna
                 error_msg = f"Missing tenant_id or db_session in runtime context. tenant_id={tenant_id}, db_session={'present' if db_session else 'missing'}"
                 logger.error(f"[DB Tool] {error_msg}")
                 return {"success": False, "error": error_msg}
+
+            # Enforce per-agent allowed connections — no attachment means no access
+            if attachment_error := connection_attachment_error(runtime_context, connection_id):
+                return {"success": False, "error": attachment_error}
 
             return await internal_get_database_schema(
                 connection_id=connection_id, tenant_id=tenant_id, db_session=db_session, config=config
@@ -1233,6 +1235,10 @@ internal_write_file instead. To inspect files, use internal_read_file or interna
                 error_msg = f"Missing required fields in runtime context. tenant_id={tenant_id}, agent_id={agent_id}, db_session={'present' if db_session else 'missing'}"
                 logger.error(f"[Chart Tool] {error_msg}")
                 return {"success": False, "error": error_msg}
+
+            # Enforce per-agent allowed connections — no attachment means no access
+            if attachment_error := connection_attachment_error(runtime_context, connection_id):
+                return {"success": False, "error": attachment_error}
 
             return await internal_query_and_chart(
                 connection_id=connection_id,

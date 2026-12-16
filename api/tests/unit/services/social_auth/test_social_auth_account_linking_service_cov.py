@@ -125,7 +125,9 @@ class TestCreateAccountFromProvider:
         db.execute.return_value = _result(one=SimpleNamespace(id=uuid.uuid4()))
 
         with pytest.raises(ValueError, match="Email already registered"):
-            await AccountLinkingService.create_account_from_provider(db, "google", "g-1", "a@x.com", "Ann", {})
+            await AccountLinkingService.create_account_from_provider(
+                db, "google", "g-1", "a@x.com", "Ann", {"email_verified": True}
+            )
 
         db.add.assert_not_called()
 
@@ -161,30 +163,30 @@ class TestCreateAccountFromProvider:
         subscriptions.create_subscription.assert_awaited_once_with(tenant_id=tenant.id, plan_id=free_plan.id)
         auto_assign.assert_awaited_once_with(db, account)
 
-    async def test_unverified_email_is_not_marked_verified_nor_domain_joined(self, db):
-        with (
-            patch(f"{MODULE}.SubscriptionService") as subscription_cls,
-            patch("src.services.auth_service.AuthService.auto_assign_domain_tenant", new=AsyncMock()) as auto_assign,
-        ):
-            subscriptions = subscription_cls.return_value
-            subscriptions.get_plan_by_tier = AsyncMock(return_value=None)
-            subscriptions.create_subscription = AsyncMock()
+    async def test_unverified_email_creates_no_account(self, db):
+        from src.services.social_auth.account_linking_service import UnverifiedProviderEmailError
 
-            account, tenant, _ = await AccountLinkingService.create_account_from_provider(
+        with (
+            patch("src.services.auth_service.AuthService.auto_assign_domain_tenant", new=AsyncMock()) as auto_assign,
+            pytest.raises(UnverifiedProviderEmailError),
+        ):
+            await AccountLinkingService.create_account_from_provider(
                 db, "apple", "a-1", "bob@x.com", "Bob", {"email_verified": "false"}, tenant_name="Bob Inc"
             )
 
-        assert account.email_verified_at is None
-        assert tenant.name == "Bob Inc"
-        subscriptions.create_subscription.assert_not_awaited()
+        db.add.assert_not_called()
+        db.commit.assert_not_awaited()
         auto_assign.assert_not_awaited()
 
     async def test_subscription_failure_does_not_fail_registration(self, db):
-        with patch(f"{MODULE}.SubscriptionService") as subscription_cls:
+        with (
+            patch(f"{MODULE}.SubscriptionService") as subscription_cls,
+            patch("src.services.auth_service.AuthService.auto_assign_domain_tenant", new=AsyncMock()),
+        ):
             subscription_cls.return_value.get_plan_by_tier = AsyncMock(side_effect=RuntimeError("billing down"))
 
             account, tenant, social_auth = await AccountLinkingService.create_account_from_provider(
-                db, "google", "g-2", "cat@x.com", "Cat", {}
+                db, "google", "g-2", "cat@x.com", "Cat", {"email_verified": True}
             )
 
         assert account.email == "cat@x.com"
@@ -265,7 +267,7 @@ class TestLinkOrCreateAccount:
             )
 
         assert result == (account, tenant, False)
-        update_last_login.assert_awaited_once_with(db, "google", "g-1")
+        update_last_login.assert_awaited_once_with(db, "google", "g-1", verified_email=" ANN@x.com ")
         assert account.email_verified_at is not None
         db.commit.assert_awaited_once()
 

@@ -3,7 +3,7 @@
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..core.database import get_async_db
@@ -12,6 +12,13 @@ from ..models import Account, AccountRole
 from ..services.slack.slack_bot_manager import SlackBotManager
 
 router = APIRouter(prefix="/slack-bots", tags=["slack-bots"])
+
+
+def _reject_blank_signing_secret(value: str | None) -> str | None:
+    """A blank signing secret would make the webhook signature computable by anyone."""
+    if value is not None and not value.strip():
+        raise ValueError("signing_secret must not be empty")
+    return value
 
 
 # Request/Response Models
@@ -32,6 +39,8 @@ class SlackBotCreate(BaseModel):
         description="If False (default), bot refuses to respond in Slack Connect / externally-shared channels",
     )
 
+    _signing_secret_not_blank = field_validator("signing_secret")(_reject_blank_signing_secret)
+
 
 class SlackBotUpdate(BaseModel):
     """Request model for updating a Slack bot."""
@@ -42,6 +51,8 @@ class SlackBotUpdate(BaseModel):
     signing_secret: str | None = Field(None, description="Signing secret for Event Mode verification")
     is_active: bool | None = None
     allow_external_shared_channels: bool | None = None
+
+    _signing_secret_not_blank = field_validator("signing_secret")(_reject_blank_signing_secret)
 
 
 class SlackBotResponse(BaseModel):
@@ -280,6 +291,8 @@ async def start_slack_bot(
     current_account: Account = Depends(get_current_account),
     tenant_id: UUID = Depends(get_current_tenant_id),
     db: AsyncSession = Depends(get_async_db),
+    # Taking a production bot offline is an admin action, like editing or deleting it.
+    _: None = Depends(require_role(AccountRole.ADMIN)),
 ):
     """Start a Slack bot."""
     manager = SlackBotManager(db)
@@ -302,6 +315,8 @@ async def stop_slack_bot(
     current_account: Account = Depends(get_current_account),
     tenant_id: UUID = Depends(get_current_tenant_id),
     db: AsyncSession = Depends(get_async_db),
+    # Taking a production bot offline is an admin action, like editing or deleting it.
+    _: None = Depends(require_role(AccountRole.ADMIN)),
 ):
     """Stop a running Slack bot."""
     manager = SlackBotManager(db)
@@ -324,6 +339,8 @@ async def restart_slack_bot(
     current_account: Account = Depends(get_current_account),
     tenant_id: UUID = Depends(get_current_tenant_id),
     db: AsyncSession = Depends(get_async_db),
+    # Taking a production bot offline is an admin action, like editing or deleting it.
+    _: None = Depends(require_role(AccountRole.ADMIN)),
 ):
     """Restart a Slack bot."""
     manager = SlackBotManager(db)

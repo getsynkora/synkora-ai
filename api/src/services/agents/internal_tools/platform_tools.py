@@ -57,6 +57,27 @@ def _require_tenant_admin(func):
     return wrapper
 
 
+async def _plan_refusal(runtime_context: Any, resource_type: str | None, feature: str | None = None) -> str | None:
+    """Return why the tenant's plan does not allow creating this resource, or None when it does.
+
+    Plan limits are applied to the REST API by a middleware keyed on the request path. A tool creates the same
+    rows without going through that path, so each creating tool asks the same service for the same limit and
+    feature; otherwise chatting with the agent would be a way around the plan. An unexpected error refuses.
+    """
+    from src.services.billing.plan_restriction_service import PlanRestrictionError, PlanRestrictionService
+
+    try:
+        await PlanRestrictionService(runtime_context.db_session).enforce_creation(
+            UUID(str(runtime_context.tenant_id)), resource_type, feature
+        )
+    except PlanRestrictionError as e:
+        return str(e)
+    except Exception:
+        logger.warning("Plan check failed for %s", resource_type or feature, exc_info=True)
+        return "Unable to verify your plan. Please try again later."
+    return None
+
+
 IMAGE_GENERATION_CATEGORY = "image_generation"
 
 IMAGE_PROVIDER_DEFAULT_MODELS: dict[str, str] = {
@@ -1458,7 +1479,7 @@ async def platform_attach_database_connections(
         db = runtime_context.db_session
         tenant_id = runtime_context.tenant_id
 
-        agent = await _resolve_target_agent(db, agent_name, tenant_id)
+        agent = await _resolve_target_agent(db, agent_name, tenant_id, own_only=True)
         if not agent:
             return {"success": False, "message": f"Agent '{agent_name}' not found"}
 
@@ -1632,6 +1653,11 @@ async def platform_create_knowledge_base(
 
         db = runtime_context.db_session
 
+        # Same limit and feature as POST /api/v1/knowledge-bases
+        refusal = await _plan_refusal(runtime_context, "knowledge_base", "knowledge_bases")
+        if refusal:
+            return {"success": False, "message": refusal}
+
         try:
             embedding_provider_enum = EmbeddingProvider(embedding_provider.strip().upper())
         except ValueError:
@@ -1720,7 +1746,7 @@ async def platform_attach_knowledge_base(
         db = runtime_context.db_session
         tenant_id = runtime_context.tenant_id
 
-        agent = await _resolve_target_agent(db, agent_name, tenant_id)
+        agent = await _resolve_target_agent(db, agent_name, tenant_id, own_only=True)
         if not agent:
             return {"success": False, "message": f"Agent '{agent_name}' not found"}
 
@@ -1862,6 +1888,11 @@ async def platform_create_mcp_server(
         db = runtime_context.db_session
         normalized_transport = transport_type.strip().lower()
 
+        # Same limit and feature as POST /api/v1/mcp/servers
+        refusal = await _plan_refusal(runtime_context, "mcp_server", "mcp_servers")
+        if refusal:
+            return {"success": False, "message": refusal}
+
         # Same policy as the MCP servers API: HTTP only, and the URL must pass the SSRF checks.
         from fastapi import HTTPException
 
@@ -1933,7 +1964,7 @@ async def platform_attach_mcp_server(
         db = runtime_context.db_session
         tenant_id = runtime_context.tenant_id
 
-        agent = await _resolve_target_agent(db, agent_name, tenant_id)
+        agent = await _resolve_target_agent(db, agent_name, tenant_id, own_only=True)
         if not agent:
             return {"success": False, "message": f"Agent '{agent_name}' not found"}
 
@@ -2078,7 +2109,7 @@ async def platform_set_agent_autonomous(
 
         db = runtime_context.db_session
         tenant_id = runtime_context.tenant_id
-        agent = await _resolve_target_agent(db, agent_name, tenant_id)
+        agent = await _resolve_target_agent(db, agent_name, tenant_id, own_only=True)
         if not agent:
             return {"success": False, "message": f"Agent '{agent_name}' not found"}
 
@@ -2114,6 +2145,10 @@ async def platform_set_agent_autonomous(
             task.is_active = is_active
             task.config = cfg
         else:
+            # A new schedule counts against the plan like one made through POST /api/v1/scheduled-tasks
+            refusal = await _plan_refusal(runtime_context, "scheduled_task")
+            if refusal:
+                return {"success": False, "message": refusal}
             task = ScheduledTask(
                 id=uuid.uuid4(),
                 tenant_id=tenant_id,
@@ -2169,7 +2204,7 @@ async def platform_disable_agent_autonomous(
 
         db = runtime_context.db_session
         tenant_id = runtime_context.tenant_id
-        agent = await _resolve_target_agent(db, agent_name, tenant_id)
+        agent = await _resolve_target_agent(db, agent_name, tenant_id, own_only=True)
         if not agent:
             return {"success": False, "message": f"Agent '{agent_name}' not found"}
 
@@ -2289,11 +2324,11 @@ async def platform_add_sub_agent(
         db = runtime_context.db_session
         tenant_id = runtime_context.tenant_id
 
-        parent = await _resolve_target_agent(db, parent_agent_name, tenant_id)
+        parent = await _resolve_target_agent(db, parent_agent_name, tenant_id, own_only=True)
         if not parent:
             return {"success": False, "message": f"Parent agent '{parent_agent_name}' not found"}
 
-        child = await _resolve_target_agent(db, sub_agent_name, tenant_id)
+        child = await _resolve_target_agent(db, sub_agent_name, tenant_id, own_only=True)
         if not child:
             return {"success": False, "message": f"Sub-agent '{sub_agent_name}' not found"}
 
@@ -2365,11 +2400,11 @@ async def platform_remove_sub_agent(
         db = runtime_context.db_session
         tenant_id = runtime_context.tenant_id
 
-        parent = await _resolve_target_agent(db, parent_agent_name, tenant_id)
+        parent = await _resolve_target_agent(db, parent_agent_name, tenant_id, own_only=True)
         if not parent:
             return {"success": False, "message": f"Parent agent '{parent_agent_name}' not found"}
 
-        child = await _resolve_target_agent(db, sub_agent_name, tenant_id)
+        child = await _resolve_target_agent(db, sub_agent_name, tenant_id, own_only=True)
         if not child:
             return {"success": False, "message": f"Sub-agent '{sub_agent_name}' not found"}
 
@@ -2517,8 +2552,13 @@ async def _resolve_slack_bot_id(db: Any, tenant_id: Any, agent_id: Any = None) -
     return result.scalar_one_or_none()
 
 
-async def _resolve_target_agent(db: Any, agent_name: str, tenant_id: Any) -> Any:
-    """Look up an agent by name for the calling tenant, with a fallback to the platform tenant for PE."""
+async def _resolve_target_agent(db: Any, agent_name: str, tenant_id: Any, *, own_only: bool = False) -> Any:
+    """Look up an agent by name for the calling tenant, with a fallback to the platform tenant for PE.
+
+    The platform's Platform Engineer is one row shared by every tenant. Tools that change what an agent
+    loads (knowledge bases, MCP servers, database connections, sub-agents, autonomous runs) pass
+    ``own_only=True``: a tenant may only change agents of its own.
+    """
     from uuid import UUID
 
     from src.models.agent import Agent
@@ -2533,7 +2573,7 @@ async def _resolve_target_agent(db: Any, agent_name: str, tenant_id: Any) -> Any
     if agent:
         return agent
 
-    if agent_name == "platform_engineer_agent":
+    if agent_name == "platform_engineer_agent" and not own_only:
         platform_tenant_id = UUID("00000000-0000-0000-0000-000000000000")
         result = await db.execute(
             select(Agent).where(
@@ -2586,6 +2626,11 @@ async def platform_create_slack_bot(
         agent = await _resolve_target_agent(db, agent_name, tenant_id)
         if not agent:
             return {"success": False, "message": f"Agent '{agent_name}' not found"}
+
+        # Same limit as POST /api/v1/slack-bots
+        refusal = await _plan_refusal(runtime_context, "slack_bot")
+        if refusal:
+            return {"success": False, "message": refusal}
 
         manager = SlackBotManager(db)
         slack_bot = await manager.create_bot(

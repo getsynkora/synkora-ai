@@ -127,23 +127,29 @@ class TestPureHelpers:
         assert mt._pick_matching_link(links, domain_includes="missing") is None
 
 
+# Mailisk's own API host; any other base URL goes through the guarded request instead of httpx.
+VENDOR_CONFIG = mt.MailiskConfig(api_key="key", namespace="ns", base_url=mt.MAILISK_DEFAULT_BASE_URL)
+
+
 class TestMailiskGet:
     async def test_success(self):
         response = MagicMock()
         response.json.return_value = {"data": []}
         factory, client = _http_client(AsyncMock(return_value=response))
         with patch(f"{MOD}.httpx.AsyncClient", factory):
-            result = await mt._mailisk_get(CONFIG, "/api/namespaces", params={"a": 1}, timeout_s=5.0)
+            result = await mt._mailisk_get(VENDOR_CONFIG, "/api/namespaces", params={"a": 1}, timeout_s=5.0)
         assert result == {"data": []}
         factory.assert_called_once_with(
-            base_url="https://api.test", headers={"Accept": "application/json", "X-Api-Key": "key"}, timeout=5.0
+            base_url=mt.MAILISK_DEFAULT_BASE_URL,
+            headers={"Accept": "application/json", "X-Api-Key": "key"},
+            timeout=5.0,
         )
         client.get.assert_awaited_once_with("/api/namespaces", params={"a": 1})
 
     async def test_timeout(self):
         factory, _ = _http_client(AsyncMock(side_effect=httpx.ReadTimeout("slow")))
         with patch(f"{MOD}.httpx.AsyncClient", factory), pytest.raises(ValueError, match="Timed out waiting"):
-            await mt._mailisk_get(CONFIG, "/x")
+            await mt._mailisk_get(VENDOR_CONFIG, "/x")
 
     async def test_http_status_error(self):
         error_response = MagicMock(status_code=403, text="")
@@ -154,7 +160,7 @@ class TestMailiskGet:
         )
         factory, _ = _http_client(AsyncMock(return_value=response))
         with patch(f"{MOD}.httpx.AsyncClient", factory), pytest.raises(ValueError, match="Forbidden namespace"):
-            await mt._mailisk_get(CONFIG, "/x")
+            await mt._mailisk_get(VENDOR_CONFIG, "/x")
 
 
 class TestResolveOauthApp:

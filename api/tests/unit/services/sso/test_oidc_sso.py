@@ -231,7 +231,13 @@ class TestProvisionOrGetAccount:
         execute_result.scalar_one_or_none = MagicMock(side_effect=[None, None])
         db.execute = AsyncMock(return_value=execute_result)
 
-        await svc.provision_or_get_account(db, tenant_id, email, name)
+        # The workspace has proven the address's domain and has a free seat
+        with (
+            patch("src.services.sso.provisioning.tenant_vouches_for_email", new=AsyncMock(return_value=True)),
+            patch("src.services.sso.provisioning.enforce_seat_limit", new=AsyncMock()),
+            patch("src.services.team.team_service.system_role_id_for", new=AsyncMock(return_value=None)),
+        ):
+            await svc.provision_or_get_account(db, tenant_id, email, name)
 
         # db.add should have been called twice: once for Account, once for TenantAccountJoin
         assert db.add.call_count == 2

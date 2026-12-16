@@ -40,6 +40,7 @@ class BillingErrorCode(StrEnum):
     NO_LLM_CONFIG = "NO_LLM_CONFIG"
     CONVERSATION_LIMIT_EXCEEDED = "CONVERSATION_LIMIT_EXCEEDED"
     MESSAGE_LIMIT_EXCEEDED = "MESSAGE_LIMIT_EXCEEDED"
+    BILLING_UNAVAILABLE = "BILLING_UNAVAILABLE"
 
 
 @dataclass
@@ -57,6 +58,29 @@ class BillingValidationResult:
 
     is_valid: bool
     error: BillingValidationError | None = None
+    # Set when credits were reserved for this chat; whoever holds it must release it or hand it to the charge.
+    credit_hold_id: str | None = None
+
+
+def billing_unavailable_error() -> BillingValidationError:
+    """The refusal used when credits cannot be checked or reserved: the chat is not allowed to run unchecked."""
+    return BillingValidationError(
+        error_code=BillingErrorCode.BILLING_UNAVAILABLE,
+        message="We couldn't verify your credit balance right now, so this message was not sent. Please try again.",
+    )
+
+
+async def per_use_markup(db: AsyncSession, agent_id: uuid.UUID | None) -> int:
+    """Extra credits an agent with per-use pricing costs on top of the base action cost (0 for any other agent)."""
+    if not agent_id:
+        return 0
+    from src.models.agent_pricing import PricingModel
+    from src.services.billing.agent_pricing_service import AgentPricingService
+
+    pricing = await AgentPricingService.get_agent_pricing(agent_id, db)
+    if pricing and pricing.pricing_model == PricingModel.PER_USE and pricing.credits_per_use:
+        return max(0, int(pricing.credits_per_use))
+    return 0
 
 
 class ChatBillingService:
@@ -105,25 +129,55 @@ class ChatBillingService:
                 ),
             )
 
-    async def validate_credits(self, tenant_id: uuid.UUID, model_name: str) -> BillingValidationResult:
-        """
-        Validate that tenant has sufficient credits for the model.
-
-        Args:
-            tenant_id: Tenant UUID
-            model_name: LLM model name
-
-        Returns:
-            BillingValidationResult with is_valid=True if sufficient credits, or error details if not
-        """
+    async def chat_credit_cost(self, model_name: str, agent_id: uuid.UUID | None = None) -> int:
+        """What one chat on this model and agent will be charged: base action cost plus the agent's per-use markup."""
         from src.models.credit_transaction import ActionType
 
-        action_type = get_chat_action_type(model_name)
-        available = await self.credit_service.get_available_credits(tenant_id)
-        required = ActionType.get_credit_cost(action_type)
+        return ActionType.get_credit_cost(get_chat_action_type(model_name)) + await per_use_markup(self.db, agent_id)
 
-        if available >= required:
-            return BillingValidationResult(is_valid=True)
+    async def validate_credits(
+        self,
+        tenant_id: uuid.UUID,
+        model_name: str,
+        agent_id: uuid.UUID | None = None,
+        hold_id: str | None = None,
+        count_holds: bool = True,
+    ) -> BillingValidationResult:
+        """
+        Check that the tenant can pay for this chat, counting credits already reserved by chats still in flight.
+
+        The cost is what the deduction task will charge (base cost + the agent's per-use markup); checking only the
+        base cost would let a marked-up agent run for free while the balance sits below its real price.
+
+        With ``hold_id`` the cost is also reserved atomically, so parallel chats cannot all pass on the last credit;
+        the result then carries ``credit_hold_id``. Without it nothing is reserved (an early check only).
+
+        If the reservation store is down the chat is refused: there is no unlocked fallback.
+
+        ``count_holds=False`` (only without ``hold_id``) compares against the plain balance. It is for runs that
+        are never charged, such as a sub-agent run inside a chat whose own hold already covers the last credits;
+        a run that will be charged must reserve.
+        """
+        from src.services.billing import credit_hold_service
+
+        required = await self.chat_credit_cost(model_name, agent_id)
+
+        if hold_id is None and not count_holds:
+            available = await self.credit_service.read_available_credits(tenant_id)
+            fits = available >= required
+        else:
+            try:
+                decision = await credit_hold_service.check_or_reserve(
+                    tenant_id, required, lambda: self.credit_service.read_available_credits(tenant_id), hold_id
+                )
+            except credit_hold_service.CreditHoldUnavailable as e:
+                logger.error("Credit reservation unavailable, refusing chat: tenant=%s reason=%s", tenant_id, e)
+                return BillingValidationResult(is_valid=False, error=billing_unavailable_error())
+            available = max(0, decision.available - decision.held)
+            fits = decision.fits
+
+        if fits:
+            return BillingValidationResult(is_valid=True, credit_hold_id=hold_id)
 
         return BillingValidationResult(
             is_valid=False,
@@ -136,6 +190,22 @@ class ChatBillingService:
                 },
             ),
         )
+
+    async def reserve_chat_credits(
+        self,
+        tenant_id: uuid.UUID,
+        model_name: str,
+        agent_id: uuid.UUID | None,
+        quota_pool: str | None,
+        hold_id: str,
+    ) -> BillingValidationResult:
+        """
+        Reserve this chat's credits for a caller whose other billing checks already ran. Chats metered by a plan
+        quota pool spend no credits and take no hold (their unit is reserved by ``QuotaService.reserve``).
+        """
+        if await self.validate_quota(tenant_id, quota_pool) is not None:
+            return BillingValidationResult(is_valid=True)
+        return await self.validate_credits(tenant_id, model_name, agent_id=agent_id, hold_id=hold_id)
 
     async def validate_quota(self, tenant_id: uuid.UUID, quota_pool: str | None) -> BillingValidationResult | None:
         """
@@ -237,6 +307,9 @@ class ChatBillingService:
         model_name: str,
         conversation_id: uuid.UUID | None = None,
         quota_pool: str | None = None,
+        agent_id: uuid.UUID | None = None,
+        hold_id: str | None = None,
+        count_holds: bool = True,
     ) -> BillingValidationResult:
         """
         Validate all billing requirements for a chat request.
@@ -250,9 +323,14 @@ class ChatBillingService:
             tenant_id: Tenant UUID
             model_name: LLM model name for credit calculation
             conversation_id: Optional conversation UUID for message limit check
+            agent_id: The agent being run, so its per-use markup is part of the required credits
+            hold_id: When given, the credits are reserved under this id (see ``validate_credits``); the hold is
+                given back here if a later check refuses the chat
+            count_holds: False only for runs that are never charged (see ``validate_credits``)
 
         Returns:
             BillingValidationResult with first error encountered, or is_valid=True if all pass
+            (with ``credit_hold_id`` set when credits were reserved)
         """
         # 1. Check subscription validity
         result = await self.validate_subscription(tenant_id)
@@ -262,17 +340,32 @@ class ChatBillingService:
         # 2. Check the plan's quota pool for this agent; plans without pools use shared credits
         result = await self.validate_quota(tenant_id, quota_pool)
         if result is None:
-            result = await self.validate_credits(tenant_id, model_name)
+            result = await self.validate_credits(
+                tenant_id, model_name, agent_id=agent_id, hold_id=hold_id, count_holds=count_holds
+            )
         if not result.is_valid:
             return result
+        held = result.credit_hold_id
 
         # 3. Check message limit if conversation_id provided
         if conversation_id:
-            result = await self.validate_message_limit(tenant_id, conversation_id)
+            try:
+                result = await self.validate_message_limit(tenant_id, conversation_id)
+            except BaseException:
+                await self._release_hold(tenant_id, held)
+                raise
             if not result.is_valid:
+                await self._release_hold(tenant_id, held)
                 return result
 
-        return BillingValidationResult(is_valid=True)
+        return BillingValidationResult(is_valid=True, credit_hold_id=held)
+
+    @staticmethod
+    async def _release_hold(tenant_id: uuid.UUID, hold_id: str | None) -> None:
+        if hold_id:
+            from src.services.billing import credit_hold_service
+
+            await credit_hold_service.release(tenant_id, hold_id)
 
     async def validate_conversation_creation(
         self, tenant_id: uuid.UUID, account_id: uuid.UUID

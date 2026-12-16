@@ -515,7 +515,10 @@ class TestExecute:
         manager.execute_agent.side_effect = KeyError("support-bot")
         request = SimpleNamespace(agent_slug="support-bot", input_data={})
 
-        with pytest.raises(HTTPException) as exc_info:
+        with (
+            patch.object(index, "_execute_billing_refusal", AsyncMock(return_value=None)),
+            pytest.raises(HTTPException) as exc_info,
+        ):
             await index.execute_agent(request=request, tenant_id=TENANT_ID, db=db)
 
         assert exc_info.value.status_code == 404
@@ -646,7 +649,8 @@ class TestGetAgent:
 
         assert response.data["stats"] == {}
         assert response.data["system_prompt"] == "You are helpful"
-        assert response.data["llm_config"] == agent.llm_config
+        # The stored provider key is masked, the rest of the config is returned as stored
+        assert response.data["llm_config"] == {**agent.llm_config, "api_key": "********"}
         assert response.data["role"] == {"id": str(role_id), "role_type": "support", "role_name": "Support"}
         assert response.data["human_contact"] == {"id": str(contact_id), "name": "Ada", "preferred_channel": "email"}
         assert response.data["role_id"] == str(role_id)
@@ -1036,7 +1040,11 @@ def _llm_config_row(name, is_default):
 class TestCloneAgent:
     async def _clone(self, db, **fields):
         return await index.clone_agent(
-            agent_slug="support-bot", request=CloneAgentRequest(**fields), tenant_id=TENANT_ID, db=db
+            agent_slug="support-bot",
+            request=CloneAgentRequest(**fields),
+            tenant_id=TENANT_ID,
+            current_account=SimpleNamespace(id=uuid.uuid4()),
+            db=db,
         )
 
     async def test_plan_limit_is_403(self, db, cache, restriction):

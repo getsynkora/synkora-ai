@@ -15,7 +15,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.database import get_async_db
-from src.middleware.auth_middleware import get_current_tenant_id, require_role
+from src.middleware.auth_middleware import get_current_account, get_current_tenant_id, require_role
 from src.models import AccountRole
 from src.models.agent import Agent
 from src.schemas.agent_lens import (
@@ -56,6 +56,21 @@ async def _get_agent(agent_slug: str, tenant_id: UUID, db: AsyncSession) -> Agen
     if not agent:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Agent not found")
     return agent
+
+
+async def _require_session_access(agent: Agent, account, tenant_id: UUID, db: AsyncSession) -> None:
+    """
+    Session routes show what users and customers wrote, tool calls included.
+
+    Like the conversation endpoints, they are for tenant owners/admins and the agent's creator: another member
+    must not read through Lens the conversations the conversation API refuses them.
+    """
+    if agent.created_by is not None and agent.created_by == account.id:
+        return
+    from src.services.auth_service import AuthService
+
+    if not await AuthService.check_permission(db, account.id, tenant_id, AccountRole.ADMIN):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Insufficient permissions")
 
 
 def _parse_range(range_str: str) -> tuple[datetime, datetime]:
@@ -141,6 +156,7 @@ async def lens_sessions(
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
     tenant_id: UUID = Depends(get_current_tenant_id),
+    current_account=Depends(get_current_account),
     db: AsyncSession = Depends(get_async_db),
 ):
     """Return paginated list of conversation sessions."""
@@ -148,6 +164,7 @@ async def lens_sessions(
         range = "7d"
 
     agent = await _get_agent(agent_slug, tenant_id, db)
+    await _require_session_access(agent, current_account, tenant_id, db)
     start_date, end_date = _parse_range(range)
 
     from src.schemas.agent_lens import LensSessionRow
@@ -168,10 +185,12 @@ async def lens_session_detail(
     agent_slug: str,
     session_id: UUID,
     tenant_id: UUID = Depends(get_current_tenant_id),
+    current_account=Depends(get_current_account),
     db: AsyncSession = Depends(get_async_db),
 ):
     """Return merged message + tool call timeline for a single session."""
     agent = await _get_agent(agent_slug, tenant_id, db)
+    await _require_session_access(agent, current_account, tenant_id, db)
 
     from src.schemas.agent_lens import LensTimelineEvent
     from src.services.agents.agent_trace_service import get_session_detail
@@ -325,6 +344,7 @@ async def lens_session_graph(
     agent_slug: str,
     session_id: UUID,
     tenant_id: UUID = Depends(get_current_tenant_id),
+    current_account=Depends(get_current_account),
     db: AsyncSession = Depends(get_async_db),
 ):
     """Return the session timeline as a directed graph (nodes + edges) for visualisation.
@@ -334,6 +354,7 @@ async def lens_session_graph(
     and whether data-bearing results were affected.
     """
     agent = await _get_agent(agent_slug, tenant_id, db)
+    await _require_session_access(agent, current_account, tenant_id, db)
 
     from src.schemas.agent_lens import LensGraphEdge, LensGraphNode
     from src.services.agents.agent_trace_service import get_session_graph

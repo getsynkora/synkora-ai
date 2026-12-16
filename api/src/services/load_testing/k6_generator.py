@@ -9,6 +9,7 @@ import logging
 
 from src.models.load_test import LoadTest, TargetType
 from src.models.test_scenario import TestScenario
+from src.services.load_testing.limits import validate_load_config
 
 logger = logging.getLogger(__name__)
 
@@ -40,6 +41,36 @@ _PRIVATE_IP_RANGES = (
     "2002::/16",
     "2001::/32",
 )
+
+
+# Headers that carry no credential and may be shown when a stored script is returned.
+_PUBLIC_SCRIPT_HEADERS = frozenset({"content-type", "anthropic-version", "accept", "user-agent"})
+_HEADERS_MARKER = "const HEADERS = "
+SCRIPT_UNAVAILABLE = "// Script not available"
+
+
+def redact_k6_script(script: str | None) -> str | None:
+    """Copy of a generated script that is safe to show: credential header values are masked.
+
+    The script that runs embeds the decrypted target API key in HEADERS; the load-test API never
+    returns that key anywhere else, so it must not leak through the stored script.
+    """
+    if not script:
+        return script
+    start = script.find(_HEADERS_MARKER)
+    if start == -1:
+        return script if "Authorization" not in script and "api-key" not in script.lower() else SCRIPT_UNAVAILABLE
+    body_start = start + len(_HEADERS_MARKER)
+    try:
+        headers, consumed = json.JSONDecoder().raw_decode(script[body_start:])
+    except ValueError:
+        return SCRIPT_UNAVAILABLE
+    if not isinstance(headers, dict):
+        return SCRIPT_UNAVAILABLE
+    redacted = {
+        name: value if str(name).lower() in _PUBLIC_SCRIPT_HEADERS else "[REDACTED]" for name, value in headers.items()
+    }
+    return script[:body_start] + json.dumps(redacted, indent=2) + script[body_start + consumed :]
 
 
 class K6ScriptGenerator:
@@ -100,17 +131,10 @@ import { randomItem, randomIntBetween } from 'https://jslib.k6.io/k6-utils/1.2.0
 
     def _generate_options(self) -> str:
         """Generate K6 options configuration."""
-        load_config = self.load_test.load_config or {}
-
-        # Build stages from config
-        stages = load_config.get(
-            "stages",
-            [
-                {"duration": "30s", "target": 10},
-                {"duration": "1m", "target": 50},
-                {"duration": "30s", "target": 0},
-            ],
-        )
+        # Caps on virtual users and duration are enforced again here: a stored configuration that
+        # exceeds them must not run (raises ValueError).
+        load_config = validate_load_config(self.load_test.load_config)
+        stages = load_config["stages"]
 
         stages_js = json.dumps(stages, indent=2)
 
@@ -126,8 +150,8 @@ import { randomItem, randomIntBetween } from 'https://jslib.k6.io/k6-utils/1.2.0
 
         thresholds_js = json.dumps(thresholds, indent=2)
 
-        executor = load_config.get("executor", "ramping-vus")
-        max_vus = load_config.get("max_vus", 100)
+        executor = load_config["executor"]
+        max_vus = load_config["max_vus"]
 
         return f"""// K6 Options
 export const options = {{
@@ -179,9 +203,9 @@ export const options = {{
         headers_js = json.dumps(headers, indent=2)
 
         # Get think time config
-        load_config = self.load_test.load_config or {}
-        think_time_min = load_config.get("think_time_min_ms", 1000)
-        think_time_max = load_config.get("think_time_max_ms", 3000)
+        load_config = validate_load_config(self.load_test.load_config)
+        think_time_min = load_config["think_time_min_ms"]
+        think_time_max = load_config["think_time_max_ms"]
 
         return f"""// Constants
 const TARGET_URL = {json.dumps(target_url)};

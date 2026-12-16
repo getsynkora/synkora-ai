@@ -81,38 +81,22 @@ async def internal_scrape_website_for_video(
 
 async def _fetch_html(url: str) -> str | dict:
     """Fetch page HTML. Returns HTML string or error dict."""
-    from src.services.agents.internal_tools.web_tools import _is_url_safe
-
     try:
-        async with httpx.AsyncClient(
-            timeout=30,
-            follow_redirects=False,
-            headers={"User-Agent": _USER_AGENT},
-        ) as client:
-            response = await client.get(url)
+        # Each hop (the URL and any redirect) is checked and connected to at the checked address,
+        # so a hostname cannot pass the check and then resolve to an internal address.
+        response = await fetch_public_url(url, timeout=30, headers={"User-Agent": _USER_AGENT})
 
-            # Handle one redirect manually (SSRF-safe)
-            if response.status_code in (301, 302, 303, 307, 308):
-                location = response.headers.get("location", "")
-                if not location:
-                    return {"success": False, "error": "Redirect with no location header"}
-                redirect_url = location if location.startswith("http") else urljoin(url, location)
-                is_safe, err = await _is_url_safe(redirect_url)
-                if not is_safe:
-                    return {"success": False, "error": f"Redirect target blocked: {err}"}
-                response = await client.get(redirect_url)
+        if response.status_code != 200:
+            return {
+                "success": False,
+                "error": (
+                    f"HTTP {response.status_code}. Site may be blocking scrapers — try a direct product page URL."
+                ),
+            }
 
-            if response.status_code != 200:
-                return {
-                    "success": False,
-                    "error": (
-                        f"HTTP {response.status_code}. Site may be blocking scrapers — try a direct product page URL."
-                    ),
-                }
+        return response.text[:_MAX_CONTENT_BYTES]
 
-            return response.text[:_MAX_CONTENT_BYTES]
-
-    except httpx.TimeoutException:
+    except (httpx.TimeoutException, TimeoutError):
         return {
             "success": False,
             "error": "Request timed out. Try a direct product page URL.",

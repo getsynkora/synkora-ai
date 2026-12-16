@@ -86,6 +86,7 @@ def _row(**fields):
         "permissions": ["tenants:manage"],
         "is_active": True,
         "last_used_at": None,
+        "created_by": None,
         "created_at": datetime(2026, 11, 23, tzinfo=UTC),
         "agent_id": None,
     }

@@ -156,7 +156,7 @@ def _merge(existing: Any, incoming: Any, state: dict, top: bool = False) -> Any:
     return merged
 
 
-def merge_config_update(existing: dict | None, incoming: dict) -> dict:
+def merge_config_update(existing: dict | None, incoming: dict, *, has_external_credential: bool = False) -> dict:
     """Apply a client config replacement without letting it read, forge or redirect secrets.
 
     Masked (unchanged) secrets keep their stored value, `*_encrypted` ciphertext
@@ -166,9 +166,17 @@ def merge_config_update(existing: dict | None, incoming: dict) -> dict:
 
     Raises ConfigSecretError when an endpoint field (base_url, host, site, ...) changes while a
     stored secret is kept: the credential would otherwise be sent to the new destination.
+    `has_external_credential` says the owner also holds a credential outside the config (an OAuth
+    token on the row, a linked OAuth app or bot). That one cannot be re-entered in a config update,
+    so with it any endpoint change is refused.
     """
     state = {"kept_secret": False, "endpoint_changed": False}
     merged = _merge(existing or {}, incoming, state, top=True)
+    if state["endpoint_changed"] and has_external_credential:
+        raise ConfigSecretError(
+            "The connection endpoint cannot be changed while an OAuth connection or linked app is attached: "
+            "its token would be sent to the new host. Create a new data source for the new endpoint"
+        )
     if state["kept_secret"] and state["endpoint_changed"]:
         raise ConfigSecretError(
             "Changing the connection endpoint requires re-entering its credentials (secrets cannot be kept masked)"

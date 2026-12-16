@@ -31,6 +31,25 @@ from src.services.integrations.integration_config_service import IntegrationConf
 logger = logging.getLogger(__name__)
 
 
+def _paid_price_ids(data: dict) -> set[str]:
+    """The Paddle price ids a transaction paid for."""
+    ids: set[str] = set()
+    for item in data.get("items") or []:
+        for price_id in ((item.get("price") or {}).get("id"), item.get("price_id")):
+            if price_id:
+                ids.add(price_id)
+    return ids
+
+
+def _paid_at_least(data: dict, amount) -> bool:
+    """Whether a transaction's subtotal (before tax, in cents) covers an amount in dollars."""
+    totals = (data.get("details") or {}).get("totals") or {}
+    try:
+        return totals.get("currency_code") == "USD" and int(totals["subtotal"]) >= round(float(amount) * 100)
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
 class PaddleService:
     """Service for handling Paddle payment operations"""
 
@@ -644,30 +663,90 @@ class PaddleService:
         logger.info(f"Unhandled Paddle webhook event: {event_type}")
         return True  # Unhandled events are considered successful
 
+    async def _plan_for_paid_prices(self, data: dict) -> SubscriptionPlan | None:
+        """The plan whose Paddle price a transaction or subscription pays for."""
+        paid_price_ids = _paid_price_ids(data)
+        if not paid_price_ids:
+            return None
+        result = await self.db.execute(
+            select(SubscriptionPlan).filter(SubscriptionPlan.paddle_price_id.in_(paid_price_ids))
+        )
+        return result.scalar_one_or_none()
+
+    async def _subscription_row_for_event(
+        self, subscription_id: str | None, customer_id: str | None, claimed_tenant_id: str | None
+    ) -> tuple[TenantSubscription | None, UUID | None, bool]:
+        """Find the tenant subscription a Paddle event may change: ``(row, tenant_id, allowed)``.
+
+        custom_data is whatever the buyer's browser sent: a checkout opened with the public client token can
+        name any tenant. So the tenant is bound by what this server stored: the Paddle subscription id, or the
+        Paddle customer id that `get_or_create_customer` saves on the tenant's row before it opens a checkout.
+        custom_data.tenant_id only picks between rows that already share that customer (one owner, several
+        tenants). A tenant whose row is tied to another customer, or to none, is never touched.
+
+        ``(None, tenant_id, True)`` means the named tenant has no subscription row at all, so there is nothing
+        stored to check against and nothing existing to take over.
+        """
+        claimed: UUID | None = None
+        if claimed_tenant_id:
+            try:
+                claimed = UUID(str(claimed_tenant_id))
+            except ValueError:
+                return None, None, False
+
+        if subscription_id:
+            result = await self.db.execute(
+                select(TenantSubscription).filter(TenantSubscription.paddle_subscription_id == subscription_id)
+            )
+            row = result.scalar_one_or_none()
+            if row:
+                return row, row.tenant_id, True
+
+        if customer_id:
+            result = await self.db.execute(
+                select(TenantSubscription).filter(TenantSubscription.paddle_customer_id == customer_id)
+            )
+            rows = list(result.scalars().all())
+            if claimed:
+                for row in rows:
+                    if row.tenant_id == claimed:
+                        return row, claimed, True
+            elif len(rows) == 1:
+                return rows[0], rows[0].tenant_id, True
+            elif rows:
+                return None, None, False
+
+        if not claimed:
+            return None, None, False
+
+        result = await self.db.execute(select(TenantSubscription).filter(TenantSubscription.tenant_id == claimed))
+        if result.scalar_one_or_none():
+            return None, claimed, False
+        return None, claimed, True
+
     async def _handle_subscription_created(self, data: dict) -> bool:
         """Handle subscription.created event"""
         subscription_id = data.get("id")
         customer_id = data.get("customer_id")
-        custom_data = data.get("custom_data", {})
-        tenant_id_str = custom_data.get("tenant_id")
+        custom_data = data.get("custom_data") or {}
 
-        if not tenant_id_str:
-            # Try to find tenant by customer ID
-            result = await self.db.execute(
-                select(TenantSubscription).filter(TenantSubscription.paddle_customer_id == customer_id)
-            )
-            tenant_subscription = result.scalar_one_or_none()
-        else:
-            result = await self.db.execute(
-                select(TenantSubscription).filter(TenantSubscription.tenant_id == UUID(tenant_id_str))
-            )
-            tenant_subscription = result.scalar_one_or_none()
+        # The plan is the one this subscription pays for. Activating the row without setting it would let a
+        # tenant pay the cheapest price to bring a cancelled, dearer plan back to life.
+        plan = await self._plan_for_paid_prices(data)
+        if not plan:
+            logger.warning(f"No plan matches the price of Paddle subscription {subscription_id}")
+            return False
+
+        tenant_subscription, _, _ = await self._subscription_row_for_event(
+            subscription_id, customer_id, custom_data.get("tenant_id")
+        )
 
         if not tenant_subscription:
-            logger.warning(f"No tenant subscription found for Paddle subscription {subscription_id}")
+            logger.warning(f"No tenant subscription is tied to Paddle subscription {subscription_id}")
             return False
 
         # Update subscription record
+        tenant_subscription.plan_id = plan.id
         tenant_subscription.paddle_subscription_id = subscription_id
         tenant_subscription.paddle_customer_id = customer_id
         tenant_subscription.payment_provider = "paddle"
@@ -773,8 +852,6 @@ class PaddleService:
 
         if event_type == "credit_topup":
             topup_id = custom_data.get("topup_id")
-            credits_amount = int(custom_data.get("credits_amount", 0))
-            tenant_id = UUID(custom_data.get("tenant_id"))
 
             # Update topup status
             # Lock the topup row so concurrent / duplicate deliveries (e.g. checkout.session.completed and
@@ -787,6 +864,15 @@ class PaddleService:
             if topup and topup.status == TopupStatus.COMPLETED:
                 logger.info(f"Credit topup {topup_id} already completed; skipping duplicate webhook")
             elif topup:
+                # custom_data is whatever the buyer's browser sent: a checkout opened with the public client token
+                # can name any top-up and any number of credits. The credits and the tenant come from our own
+                # row, and the payment must cover that row's price.
+                if not _paid_at_least(data, topup.amount):
+                    logger.warning(f"Paddle transaction {transaction_id} does not cover credit topup {topup_id}")
+                    return False
+                tenant_id = topup.tenant_id
+                credits_amount = topup.credits
+
                 # Marked COMPLETED in the same transaction add_credits commits.
                 topup.status = TopupStatus.COMPLETED
                 topup.paddle_transaction_id = transaction_id
@@ -804,23 +890,29 @@ class PaddleService:
 
         elif event_type in ["subscription", "subscription_upgrade"]:
             # Handle subscription creation/upgrade from transaction
-            tenant_id = UUID(custom_data.get("tenant_id"))
-            plan_id = UUID(custom_data.get("plan_id"))
             # subscription_id is directly in data, not nested
             subscription_id = data.get("subscription_id")
             customer_id = data.get("customer_id")
 
-            # Get the plan
-            result = await self.db.execute(select(SubscriptionPlan).filter(SubscriptionPlan.id == plan_id))
-            plan = result.scalar_one_or_none()
-
+            # The plan is the one whose price was paid. custom_data.plan_id is whatever the buyer's browser sent:
+            # a checkout opened with the public client token could pay the cheapest price and name the dearest plan.
+            plan = await self._plan_for_paid_prices(data)
             if not plan:
-                logger.warning(f"Plan {plan_id} not found for transaction {transaction_id}")
+                logger.warning(f"No plan matches the price paid in Paddle transaction {transaction_id}")
                 return False
+            plan_id = plan.id
 
-            # Check if tenant already has a subscription
-            result = await self.db.execute(select(TenantSubscription).filter(TenantSubscription.tenant_id == tenant_id))
-            tenant_subscription = result.scalar_one_or_none()
+            # The tenant comes from what this server stored, not from custom_data: otherwise a buyer could pay
+            # for a cheap plan in another tenant's name, replacing that tenant's plan and taking over its
+            # subscription (and then cancel it).
+            tenant_subscription, tenant_id, allowed = await self._subscription_row_for_event(
+                subscription_id, customer_id, custom_data.get("tenant_id")
+            )
+            if not allowed:
+                logger.warning(
+                    f"Paddle transaction {transaction_id} (customer {customer_id}) is not tied to the tenant it names"
+                )
+                return False
 
             # Only a checkout or a recurring renewal starts a new period. A proration charge for a plan change
             # ("subscription_update") or a one-off charge must not reset allowances or grant another month.

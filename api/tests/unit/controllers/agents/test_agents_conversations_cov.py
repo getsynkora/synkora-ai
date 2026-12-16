@@ -121,11 +121,18 @@ class TestListConversations:
         client, db, tenant_id, _ = ctx
         conv = MagicMock()
         conv.to_dict.return_value = {"id": CONV_ID, "source": "slack"}
-        db.execute = AsyncMock(side_effect=[_result(MagicMock(tenant_id=tenant_id)), _result(items=[conv])])
+        # agent lookup, the caller's membership (an admin sees the whole channel inbox), then the conversations
+        db.execute = AsyncMock(
+            side_effect=[
+                _result(MagicMock(tenant_id=tenant_id)),
+                _result(MagicMock(is_admin=True)),
+                _result(items=[conv]),
+            ]
+        )
         resp = client.get(self.URL, params={"source": "slack", "limit": 5})
         assert resp.status_code == 200
         assert resp.json()["data"]["conversations"] == [{"id": CONV_ID, "source": "slack"}]
-        stmt = str(db.execute.await_args_list[1].args[0])
+        stmt = str(db.execute.await_args_list[2].args[0])
         assert "conversations.source" in stmt
         assert "account_id" not in stmt.split("WHERE")[1]
 

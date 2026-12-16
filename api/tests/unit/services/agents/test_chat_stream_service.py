@@ -650,8 +650,12 @@ class TestStreamAgentResponse:
         conversation_id = str(uuid4())
         conversation = Mock()
         conversation.account_id = None
-        conversation.agent_id = None
-        mock_db.execute.return_value = Mock(scalar_one_or_none=Mock(return_value=conversation))
+        conversation.agent_id = uuid4()
+        # the same result answers the lookup of the agent being run: it is the conversation's agent
+        mock_db.execute.return_value = Mock(
+            scalar_one_or_none=Mock(return_value=conversation),
+            first=Mock(return_value=Mock(id=conversation.agent_id, created_by=None)),
+        )
 
         history = [{"role": "user", "content": "hi", "page_context": {"entity_id": "usr_1"}}]
 
@@ -692,8 +696,12 @@ class TestStreamAgentResponse:
         conversation_id = str(uuid4())
         conversation = Mock()
         conversation.account_id = None
-        conversation.agent_id = None
-        mock_db.execute.return_value = Mock(scalar_one_or_none=Mock(return_value=conversation))
+        conversation.agent_id = uuid4()
+        # the same result answers the lookup of the agent being run: it is the conversation's agent
+        mock_db.execute.return_value = Mock(
+            scalar_one_or_none=Mock(return_value=conversation),
+            first=Mock(return_value=Mock(id=conversation.agent_id, created_by=None)),
+        )
 
         history = [{"role": "user", "content": "hi", "page_context": {"entity_id": "usr_2"}}]
 

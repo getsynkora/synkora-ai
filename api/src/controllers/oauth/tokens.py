@@ -13,9 +13,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from ...core.database import get_async_db
-from ...middleware.auth_middleware import get_current_account, get_current_tenant_id, get_optional_account
+from ...middleware.auth_middleware import (
+    get_current_account,
+    get_current_tenant_id,
+    get_optional_account,
+    require_role,
+)
 from ...models.oauth_app import OAuthApp
-from ...models.tenant import Account
+from ...models.tenant import Account, AccountRole
 from ...models.user_oauth_token import UserOAuthToken
 from .base import (
     SaveUserApiTokenRequest,
@@ -323,9 +328,10 @@ async def toggle_platform_app(
     enabled: bool = Query(..., description="Enable or disable the platform app"),
     tenant_id: uuid.UUID = Depends(get_current_tenant_id),
     db: AsyncSession = Depends(get_async_db),
+    _: None = Depends(require_role(AccountRole.ADMIN)),
 ):
     """
-    Enable or disable a platform OAuth app for the current tenant.
+    Enable or disable a platform OAuth app for the current tenant. Tenant-wide setting: admins only.
 
     When disabled, the platform app won't appear in the tenant's available apps
     and won't be used as a fallback.

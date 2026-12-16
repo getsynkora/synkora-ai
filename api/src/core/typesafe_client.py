@@ -16,6 +16,9 @@ logger = logging.getLogger(__name__)
 _VALID_TYPES = {"noul", "choice", "score"}
 
 
+_VENDOR_BASE_URL = "https://api.typesafe.ai/v1"
+
+
 def _normalize_question(q: dict[str, Any]) -> dict[str, Any]:
     """
     Convert the simplified LLM-friendly question format to TypeSafe wire format.
@@ -111,17 +114,19 @@ class TypeSafeClient:
         }
 
         try:
-            async with httpx.AsyncClient(timeout=30.0) as client:
-                resp = await client.post(
-                    f"{self._base_url}/systemone",
-                    json=payload,
-                    headers={
-                        "Authorization": f"Bearer {self._api_key}",
-                        "Content-Type": "application/json",
-                    },
-                )
-                resp.raise_for_status()
-                return resp.json()
+            url = f"{self._base_url}/systemone"
+            headers = {"Authorization": f"Bearer {self._api_key}", "Content-Type": "application/json"}
+            if self._base_url == _VENDOR_BASE_URL:
+                async with httpx.AsyncClient(timeout=30.0) as client:
+                    resp = await client.post(url, json=payload, headers=headers)
+            else:
+                # A base URL the tenant typed in: public addresses only, pinned, no redirects
+                from src.services.agents.internal_tools.outbound_http import checked_base_url, guarded_request
+
+                checked_base_url(self._base_url, "TypeSafe base_url")
+                resp = await guarded_request("POST", url, headers=headers, json=payload)
+            resp.raise_for_status()
+            return resp.json()
 
         except httpx.HTTPStatusError as exc:
             logger.warning("TypeSafe API HTTP error %s: %s", exc.response.status_code, exc.response.text[:200])

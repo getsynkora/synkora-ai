@@ -11,14 +11,47 @@ import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
+from src.core.database import get_async_db
 from src.middleware.auth_middleware import get_current_account, get_current_tenant_id
+from src.models import AccountRole
+from src.models.agent import Agent
 from src.models.tenant import Account
 from src.services.agents.execution_registry import execution_registry
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
+
+
+async def _visible_agent_ids(account: Account, tenant_id: uuid.UUID, db: AsyncSession) -> set[str] | None:
+    """
+    Agents whose executions this account may watch; None means every agent of the tenant.
+
+    An execution carries what users and customers wrote and every tool call. Like the conversation and Lens
+    session routes, that is for tenant admins and the agent's creator: another member must not read here the
+    conversations those routes refuse them.
+    """
+    from src.services.auth_service import AuthService
+
+    if await AuthService.check_permission(db, account.id, tenant_id, AccountRole.ADMIN):
+        return None
+    result = await db.execute(select(Agent.id).where(Agent.tenant_id == tenant_id, Agent.created_by == account.id))
+    return {str(agent_id) for agent_id in result.scalars().all()}
+
+
+def _can_see(execution: dict, visible_agent_ids: set[str] | None) -> bool:
+    return visible_agent_ids is None or str(execution.get("agent_id") or "") in visible_agent_ids
+
+
+async def _get_visible_execution(execution_id: str, account: Account, tenant_id: uuid.UUID, db: AsyncSession) -> dict:
+    """The execution, or 404 when it does not exist or belongs to an agent the caller may not watch."""
+    data = await execution_registry.get_execution(tenant_id, execution_id)
+    if not data or not _can_see(data, await _visible_agent_ids(account, tenant_id, db)):
+        raise HTTPException(status_code=404, detail="Execution not found")
+    return data
 
 
 @router.get("/live-lab/executions")
@@ -28,15 +61,19 @@ async def list_executions(
     offset: int = Query(0, ge=0),
     tenant_id: uuid.UUID = Depends(get_current_tenant_id),
     current_account: Account = Depends(get_current_account),
+    db: AsyncSession = Depends(get_async_db),
 ):
-    """List active and/or recent executions for the tenant."""
+    """List active and/or recent executions the caller may watch."""
+    visible = await _visible_agent_ids(current_account, tenant_id, db)
     result = {}
 
     if status in ("all", "active"):
-        result["active"] = await execution_registry.list_active(tenant_id)
+        active = await execution_registry.list_active(tenant_id)
+        result["active"] = [e for e in active if _can_see(e, visible)]
 
     if status in ("all", "recent"):
-        result["recent"] = await execution_registry.list_recent(tenant_id, limit=limit, offset=offset)
+        recent = await execution_registry.list_recent(tenant_id, limit=limit, offset=offset)
+        result["recent"] = [e for e in recent if _can_see(e, visible)]
 
     return result
 
@@ -46,11 +83,10 @@ async def get_execution(
     execution_id: str,
     tenant_id: uuid.UUID = Depends(get_current_tenant_id),
     current_account: Account = Depends(get_current_account),
+    db: AsyncSession = Depends(get_async_db),
 ):
     """Get execution details including full event history."""
-    data = await execution_registry.get_execution(tenant_id, execution_id)
-    if not data:
-        raise HTTPException(status_code=404, detail="Execution not found")
+    data = await _get_visible_execution(execution_id, current_account, tenant_id, db)
 
     events = await execution_registry.get_events(execution_id)
     data["events"] = events
@@ -62,6 +98,7 @@ async def stream_execution(
     execution_id: str,
     tenant_id: uuid.UUID = Depends(get_current_tenant_id),
     current_account: Account = Depends(get_current_account),
+    db: AsyncSession = Depends(get_async_db),
 ):
     """
     SSE stream for observing a specific execution in real-time.
@@ -69,9 +106,7 @@ async def stream_execution(
     For running executions: polls Redis events and streams them as they arrive.
     For completed executions: replays all stored events then closes.
     """
-    data = await execution_registry.get_execution(tenant_id, execution_id)
-    if not data:
-        raise HTTPException(status_code=404, detail="Execution not found")
+    data = await _get_visible_execution(execution_id, current_account, tenant_id, db)
 
     async def event_stream():
         last_index = 0

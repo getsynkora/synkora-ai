@@ -13,6 +13,8 @@ from urllib.parse import urlparse
 import httpx
 from bs4 import BeautifulSoup
 
+from .outbound_http import checked_base_url, guarded_request
+
 MAILISK_DEFAULT_BASE_URL = "https://api.mailisk.com"
 MAILISK_DEFAULT_DOMAIN_SUFFIX = ".mailisk.net"
 MAILISK_EMAIL_LIMIT_MIN = 1
@@ -106,16 +108,24 @@ async def _mailisk_get(
 ) -> dict[str, Any]:
     """Execute a GET request against the Mailisk REST API."""
     headers = {"Accept": "application/json", "X-Api-Key": config.api_key}
-    async with httpx.AsyncClient(base_url=config.base_url.rstrip("/"), headers=headers, timeout=timeout_s) as client:
-        try:
-            response = await client.get(path, params=params)
-            response.raise_for_status()
-            return response.json()
-        except httpx.TimeoutException as exc:
-            raise ValueError("Timed out waiting for Mailisk response") from exc
-        except httpx.HTTPStatusError as exc:
-            message = _extract_response_error(exc.response)
-            raise ValueError(message) from exc
+    base_url = checked_base_url(config.base_url or MAILISK_DEFAULT_BASE_URL, "Mailisk base URL")
+    try:
+        if base_url == MAILISK_DEFAULT_BASE_URL.rstrip("/"):
+            async with httpx.AsyncClient(base_url=base_url, headers=headers, timeout=timeout_s) as client:
+                response = await client.get(path, params=params)
+        else:
+            # A base URL set on the tenant's integration must not be a way to reach internal
+            # services (and read their error text) from the platform's network.
+            response = await guarded_request(
+                "GET", f"{base_url}/{path.lstrip('/')}", headers=headers, params=params, timeout=timeout_s
+            )
+        response.raise_for_status()
+        return response.json()
+    except (httpx.TimeoutException, TimeoutError) as exc:
+        raise ValueError("Timed out waiting for Mailisk response") from exc
+    except httpx.HTTPStatusError as exc:
+        message = _extract_response_error(exc.response)
+        raise ValueError(message) from exc
 
 
 async def _resolve_mailisk_oauth_app(runtime_context: Any, tool_name: str) -> dict[str, Any]:

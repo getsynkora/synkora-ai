@@ -21,6 +21,7 @@ from ...models.oauth_app import OAuthApp
 from ...models.tenant import Account
 from ...models.user_oauth_token import UserOAuthToken
 from ...services.agents.security import decrypt_value, encrypt_value
+from ...services.oauth.endpoint_guard import provider_config
 from ...services.security.oauth_state_service import create_oauth_state, get_oauth_state
 from .base import (
     _authorize_oauth_connection,
@@ -86,9 +87,7 @@ async def gitlab_authorize(
         redirect_uri = oauth_app.redirect_uri
 
         # Get GitLab instance URL from config (for self-hosted support)
-        gitlab_base_url = (
-            oauth_app.config.get("base_url", "https://gitlab.com") if oauth_app.config else "https://gitlab.com"
-        )
+        gitlab_base_url = (await provider_config(db, oauth_app)).get("base_url") or "https://gitlab.com"
 
         # Initialize OAuth client
         from ...services.oauth.gitlab_oauth import GitLabOAuth
@@ -163,9 +162,7 @@ async def gitlab_callback(
         redirect_uri = oauth_app.redirect_uri
 
         # Get GitLab instance URL from config
-        gitlab_base_url = (
-            oauth_app.config.get("base_url", "https://gitlab.com") if oauth_app.config else "https://gitlab.com"
-        )
+        gitlab_base_url = (await provider_config(db, oauth_app)).get("base_url") or "https://gitlab.com"
 
         # Initialize OAuth client
         from ...services.oauth.gitlab_oauth import GitLabOAuth
@@ -320,51 +317,54 @@ async def list_gitlab_projects(
                 raise HTTPException(status_code=500, detail="Failed to decrypt access token")
 
         # Get GitLab instance URL from config
-        gitlab_base_url = (
-            oauth_app.config.get("base_url", "https://gitlab.com") if oauth_app.config else "https://gitlab.com"
-        )
-        api_url = f"{gitlab_base_url.rstrip('/')}/api/v4"
-
-        # Fetch projects from GitLab API
-        import aiohttp
-
+        gitlab_base_url = (await provider_config(db, oauth_app)).get("base_url") or "https://gitlab.com"
         # GitLab uses PRIVATE-TOKEN header for PAT, Authorization header for OAuth
         if oauth_app.auth_method == "api_token":
             headers = {"PRIVATE-TOKEN": access_token}
         else:
             headers = {"Authorization": f"Bearer {access_token}"}
 
-        async with aiohttp.ClientSession() as session:
-            # Get user's projects (membership=true returns projects the user is a member of)
-            async with session.get(
-                f"{api_url}/projects",
-                headers=headers,
-                params={"per_page": 100, "order_by": "last_activity_at", "sort": "desc", "membership": "true"},
-            ) as response:
-                if response.status != 200:
-                    error_text = await response.text()
-                    raise HTTPException(status_code=response.status, detail=f"GitLab API error: {error_text}")
+        # The instance URL is tenant-supplied, so the call goes through the guarded GitLab client
+        # (no internal addresses, pinned DNS, no redirects) like every other GitLab request.
+        from urllib.parse import urlencode
 
-                projects = await response.json()
+        from ...services.oauth.gitlab_oauth import GitLabOAuth
 
-                # Transform to our format
-                project_list = [
-                    {
-                        "id": project["id"],
-                        "full_name": project["path_with_namespace"],
-                        "name": project["name"],
-                        "owner": project["namespace"]["name"] if project.get("namespace") else None,
-                        "description": project.get("description"),
-                        "private": project.get("visibility") == "private",
-                        "url": project["web_url"],
-                        "default_branch": project.get("default_branch", "main"),
-                        "has_wiki": project.get("wiki_enabled", False),
-                        "updated_at": project.get("last_activity_at"),
-                    }
-                    for project in projects
-                ]
+        # membership=true returns projects the user is a member of
+        query = urlencode({"per_page": 100, "order_by": "last_activity_at", "sort": "desc", "membership": "true"})
+        gitlab = GitLabOAuth(client_id="", client_secret="", redirect_uri="", base_url=gitlab_base_url)
+        try:
+            response = await gitlab._request("GET", f"{gitlab.base_url}/api/v4/projects?{query}", headers=headers)
+        except Exception as e:
+            logger.warning(f"GitLab projects request for app {oauth_app_id} failed: {type(e).__name__}")
+            raise HTTPException(status_code=502, detail="Could not reach the GitLab instance") from None
 
-                return {"projects": project_list, "count": len(project_list)}
+        if response.status_code != 200:
+            # The upstream body is never echoed: it would turn this route into a way to read other hosts.
+            raise HTTPException(status_code=502, detail=f"GitLab API returned status {response.status_code}")
+
+        projects = response.json()
+        if not isinstance(projects, list):
+            raise HTTPException(status_code=502, detail="Unexpected response from the GitLab instance")
+
+        # Transform to our format
+        project_list = [
+            {
+                "id": project["id"],
+                "full_name": project["path_with_namespace"],
+                "name": project["name"],
+                "owner": project["namespace"]["name"] if project.get("namespace") else None,
+                "description": project.get("description"),
+                "private": project.get("visibility") == "private",
+                "url": project["web_url"],
+                "default_branch": project.get("default_branch", "main"),
+                "has_wiki": project.get("wiki_enabled", False),
+                "updated_at": project.get("last_activity_at"),
+            }
+            for project in projects
+        ]
+
+        return {"projects": project_list, "count": len(project_list)}
 
     except HTTPException:
         raise

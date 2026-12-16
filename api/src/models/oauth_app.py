@@ -17,6 +17,48 @@ from sqlalchemy.orm import relationship
 
 from ..core.database import Base
 
+# Config values that are secrets (e.g. the Recall webhook signing secret). They are needed server-side
+# only, so API responses carry this placeholder instead of the value.
+CONFIG_SECRET_MASK = "********"
+_SECRET_CONFIG_KEY_SUFFIXES = ("secret", "password", "api_key", "private_key", "_token")
+
+
+def is_secret_config_key(key) -> bool:
+    return isinstance(key, str) and key.lower().endswith(_SECRET_CONFIG_KEY_SUFFIXES)
+
+
+def mask_config(config):
+    """Copy of an app config that is safe to return: secret values replaced by a placeholder."""
+    if not isinstance(config, dict):
+        return config
+    masked = {}
+    for key, value in config.items():
+        if is_secret_config_key(key) and value:
+            masked[key] = CONFIG_SECRET_MASK
+        elif isinstance(value, dict):
+            masked[key] = mask_config(value)
+        else:
+            masked[key] = value
+    return masked
+
+
+def merge_masked_config(new_config, existing_config):
+    """Config to store when a client sends back what it was shown: placeholders keep the stored secret."""
+    if not isinstance(new_config, dict):
+        return new_config
+    existing = existing_config if isinstance(existing_config, dict) else {}
+    merged = {}
+    for key, value in new_config.items():
+        if is_secret_config_key(key) and isinstance(value, str) and value.startswith(CONFIG_SECRET_MASK):
+            # Never store the placeholder itself as the secret.
+            if existing.get(key):
+                merged[key] = existing[key]
+        elif isinstance(value, dict):
+            merged[key] = merge_masked_config(value, existing.get(key))
+        else:
+            merged[key] = value
+    return merged
+
 
 class OAuthApp(Base):
     """OAuth Application configuration."""
@@ -92,7 +134,7 @@ class OAuthApp(Base):
             "tags": self.tags or [],
             "is_internal_tool": self.is_internal_tool,
             "description": self.description,
-            "config": self.config,
+            "config": mask_config(self.config),
             "created_at": self.created_at.isoformat() if self.created_at else None,
             "updated_at": self.updated_at.isoformat() if self.updated_at else None,
         }

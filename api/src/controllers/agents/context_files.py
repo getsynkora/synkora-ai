@@ -167,15 +167,11 @@ async def list_context_files(
         List of context files
     """
     try:
-        from sqlalchemy import or_
-
         from src.models.agent_context_file import AgentContextFile
 
-        # SECURITY: Single OR query to prevent timing attacks
-        # Checks: (agent belongs to tenant) OR (agent is public)
-        result = await db.execute(
-            select(Agent).filter(Agent.slug == agent_slug, or_(Agent.tenant_id == tenant_id, Agent.is_public.is_(True)))
-        )
+        # Own tenant only: a public agent can be run by others, but its file names and the content preview
+        # in each description stay with the owner.
+        result = await db.execute(select(Agent).filter(Agent.slug == agent_slug, Agent.tenant_id == tenant_id))
         agent = result.scalar_one_or_none()
 
         if not agent:

@@ -14,12 +14,17 @@ import uuid
 from datetime import UTC, datetime, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.database import get_async_db
-from src.middleware.auth_middleware import get_current_account, get_current_tenant_id, require_unpinned_session
+from src.middleware.auth_middleware import (
+    get_current_account,
+    get_current_tenant_id,
+    get_token_payload,
+    require_unpinned_session,
+)
 from src.models.erasure_request import ErasureRequest
 from src.models.tenant import Account, AccountRole
 
@@ -89,6 +94,13 @@ async def request_data_export(
 # ---------------------------------------------------------------------------
 
 
+class ErasureConfirmation(BaseModel):
+    """Re-authentication for erasing the account: the current password, or a TOTP / backup code."""
+
+    password: str | None = Field(None, max_length=128)
+    code: str | None = Field(None, max_length=64)
+
+
 class ErasureRequestResponse(BaseModel):
     """Response body for erasure request endpoints."""
 
@@ -114,20 +126,49 @@ class ErasureRequestResponse(BaseModel):
     summary="Request erasure of own account data (GDPR Article 17)",
 )
 async def request_erasure(
+    confirmation: ErasureConfirmation | None = None,
     current_account: Account = Depends(get_current_account),
     tenant_id: uuid.UUID = Depends(get_current_tenant_id),
     db: AsyncSession = Depends(get_async_db),
+    token_payload: dict = Depends(get_token_payload),
 ) -> ErasureRequestResponse:
     """
     Dispatch a background task to hard-delete all personal data for the
     authenticated account within the current tenant.
 
+    Requires re-authentication: the current password, or a TOTP / backup code. An account
+    with neither must have signed in during the last 10 minutes.
+
     Rate limited to one request per 24 hours.  Returns 202 Accepted with the
     erasure request record.
     """
+    from src.services.auth_service import AuthService
+    from src.services.session_service import SessionService
     from src.tasks.gdpr_tasks import erase_account_data
 
     account_id = current_account.id
+
+    # SECURITY: erasure cannot be undone, so a stolen access token alone must not be able to
+    # destroy the account. Attempts are counted per account so the password cannot be guessed here.
+    await AuthService.register_credential_attempt(account_id, "reauth")
+    if not await AuthService.verify_reauthentication(
+        db,
+        current_account,
+        password=confirmation.password if confirmation else None,
+        code=confirmation.code if confirmation else None,
+        session_is_fresh=SessionService.is_fresh_session(account_id, token_payload.get("fid")),
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={
+                "code": "reauthentication_required",
+                "message": (
+                    "Confirm with your current password or a two-factor code to erase your data. "
+                    "If your account has neither, sign out, sign in again and retry within 10 minutes."
+                ),
+            },
+        )
+    await AuthService.clear_credential_attempts(account_id, "reauth")
 
     # ------------------------------------------------------------------
     # Rate-limit: reject if a request was already submitted in the last 24 h

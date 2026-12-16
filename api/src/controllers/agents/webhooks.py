@@ -78,6 +78,21 @@ class WebhookRateLimiter:
 webhook_rate_limiter = WebhookRateLimiter()
 
 
+async def _webhook_for_caller(webhook, account, tenant_id, db: AsyncSession) -> "WebhookResponse":
+    """
+    A webhook as the caller may see it.
+
+    The URL carries the token that triggers agent runs, and for providers without signature checking it is the
+    only credential. Creating and changing a webhook needs an admin, so only an admin gets the URL and config back.
+    """
+    from src.services.auth_service import AuthService
+
+    response = WebhookResponse.model_validate(webhook)
+    if await AuthService.check_permission(db, account.id, tenant_id, AccountRole.ADMIN):
+        return response
+    return response.model_copy(update={"webhook_url": "", "config": None})
+
+
 # Schemas
 class WebhookCreate(BaseModel):
     name: str = Field(..., description="Webhook name")
@@ -206,7 +221,7 @@ async def list_webhooks(
     result = await db.execute(select(AgentWebhook).filter(AgentWebhook.agent_id == agent.id))
     webhooks = result.scalars().all()
 
-    return [WebhookResponse.model_validate(w) for w in webhooks]
+    return [await _webhook_for_caller(w, account, tenant_id, db) for w in webhooks]
 
 
 @router.get("/{agent_slug}/webhooks/{webhook_id}", response_model=WebhookResponse)
@@ -232,7 +247,7 @@ async def get_webhook(
     if not webhook:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Webhook not found")
 
-    return WebhookResponse.model_validate(webhook)
+    return await _webhook_for_caller(webhook, account, tenant_id, db)
 
 
 @router.patch(

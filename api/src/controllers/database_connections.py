@@ -18,10 +18,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.database import get_async_db
 from src.core.errors import safe_error_message
-from src.middleware.auth_middleware import get_current_account, get_current_tenant_id
-from src.models import Account
+from src.middleware.auth_middleware import get_current_account, get_current_tenant_id, require_role
+from src.models import Account, AccountRole
 from src.models.database_connection import DatabaseConnection, DatabaseConnectionType
 from src.schemas.base import StrictModel
+from src.services.data_sources.config_secrets import SECRET_MASK
 from src.services.database import (
     BigQueryConnector,
     ClickHouseConnector,
@@ -43,6 +44,10 @@ from src.services.security.url_validator import check_database_target
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/v1/database-connections", tags=["database-connections"])
+
+# Database connections hold credentials and decide where they are sent: managing and dialling them is an
+# admin action, like attaching one to an agent. Members can still list them.
+_require_admin = require_role(AccountRole.ADMIN)
 
 
 async def _audit_log(
@@ -118,6 +123,33 @@ async def validate_connection_target(db_type: DatabaseConnectionType, host: str 
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=error)
 
 
+# Connection types that keep a credential in `username` (the Datadog application key).
+_SECRET_USERNAME_TYPES = frozenset({"DATADOG"})
+
+# connection_params that choose where the connector connects.
+_ENDPOINT_PARAM_KEYS = frozenset({"account", "host", "url", "endpoint", "base_url", "site"})
+
+
+def _public_username(connection: "DatabaseConnection") -> str | None:
+    """Username for API responses: masked when the field holds a credential rather than a login name."""
+    if not connection.username:
+        return None
+    kind = str(getattr(connection.database_type, "value", connection.database_type)).upper().rsplit(".", 1)[-1]
+    return SECRET_MASK if kind in _SECRET_USERNAME_TYPES else connection.username
+
+
+def _endpoint_changed(connection: "DatabaseConnection", update: "DatabaseConnectionUpdate") -> bool:
+    """Whether an update would send the connection's stored credentials to a different endpoint."""
+    if update.host is not None and update.host.strip() != (connection.host or "").strip():
+        return True
+    if update.port is not None and update.port != (connection.port or 0):
+        return True
+    if update.connection_params:
+        stored = connection.get_safe_connection_params()
+        return any(k in _ENDPOINT_PARAM_KEYS and stored.get(k) != v for k, v in update.connection_params.items())
+    return False
+
+
 # Request/Response Models
 class DatabaseConnectionCreate(StrictModel):
     """Request model for creating a database connection."""
@@ -189,7 +221,12 @@ class ConnectionTestResponse(BaseModel):
     details: dict[str, Any] | None = None
 
 
-@router.post("", response_model=DatabaseConnectionResponse, status_code=status.HTTP_201_CREATED)
+@router.post(
+    "",
+    response_model=DatabaseConnectionResponse,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(_require_admin)],
+)
 async def create_database_connection(
     connection_data: DatabaseConnectionCreate,
     db: AsyncSession = Depends(get_async_db),
@@ -351,7 +388,7 @@ async def create_database_connection(
             host=connection.host if connection.host else None,
             port=connection.port if connection.port else None,
             database=connection.database_name if connection.database_name else None,
-            username=connection.username if connection.username else None,
+            username=_public_username(connection),
             database_path=connection.database_path,
             connection_params=connection.get_safe_connection_params(),
             status=connection.status,
@@ -421,7 +458,7 @@ async def list_database_connections(
                 host=conn.host if conn.host else None,
                 port=conn.port if conn.port else None,
                 database=conn.database_name if conn.database_name else None,
-                username=conn.username if conn.username else None,
+                username=_public_username(conn),
                 database_path=conn.database_path,
                 connection_params=conn.get_safe_connection_params(),
                 status=conn.status,
@@ -481,7 +518,7 @@ async def get_database_connection(
             host=connection.host if connection.host else None,
             port=connection.port if connection.port else None,
             database=connection.database_name if connection.database_name else None,
-            username=connection.username if connection.username else None,
+            username=_public_username(connection),
             database_path=connection.database_path,
             connection_params=connection.get_safe_connection_params(),
             status=connection.status,
@@ -499,7 +536,7 @@ async def get_database_connection(
         )
 
 
-@router.put("/{connection_id}", response_model=DatabaseConnectionResponse)
+@router.put("/{connection_id}", response_model=DatabaseConnectionResponse, dependencies=[Depends(_require_admin)])
 async def update_database_connection(
     connection_id: UUID,
     connection_data: DatabaseConnectionUpdate,
@@ -531,6 +568,15 @@ async def update_database_connection(
         if not connection:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Database connection not found")
 
+        # A stored password is only ever sent to the endpoint it was entered for. Without this, anyone able to
+        # edit the connection could repoint it at their own server and have the password delivered there.
+        if _endpoint_changed(connection, connection_data) and connection.password_encrypted:
+            if not connection_data.password:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Changing the host or port requires re-entering the password",
+                )
+
         if connection_data.host is not None or connection_data.port is not None:
             await validate_connection_target(
                 connection.database_type,
@@ -547,7 +593,8 @@ async def update_database_connection(
             connection.port = connection_data.port
         if connection_data.database is not None:
             connection.database_name = connection_data.database
-        if connection_data.username is not None:
+        # The masked value is what responses show for a secret username: sending it back keeps the stored one.
+        if connection_data.username is not None and connection_data.username != SECRET_MASK:
             connection.username = connection_data.username
         if connection_data.password is not None:
             connection.set_password(connection_data.password)
@@ -597,7 +644,7 @@ async def update_database_connection(
             host=connection.host if connection.host else None,
             port=connection.port if connection.port else None,
             database=connection.database_name if connection.database_name else None,
-            username=connection.username if connection.username else None,
+            username=_public_username(connection),
             database_path=connection.database_path,
             connection_params=connection.get_safe_connection_params(),
             status=connection.status,
@@ -616,7 +663,7 @@ async def update_database_connection(
         )
 
 
-@router.post("/test", response_model=ConnectionTestResponse)
+@router.post("/test", response_model=ConnectionTestResponse, dependencies=[Depends(_require_admin)])
 async def test_database_connection(
     connection_data: DatabaseConnectionCreate,
     db: AsyncSession = Depends(get_async_db),
@@ -743,7 +790,7 @@ async def test_database_connection(
         )
 
 
-@router.post("/{connection_id}/test", response_model=ConnectionTestResponse)
+@router.post("/{connection_id}/test", response_model=ConnectionTestResponse, dependencies=[Depends(_require_admin)])
 async def test_existing_database_connection(
     connection_id: UUID,
     db: AsyncSession = Depends(get_async_db),
@@ -816,7 +863,7 @@ async def test_existing_database_connection(
         )
 
 
-@router.delete("/{connection_id}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete("/{connection_id}", status_code=status.HTTP_204_NO_CONTENT, dependencies=[Depends(_require_admin)])
 async def delete_database_connection(
     connection_id: UUID,
     db: AsyncSession = Depends(get_async_db),

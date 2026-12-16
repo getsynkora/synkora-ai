@@ -194,7 +194,8 @@ class TestTesting:
         email.test_connection.assert_not_awaited()
 
     def test_active_config_uses_account_email_by_default(self, ctx):
-        client, tenant_id, account, _, _, email = ctx
+        client, tenant_id, account, service, _, email = ctx
+        service.get_active_config.return_value = _config(tenant_id)
         email.test_connection.return_value = {"success": True, "message": "sent"}
 
         response = client.post(f"{BASE}/test", json={})
@@ -204,7 +205,8 @@ class TestTesting:
         email.test_connection.assert_awaited_once_with(tenant_id=tenant_id, test_email=account.email)
 
     def test_active_config_uses_supplied_email(self, ctx):
-        client, tenant_id, _, _, _, email = ctx
+        client, tenant_id, _, service, _, email = ctx
+        service.get_active_config.return_value = _config(tenant_id)
         email.test_connection.return_value = {"success": False, "message": "refused"}
 
         response = client.post(f"{BASE}/test", json={"test_email": "qa@example.com"})
