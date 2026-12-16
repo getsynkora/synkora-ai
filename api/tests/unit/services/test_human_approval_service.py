@@ -217,3 +217,16 @@ class TestHandleReplyUpdatesSlackMessage:
 
         assert status == "approved"
         service._update_slack_message.assert_awaited_once_with(approval)
+
+
+def test_the_status_column_sends_the_values_the_database_holds():
+    """The database enum is lowercase; sending the member names made every query on the column fail."""
+    from sqlalchemy import select
+    from sqlalchemy.dialects import postgresql
+
+    from src.models.agent_approval import AgentApprovalRequest, ApprovalStatus
+
+    assert AgentApprovalRequest.__table__.c.status.type.enums == [status.value for status in ApprovalStatus]
+    query = select(AgentApprovalRequest.id).where(AgentApprovalRequest.status == ApprovalStatus.PENDING)
+    sql = str(query.compile(dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}))
+    assert "status = 'pending'" in sql

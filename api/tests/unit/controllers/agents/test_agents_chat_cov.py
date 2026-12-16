@@ -191,6 +191,22 @@ class TestChatStreamPreflight:
         assert kwargs["tenant_id"] == tenant_id
         db.close.assert_awaited_once()
 
+    def test_a_failed_approval_check_does_not_break_the_checks_after_it(self, ctx, hitl):
+        """A failed query aborts the session's transaction; it is cleared so the agent load still works."""
+        client, db, *_ = ctx
+        order = []
+        hitl.side_effect = RuntimeError("approval lookup failed")
+        db.rollback = AsyncMock(side_effect=lambda: order.append("rollback"))
+
+        async def agent_load(*_args, **_kwargs):
+            order.append("agent load")
+            raise RuntimeError("stop here")
+
+        db.execute = agent_load
+        resp = client.post("/chat/stream", json=self.BODY)
+        assert resp.status_code == 200
+        assert order[:2] == ["rollback", "agent load"]
+
     def test_invalid_llm_config_id_gives_no_llm_config_error(self, ctx):
         client, db, tenant_id, _ = ctx
         db.execute = AsyncMock(return_value=_result(_agent(tenant_id)))

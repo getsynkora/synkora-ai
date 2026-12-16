@@ -43,7 +43,9 @@ class AgentApprovalRequest(Base):
     tool_args_hash = Column(String(64), nullable=False)  # sha256(json(sorted tool_args))
 
     status = Column(
-        Enum(ApprovalStatus, name="approval_status_enum"),
+        # The database type holds the lowercase values. Without values_callable SQLAlchemy sends the member names
+        # ("PENDING"), which the database rejects, so every query on this column failed.
+        Enum(ApprovalStatus, name="approval_status_enum", values_callable=lambda members: [m.value for m in members]),
         nullable=False,
         default=ApprovalStatus.PENDING,
     )
