@@ -233,19 +233,26 @@ async def test_refused_interactive_message_falls_back_to_numbered_text(world):
 class ToolStream:
     """The agent says something, uses a tool, then answers: the stream events the chat service emits."""
 
-    def __init__(self, before, after):
-        self.before, self.after = before, after
+    def __init__(self, before, after, tool_seconds=0.0):
+        self.before, self.after, self.tool_seconds = before, after, tool_seconds
+        self.tool_ran_at = None
 
     async def stream_agent_response(self, **kwargs):
+        import asyncio
+
         for chunk in self.before:
             yield "data: " + json.dumps({"type": "chunk", "content": chunk})
         yield "data: " + json.dumps({"type": "tool_status", "tool_name": "lookup", "status": "started"})
+        self.tool_ran_at = asyncio.get_running_loop().time()
+        await asyncio.sleep(self.tool_seconds)  # the tool, then the model, take time
         yield "data: " + json.dumps({"type": "tool_status", "tool_name": "lookup", "status": "completed"})
         yield "data: " + json.dumps({"type": "chunk", "content": self.after})
 
 
 async def test_what_the_agent_says_before_a_tool_goes_out_first_then_typing_shows_again(world):
-    agent = ToolStream(["Let me check ", "your order…"], "It shipped today.<options>Track|Menu</options>")
+    agent = ToolStream(
+        ["Let me check ", "your order…"], "It shipped today.<options>Track|Menu</options>", tool_seconds=0.01
+    )
     with patch.object(svc, "_get_whatsapp_chat_service", return_value=agent):
         await world.service._process_message(world.bot, _message("where is it?", "wamid.7"), {})
 
@@ -256,6 +263,76 @@ async def test_what_the_agent_says_before_a_tool_goes_out_first_then_typing_show
     progress_at = world.sent.index(replies[0])
     typing_again = world.sent[progress_at + 1]
     assert typing_again == {"status": "read", "message_id": "wamid.7", "typing_indicator": {"type": "text"}}
+
+
+def _slow_meta(world, seconds):
+    """Make every call to Meta take [seconds], recording the order in which they finished."""
+    import asyncio
+
+    async def post(_bot, payload, timeout=30.0):
+        await asyncio.sleep(seconds)
+        world.sent.append(payload)
+        response = MagicMock()
+        response.raise_for_status = MagicMock()
+        return response
+
+    world.service._post = post
+
+
+async def test_the_tool_does_not_wait_for_meta_to_take_the_progress_line(world):
+    import asyncio
+
+    _slow_meta(world, 0.05)
+    agent = ToolStream(["Let me check."], "It shipped today.", tool_seconds=0.2)
+    with patch.object(svc, "_get_whatsapp_chat_service", return_value=agent):
+        started = asyncio.get_running_loop().time()
+        await world.service._process_message(world.bot, _message("where is it?", "wamid.11"), {})
+
+    # The stream moved on to the tool at once; sending the line and "typing…" (0.1 s) ran alongside it.
+    assert agent.tool_ran_at - started < 0.04
+    bodies = [r["text"]["body"] for r in _replies(world.sent)]
+    assert bodies == ["Let me check.", "It shipped today."]
+    progress_at = world.sent.index(_replies(world.sent)[0])
+    assert world.sent[progress_at + 1].get("status") == "read"  # typing shown again while the tool ran
+
+
+async def test_the_reply_never_overtakes_a_progress_line_that_meta_is_slow_to_take(world):
+    _slow_meta(world, 0.05)
+    agent = ToolStream(["Let me check."], "It shipped today.")  # the reply is ready before Meta took the line
+    with patch.object(svc, "_get_whatsapp_chat_service", return_value=agent):
+        await world.service._process_message(world.bot, _message("where is it?", "wamid.12"), {})
+
+    assert [r["text"]["body"] for r in _replies(world.sent)] == ["Let me check.", "It shipped today."]
+    # With the reply already waiting, "typing…" is not shown again after the progress line
+    progress_at = world.sent.index(_replies(world.sent)[0])
+    assert world.sent[progress_at + 1]["text"]["body"] == "It shipped today."
+
+
+async def test_a_progress_line_meta_refuses_does_not_lose_the_reply(world):
+    async def post(_bot, payload, timeout=30.0):
+        if (payload.get("text") or {}).get("body") == "Let me check.":
+            raise RuntimeError("meta down")
+        world.sent.append(payload)
+        response = MagicMock()
+        response.raise_for_status = MagicMock()
+        return response
+
+    world.service._post = post
+    agent = ToolStream(["Let me check."], "It shipped today.", tool_seconds=0.01)
+    with patch.object(svc, "_get_whatsapp_chat_service", return_value=agent):
+        await world.service._process_message(world.bot, _message("where is it?", "wamid.13"), {})
+    assert [r["text"]["body"] for r in _replies(world.sent)] == ["It shipped today."]
+
+
+async def test_calls_to_meta_share_one_keep_alive_client(monkeypatch):
+    monkeypatch.setattr(svc, "_graph_client", None)
+    first = svc._get_graph_client()
+    try:
+        assert svc._get_graph_client() is first
+    finally:
+        await first.aclose()
+    assert svc._get_graph_client() is not first  # a closed client is replaced
+    await svc._get_graph_client().aclose()
 
 
 async def test_a_tool_call_with_nothing_said_before_it_sends_no_progress(world):
@@ -480,3 +557,20 @@ async def test_verify_webhook_needs_a_matching_non_empty_token(saved, sent, ok):
     service = svc.WhatsAppWebhookService(db)
     result = await service.verify_webhook(mode="subscribe", token=sent, challenge="42", bot_id=uuid.uuid4())
     assert (result == "42") is ok
+
+
+async def test_the_handlers_connection_is_given_back_before_the_agent_runs(world):
+    """While the agent works the handler must not sit on a pool connection: the agent opens sessions of its own, and
+    a handler that holds one and waits for another stalls every message once the pool is that busy."""
+    commits_when_the_agent_started = []
+
+    class Agent(FakeStream):
+        async def stream_agent_response(self, **kwargs):
+            commits_when_the_agent_started.append(world.db.commit.await_count)
+            async for event in super().stream_agent_response(**kwargs):
+                yield event
+
+    with patch.object(svc, "_get_whatsapp_chat_service", return_value=Agent("Hello!")):
+        await world.service._process_message(world.bot, _message("hi"), {})
+
+    assert commits_when_the_agent_started and commits_when_the_agent_started[0] >= 1

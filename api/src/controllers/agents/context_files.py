@@ -131,6 +131,14 @@ async def upload_context_file(
             agent=agent, file=file.file, filename=file.filename, content_type=file.content_type
         )
 
+        # The agent's list of context files is cached (also when it is empty), so a new file must clear it
+        try:
+            from src.services.cache import get_agent_cache
+
+            await get_agent_cache().invalidate_agent(agent_id=str(agent.id))
+        except Exception as cache_err:
+            logger.warning(f"Failed to invalidate manifest cache after upload: {cache_err}")
+
         return AgentResponse(
             success=True,
             message=f"File '{file.filename}' uploaded successfully",

@@ -180,6 +180,44 @@ def _scrub_for_observability(data: dict) -> dict:
     return scrubbed
 
 
+_CACHE_MARK = {"type": "ephemeral"}
+
+
+def _cached_system_blocks(system_prompt: str, stable_prefix: str | None) -> list[dict[str, Any]]:
+    """The system prompt as blocks for Anthropic, with a cache mark after its unchanging part.
+
+    Without a known unchanging part (or when all of it is unchanging) the whole prompt is one cached block.
+    """
+    if stable_prefix and len(stable_prefix) < len(system_prompt) and system_prompt.startswith(stable_prefix):
+        return [
+            {"type": "text", "text": stable_prefix, "cache_control": dict(_CACHE_MARK)},
+            {"type": "text", "text": system_prompt[len(stable_prefix) :]},
+        ]
+    return [{"type": "text", "text": system_prompt, "cache_control": dict(_CACHE_MARK)}]
+
+
+def _with_cache_mark_on_last_message(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """A copy of ``messages`` with a cache mark on the last block of the last message (the list itself and the
+    stored history are left alone). Returns ``messages`` unchanged when that block cannot carry a mark."""
+    if not messages:
+        return messages
+    last = messages[-1]
+    content = last.get("content") if isinstance(last, dict) else None
+    if isinstance(content, str) and content:
+        marked: Any = [{"type": "text", "text": content, "cache_control": dict(_CACHE_MARK)}]
+    elif isinstance(content, list) and content and isinstance(content[-1], dict):
+        block = content[-1]
+        # Thinking blocks and empty text blocks cannot be marked
+        if block.get("type") in ("thinking", "redacted_thinking") or (
+            block.get("type") == "text" and not block.get("text")
+        ):
+            return messages
+        marked = [*content[:-1], {**block, "cache_control": dict(_CACHE_MARK)}]
+    else:
+        return messages
+    return [*messages[:-1], {**last, "content": marked}]
+
+
 @dataclass
 class ToolExecutionResult:
     """Result of a single tool execution."""
@@ -252,6 +290,8 @@ class FunctionCallingHandler:
         self.agentic_config = agentic_config or AgenticConfig()
         self.pii_redactor = pii_redactor
         self._on_answer_delta = None
+        # The leading part of the system prompt that does not change from message to message (set by the caller)
+        self.stable_system_prefix: str | None = None
         shared = getattr(runtime_context, "shared_state", None)
         self.describe_steps = isinstance(shared, dict) and shared.get("describe_steps") is True
 
@@ -1619,17 +1659,18 @@ class FunctionCallingHandler:
                 "messages": messages,
                 "tools": tools,
             }
-            _CACHEABLE = ("claude-3", "claude-sonnet", "claude-haiku", "claude-opus")
+            # Every current Claude model caches prompts; a prompt below the model's minimum is simply not cached.
             model = getattr(self.llm_client.config, "model_name", "")
-            _is_cacheable = any(p in model.lower() for p in _CACHEABLE)
+            _is_cacheable = "claude" in model.lower() and not any(
+                old in model.lower() for old in ("claude-2", "claude-instant")
+            )
 
-            # Breakpoint 1: cache the system prompt (stable across all turns).
+            # Breakpoint 1: cache the part of the system prompt that is the same on every message. The rest
+            # (retrieved context, summary, tool facts) follows as a second block: when it changes, the provider
+            # still reads the first block from its cache instead of processing the whole prompt again.
             if system_prompt:
                 if _is_cacheable:
-                    create_params["system"] = [
-                        {"type": "text", "text": system_prompt, "cache_control": {"type": "ephemeral"}}
-                    ]
-                    create_params.setdefault("extra_headers", {})["anthropic-beta"] = "prompt-caching-2024-07-31"
+                    create_params["system"] = _cached_system_blocks(system_prompt, self.stable_system_prefix)
                 else:
                     create_params["system"] = system_prompt
 
@@ -1666,28 +1707,15 @@ class FunctionCallingHandler:
                             "cache_control": {"type": "ephemeral"},
                         }
                         create_params["tools"] = reordered
-                        create_params.setdefault("extra_headers", {})["anthropic-beta"] = "prompt-caching-2024-07-31"
                 except Exception:
                     pass  # caching is optional; fall back to uncached call
 
-            # Breakpoint 3: cache the conversation history prefix (all prior turns).
-            # The last message before the current user message is the stable history boundary.
-            # Each new turn only pays for the incremental diff, not the full growing history.
-            if _is_cacheable and len(messages) >= 2:
-                try:
-                    msgs = list(messages)
-                    history_end = len(msgs) - 2  # last prior-turn message
-                    msg = msgs[history_end]
-                    content = msg.get("content", "")
-                    if isinstance(content, str) and content:
-                        msgs[history_end] = {
-                            **msg,
-                            "content": [{"type": "text", "text": content, "cache_control": {"type": "ephemeral"}}],
-                        }
-                        create_params["messages"] = msgs
-                        create_params.setdefault("extra_headers", {})["anthropic-beta"] = "prompt-caching-2024-07-31"
-                except Exception:
-                    pass  # caching is optional; fall back to uncached call
+            # Breakpoint 3: the end of the conversation so far. Each call stores everything up to its last
+            # message, and the next call (the next round of a tool loop, or the next turn) reads that back and
+            # only processes what was added since. Tool results are part of it, so a loop no longer makes the
+            # provider read every earlier result again on each round.
+            if _is_cacheable:
+                create_params["messages"] = _with_cache_mark_on_last_message(messages)
 
             if self._on_answer_delta:
                 async with self.llm_client._client.messages.stream(**create_params, timeout=300) as stream:
@@ -2099,7 +2127,11 @@ class FunctionCallingHandler:
         use_parallel = (
             self.agentic_config.parallel_tools
             and len(function_calls) > 1
-            and all(isinstance(tool, dict) and tool.get("tool_category") == "read" for tool in definitions)
+            # Only calls that change nothing run side by side; anything else keeps the order the model gave.
+            and all(
+                isinstance(tool, dict) and (tool.get("tool_category") == "read" or tool.get("parallel_safe") is True)
+                for tool in definitions
+            )
         )
 
         if use_parallel:

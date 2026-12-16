@@ -70,17 +70,21 @@ def billing_unavailable_error() -> BillingValidationError:
     )
 
 
+def _markup_of(pricing) -> int:
+    from src.models.agent_pricing import PricingModel
+
+    if pricing and pricing.pricing_model == PricingModel.PER_USE and pricing.credits_per_use:
+        return max(0, int(pricing.credits_per_use))
+    return 0
+
+
 async def per_use_markup(db: AsyncSession, agent_id: uuid.UUID | None) -> int:
     """Extra credits an agent with per-use pricing costs on top of the base action cost (0 for any other agent)."""
     if not agent_id:
         return 0
-    from src.models.agent_pricing import PricingModel
     from src.services.billing.agent_pricing_service import AgentPricingService
 
-    pricing = await AgentPricingService.get_agent_pricing(agent_id, db)
-    if pricing and pricing.pricing_model == PricingModel.PER_USE and pricing.credits_per_use:
-        return max(0, int(pricing.credits_per_use))
-    return 0
+    return _markup_of(await AgentPricingService.get_agent_pricing(agent_id, db))
 
 
 class ChatBillingService:
@@ -90,6 +94,16 @@ class ChatBillingService:
         self.db = db
         self.restriction_service = PlanRestrictionService(db)
         self.credit_service = CreditService(db)
+        self._agent_pricing: dict = {}
+
+    async def agent_pricing(self, agent_id: uuid.UUID):
+        """The agent's pricing row (or None), read once for the request this service was created for: the credit
+        check and the paywall check both need it."""
+        if agent_id not in self._agent_pricing:
+            from src.services.billing.agent_pricing_service import AgentPricingService
+
+            self._agent_pricing[agent_id] = await AgentPricingService.get_agent_pricing(agent_id, self.db)
+        return self._agent_pricing[agent_id]
 
     async def validate_subscription(self, tenant_id: uuid.UUID) -> BillingValidationResult:
         """
@@ -133,7 +147,8 @@ class ChatBillingService:
         """What one chat on this model and agent will be charged: base action cost plus the agent's per-use markup."""
         from src.models.credit_transaction import ActionType
 
-        return ActionType.get_credit_cost(get_chat_action_type(model_name)) + await per_use_markup(self.db, agent_id)
+        markup = _markup_of(await self.agent_pricing(agent_id)) if agent_id else 0
+        return ActionType.get_credit_cost(get_chat_action_type(model_name)) + markup
 
     async def validate_credits(
         self,
@@ -215,7 +230,7 @@ class ChatBillingService:
         otherwise a result that is invalid once the pool is used up for this billing period.
         """
         quota = QuotaService(self.db)
-        available = await quota.unassigned_pool_keys(tenant_id, quota_pool)
+        available, status = await quota.precheck(tenant_id, quota_pool)
         if available is not None:
             wanted = quota_pool or "default"
             return BillingValidationResult(
@@ -229,7 +244,6 @@ class ChatBillingService:
                     details={"pool": wanted, "available_pools": available},
                 ),
             )
-        status = await quota.get_pool_status(tenant_id, quota_pool)
         if status is None:
             return None
         if not status.exhausted:

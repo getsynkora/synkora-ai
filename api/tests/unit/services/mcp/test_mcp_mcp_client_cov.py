@@ -176,9 +176,23 @@ class TestLifecycle:
 
 
 class TestToolsApi:
-    async def test_discover_tools_requires_connection(self):
-        with pytest.raises(MCPConnectionError, match="Not connected"):
-            await MCPClient([_server()]).discover_tools()
+    async def test_discover_tools_opens_the_connection_on_first_use(self):
+        client = MCPClient([_server()])
+
+        async def connect():
+            client._client = MagicMock(list_tools=AsyncMock(return_value=[{"name": "a"}]))
+
+        with patch.object(client, "connect", AsyncMock(side_effect=connect)) as opened:
+            assert await client.discover_tools() == [{"name": "a"}]
+        opened.assert_awaited_once()
+
+    async def test_discover_tools_reports_a_connection_that_cannot_be_opened(self):
+        client = MCPClient([_server()])
+        with (
+            patch.object(client, "connect", AsyncMock(side_effect=MCPConnectionError("MCP connection failed"))),
+            pytest.raises(MCPConnectionError),
+        ):
+            await client.discover_tools()
 
     async def test_discover_tools_uses_cache_until_forced(self):
         client = MCPClient([_server()])
@@ -206,9 +220,13 @@ class TestToolsApi:
         assert client._active == 0
         assert client._idle.is_set()
 
-    async def test_execute_tool_requires_connection(self):
-        with pytest.raises(MCPConnectionError, match="Not connected"):
-            await MCPClient([_server()]).execute_tool("t", {})
+    async def test_execute_tool_reports_a_connection_that_cannot_be_opened(self):
+        client = MCPClient([_server()])
+        with (
+            patch.object(client, "connect", AsyncMock(side_effect=MCPConnectionError("MCP connection failed"))),
+            pytest.raises(MCPConnectionError),
+        ):
+            await client.execute_tool("t", {})
 
     async def test_execute_tool_propagates_validator_rejection(self):
         client = MCPClient([_server()])

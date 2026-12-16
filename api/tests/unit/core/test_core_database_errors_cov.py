@@ -26,6 +26,9 @@ def _settings(**overrides):
         "sqlalchemy_async_engine_options": {"pool_size": 9, "connect_args": {"server_settings": {"jit": "off"}}},
         "sqlalchemy_database_uri": "postgresql://u:p@h/db",
         "sqlalchemy_async_database_uri": "postgresql+asyncpg://u:p@h/db",
+        # Behind a pooler no statement listener is attached, so a stand-in engine is enough here; the listeners
+        # themselves are covered in test_async_engine_round_trips.py.
+        "pgbouncer_enabled": True,
     }
     base.update(overrides)
     return SimpleNamespace(**base)

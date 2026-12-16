@@ -168,18 +168,15 @@ class TestWebSocketPaywallPipeline:
         mock_db = AsyncMock()
 
         # First execute: agent load → returns mock_agent
-        # Second execute: pricing load → returns mock_pricing
-        # Third execute: profile load → returns None
+        # (the pricing row comes from the billing service, which reads it once for both checks)
+        # Second execute: profile load → returns None
         agent_result = MagicMock()
         agent_result.scalar_one_or_none.return_value = mock_agent
-
-        pricing_result = MagicMock()
-        pricing_result.scalar_one_or_none.return_value = mock_pricing
 
         profile_result = MagicMock()
         profile_result.scalar_one_or_none.return_value = None
 
-        mock_db.execute = AsyncMock(side_effect=[agent_result, pricing_result, profile_result])
+        mock_db.execute = AsyncMock(side_effect=[agent_result, profile_result])
 
         mock_account = MagicMock()
         mock_account.id = uuid4()
@@ -192,6 +189,7 @@ class TestWebSocketPaywallPipeline:
         mock_billing_result.is_valid = True
         mock_billing_cls = MagicMock()
         mock_billing_cls.return_value.validate_chat_request = AsyncMock(return_value=mock_billing_result)
+        mock_billing_cls.return_value.agent_pricing = AsyncMock(return_value=mock_pricing)
 
         frames = []
         with (

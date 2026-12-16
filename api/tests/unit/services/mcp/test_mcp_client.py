@@ -180,6 +180,19 @@ class TestMCPClientManager:
         factory.return_value.connect.assert_awaited_once()
 
     @pytest.mark.asyncio
+    async def test_a_client_asked_for_without_a_connection_connects_when_one_is_needed(self, manager, mock_db):
+        """Loading tools from the cached list asks with connect=False; a tool call asks again and connects."""
+        with patch("src.services.mcp.mcp_client.MCPClient") as factory:
+            factory.return_value.connect = AsyncMock()
+            factory.return_value._retired = False
+            factory.return_value._client = None
+            first = await manager.get_agent_client("agent-id", mock_db, connect=False)
+            factory.return_value.connect.assert_not_awaited()
+            second = await manager.get_agent_client("agent-id", mock_db)
+        assert second is first
+        factory.return_value.connect.assert_awaited_once()
+
+    @pytest.mark.asyncio
     async def test_close_agent_client(self, manager):
         mock_client = MagicMock()
         mock_client.disconnect = AsyncMock()

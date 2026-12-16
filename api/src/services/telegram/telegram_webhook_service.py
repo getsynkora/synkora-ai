@@ -44,6 +44,32 @@ def _get_telegram_webhook_chat_service():
     return _telegram_webhook_chat_service
 
 
+# Message handlers still running after their webhook request returned (kept referenced until they finish).
+_background_tasks: set[asyncio.Task] = set()
+
+
+def _run_in_background(coro) -> None:
+    task = asyncio.create_task(coro)
+    _background_tasks.add(task)
+    task.add_done_callback(_background_tasks.discard)
+
+
+async def _handle_message_in_own_session(telegram_bot_id: UUID, **message) -> None:
+    """Handle one incoming message on a database session that is opened here and always closed here.
+
+    The handler used to keep working on the web request's session after the request had ended. Nothing closed
+    that session again, so each message could leave a pooled connection checked out; enough messages at once
+    used up the pool and every chat on the process waited for a connection.
+    """
+    from ...core.database import get_async_session_factory
+
+    async with get_async_session_factory()() as session:
+        telegram_bot = await session.get(TelegramBot, telegram_bot_id)
+        if telegram_bot is None:
+            return
+        await TelegramWebhookService(session)._handle_message(telegram_bot=telegram_bot, **message)
+
+
 class TelegramWebhookService:
     """Service for handling Telegram webhook updates."""
 
@@ -198,10 +224,11 @@ class TelegramWebhookService:
                 if update.effective_user.is_bot:
                     return {"success": True, "message": "Skipped bot message"}
 
-                # Process in background to return quickly to Telegram
-                asyncio.create_task(
-                    self._handle_message(
-                        telegram_bot=telegram_bot,
+                # Process in background to return quickly to Telegram. The work outlives this web request, whose
+                # database session is closed when the webhook returns, so it runs on a session of its own.
+                _run_in_background(
+                    _handle_message_in_own_session(
+                        telegram_bot_id=telegram_bot.id,
                         bot=bot,
                         chat_id=update.effective_chat.id,
                         chat_type=update.effective_chat.type,

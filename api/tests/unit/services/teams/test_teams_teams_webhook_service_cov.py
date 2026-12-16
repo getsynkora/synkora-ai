@@ -13,6 +13,7 @@ import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.models.conversation import Conversation, ConversationStatus
+from src.models.message import MessageRole
 from src.models.teams_bot import TeamsBot, TeamsConversation
 from src.services.teams import teams_webhook_service as mod
 from src.services.teams.teams_webhook_service import (
@@ -91,7 +92,17 @@ def _http_client(response=None, post_error=None):
     client_cls = MagicMock()
     client_cls.return_value.__aenter__ = AsyncMock(return_value=client)
     client_cls.return_value.__aexit__ = AsyncMock(return_value=False)
+    # Replies, typing and the token request go out on one shared client, used without a context manager
+    client_cls.return_value.post = client.post
+    client_cls.return_value.get = client.get
     return client_cls, client
+
+
+@pytest.fixture(autouse=True)
+def _no_cached_bot_tokens():
+    mod._bot_tokens.clear()
+    yield
+    mod._bot_tokens.clear()
 
 
 @contextmanager
@@ -114,9 +125,12 @@ def _chat_stack(events, action="run"):
                 AsyncMock(return_value=MagicMock(action=action, reason="r", actionable=0.9)),
             )
         )
-        # NOTE: src.controllers.agents.chat currently exposes no ``stream_agent_response`` (see report);
-        # create=True supplies the dependency the service expects so the intended flow can be exercised.
-        stack.enter_context(patch("src.controllers.agents.chat.stream_agent_response", stream, create=True))
+        stack.enter_context(
+            patch(
+                "src.services.teams.teams_webhook_service._get_teams_chat_service",
+                return_value=MagicMock(stream_agent_response=stream),
+            )
+        )
         stack.enter_context(
             patch(
                 "src.services.conversation_service.ConversationService.get_conversation_history_cached",
@@ -479,13 +493,17 @@ class TestHandleMessageFlow:
         service._send_message.assert_awaited_once_with(bot, SERVICE_URL, "conv-1", "Hi there", "act-1")
 
         user_msg, assistant_msg = (call.args[0] for call in db.add.call_args_list)
-        assert (user_msg.role, user_msg.content, user_msg.conversation_id) == ("user", "hello agent", conversation.id)
+        assert (user_msg.role, user_msg.content, user_msg.conversation_id) == (
+            MessageRole.USER,
+            "hello agent",
+            conversation.id,
+        )
         assert user_msg.message_metadata == {
             "teams_activity_id": "act-1",
             "teams_user_id": "user-1",
             "teams_user_name": "Test User",
         }
-        assert (assistant_msg.role, assistant_msg.content) == ("assistant", "Hi there")
+        assert (assistant_msg.role, assistant_msg.content) == (MessageRole.ASSISTANT, "Hi there")
         assert conversation.increment_message_count.call_count == 2
         assert bot.last_message_at is not None
         assert bot.last_message_at.tzinfo is None
@@ -688,3 +706,86 @@ class TestGetBotToken:
             timeout=10.0,
         )
         response.raise_for_status.assert_called_once()
+
+
+class TestBotTokenIsReused:
+    """A Bot Framework token lasts about an hour; a message must not fetch a new one for each call it makes."""
+
+    def _token_response(self, expires_in=3600):
+        response = MagicMock()
+        response.json.return_value = {"access_token": "abc.def", "expires_in": expires_in}
+        return response
+
+    async def test_a_second_call_uses_the_token_already_fetched(self, service):
+        client_cls, client = _http_client(self._token_response())
+        with patch.object(mod, "decrypt_value", return_value="pw"), patch.object(mod.httpx, "AsyncClient", client_cls):
+            assert await service._get_bot_token(_teams_bot()) == "abc.def"
+            assert await service._get_bot_token(_teams_bot()) == "abc.def"
+        client.post.assert_awaited_once()
+
+    async def test_a_token_is_fetched_again_shortly_before_it_expires(self, service):
+        client_cls, client = _http_client(self._token_response())
+        with patch.object(mod, "decrypt_value", return_value="pw"), patch.object(mod.httpx, "AsyncClient", client_cls):
+            await service._get_bot_token(_teams_bot())
+            with patch.object(mod.time, "monotonic", return_value=mod.time.monotonic() + 3400):
+                await service._get_bot_token(_teams_bot())
+        assert client.post.await_count == 2
+
+    async def test_a_changed_app_password_does_not_reuse_the_old_token(self, service):
+        client_cls, client = _http_client(self._token_response())
+        with patch.object(mod.httpx, "AsyncClient", client_cls):
+            with patch.object(mod, "decrypt_value", return_value="old"):
+                await service._get_bot_token(_teams_bot())
+            with patch.object(mod, "decrypt_value", return_value="new"):
+                await service._get_bot_token(_teams_bot())
+        assert client.post.await_count == 2
+
+    async def test_a_token_without_a_usable_lifetime_is_not_kept(self, service):
+        client_cls, client = _http_client(self._token_response(expires_in=None))
+        with patch.object(mod, "decrypt_value", return_value="pw"), patch.object(mod.httpx, "AsyncClient", client_cls):
+            await service._get_bot_token(_teams_bot())
+            await service._get_bot_token(_teams_bot())
+        assert client.post.await_count == 2
+
+    async def test_a_token_microsoft_rejects_is_dropped(self, service):
+        mod._bot_tokens[service._bot_token_key("app-123", "pw")] = ("stale", mod.time.monotonic() + 1000)
+        rejected = MagicMock(status_code=401)
+        rejected.raise_for_status.side_effect = RuntimeError("401 Unauthorized")
+        client_cls, _ = _http_client(rejected)
+        with (
+            patch.object(mod, "decrypt_value", return_value="pw"),
+            patch.object(mod.httpx, "AsyncClient", client_cls),
+            pytest.raises(RuntimeError),
+        ):
+            await service._send_message(_teams_bot(), SERVICE_URL, "conv-1", "hi")
+        assert mod._bot_tokens == {}
+
+
+class TestTeamsReachesTheAgent:
+    """Teams starts the agent through the shared chat stream and stores messages with roles the database accepts."""
+
+    def test_the_chat_stream_is_the_one_the_other_channels_use(self):
+        from src.services.agents.chat_stream_service import ChatStreamService
+        from src.services.teams import teams_webhook_service as mod
+
+        with patch.object(mod, "_teams_chat_service", None):
+            service = mod._get_teams_chat_service()
+            assert isinstance(service, ChatStreamService)
+            assert mod._get_teams_chat_service() is service
+
+    def test_nothing_is_imported_from_the_chat_controller(self):
+        import inspect
+
+        from src.services.teams import teams_webhook_service as mod
+
+        assert "controllers.agents.chat" not in inspect.getsource(mod.TeamsWebhookService)
+
+    def test_messages_are_stored_with_enum_roles(self):
+        import inspect
+
+        from src.services.teams import teams_webhook_service as mod
+
+        source = inspect.getsource(mod.TeamsWebhookService._handle_message)
+        assert "role=MessageRole.USER" in source
+        assert "role=MessageRole.ASSISTANT" in source
+        assert 'role="' not in source

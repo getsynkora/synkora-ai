@@ -61,7 +61,19 @@ class TestBackend:
         with pytest.raises(ValueError, match="tenant does not match"):
             await backend.checkout_session(AGENT, "t2", "conv-1")
 
+    async def test_return_session_of_an_unused_workspace_calls_nothing(self, backend, session, client):
+        # The workspace only exists once something used it; a reply that never did must not wait on the sandbox
+        await backend.return_session(session)
+        client.delete.assert_not_awaited()
+
+    async def test_asking_for_the_workspace_path_counts_as_use(self, backend, session, client):
+        assert session.base_path == "/workspaces/t1/ws-1"
+        await backend.return_session(session)
+        client.delete.assert_awaited_once()
+
     async def test_return_session_deletes_workspace(self, backend, session, client):
+        client.get.return_value = _resp({"exists": True})
+        await session.file_exists("notes.txt")
         await backend.return_session(session)
         client.delete.assert_awaited_once_with(
             "http://sandbox:9000/v1/workspace",
@@ -71,6 +83,7 @@ class TestBackend:
 
     async def test_return_session_swallows_errors(self, backend, session, client):
         client.delete.side_effect = httpx.ConnectError("down")
+        session.used = True
         await backend.return_session(session)
         client.delete.assert_awaited_once()
 

@@ -87,8 +87,11 @@ class SandboxComputeBackend(ComputeBackend):
         )
 
     async def return_session(self, session: "SandboxComputeSession") -> None:
-        # Clean up workspace directory. Fire-and-forget — disk space is reclaimed,
-        # but a failure here is non-critical.
+        # Clean up the workspace directory; a failure here is non-critical.
+        if not session.used:
+            # The workspace is created on first use, and this run never used it: there is nothing to delete, so
+            # the reply is not kept waiting for a call to the sandbox service.
+            return
         try:
             await _client.delete(
                 f"{self._sandbox_url}/v1/workspace",
@@ -104,9 +107,12 @@ class SandboxComputeSession:
         self.tenant_id = tenant_id
         self.agent_id = agent_id
         self._backend = backend
+        # Whether this run asked for the workspace's path or sent the sandbox any request
+        self.used = False
 
     @property
     def base_path(self) -> str | None:
+        self.used = True
         return f"/workspaces/{self.tenant_id}/{self.agent_id}"
 
     @property
@@ -114,6 +120,7 @@ class SandboxComputeSession:
         return True
 
     def _url(self, path: str) -> str:
+        self.used = True  # every request to the sandbox builds its URL here
         return f"{self._backend._sandbox_url}{path}"
 
     def _h(self) -> dict:

@@ -134,9 +134,8 @@ class TestTeamsGate:
                 AsyncMock(return_value=_run_decision()),
             ),
             patch(
-                "src.controllers.agents.chat.stream_agent_response",
-                AsyncMock(return_value=_empty_aiter()),
-                create=True,
+                "src.services.teams.teams_webhook_service._get_teams_chat_service",
+                return_value=MagicMock(stream_agent_response=MagicMock(return_value=_empty_aiter())),
             ),
         ):
             await service._handle_message(bot, activity)
@@ -174,9 +173,8 @@ class TestTeamsGate:
                 AsyncMock(return_value=None),
             ),
             patch(
-                "src.controllers.agents.chat.stream_agent_response",
-                AsyncMock(return_value=_empty_aiter()),
-                create=True,
+                "src.services.teams.teams_webhook_service._get_teams_chat_service",
+                return_value=MagicMock(stream_agent_response=MagicMock(return_value=_empty_aiter())),
             ),
         ):
             # Should not raise even with no agent found

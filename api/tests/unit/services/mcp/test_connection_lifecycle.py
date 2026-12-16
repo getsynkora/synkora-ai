@@ -133,3 +133,25 @@ async def test_direct_concurrent_connect_has_one_owner():
     client._open_connection.assert_awaited_once()
     await client.disconnect()
     client._close_connection.assert_awaited_once()
+
+
+async def test_the_configuration_is_read_without_holding_the_agents_lock():
+    """Chats with the same agent must not queue behind each other's database read."""
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, MagicMock
+
+    from src.services.mcp.mcp_client import MCPClientManager
+
+    manager = MCPClientManager()
+    agent_id = "agent"
+    lock_states = []
+
+    async def execute(_statement):
+        lock = manager._locks.get(agent_id)
+        lock_states.append(bool(lock and lock.locked()))
+        return MagicMock(scalars=lambda: MagicMock(all=lambda: []))
+
+    db = SimpleNamespace(execute=AsyncMock(side_effect=execute))
+    assert await asyncio.gather(*(manager.get_agent_client(agent_id, db) for _ in range(3))) == [None, None, None]
+    assert lock_states == [False, False, False]

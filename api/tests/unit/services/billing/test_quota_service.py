@@ -107,8 +107,7 @@ class TestConsume:
 
 class TestValidateQuota:
     def _quota(self, quota, status=None, unassigned=None):
-        quota.return_value.unassigned_pool_keys = AsyncMock(return_value=unassigned)
-        quota.return_value.get_pool_status = AsyncMock(return_value=status)
+        quota.return_value.precheck = AsyncMock(return_value=(unassigned, None if unassigned else status))
 
     async def test_not_metered_returns_none_so_credits_apply(self, db):
         service = ChatBillingService(db)
@@ -312,3 +311,52 @@ class TestInactiveSubscription:
         await service._has_inactive_subscription(uuid4())
         sql = str(db.scalar.call_args[0][0])
         assert "ORDER BY tenant_subscriptions.created_at DESC" in sql and "LIMIT" in sql
+
+
+class TestPrecheckReadsThePlanOnce:
+    async def test_one_plan_read_gives_the_same_answers_as_the_two_separate_lookups(self, db):
+        start = datetime(2026, 11, 1, tzinfo=UTC)
+        sub = MagicMock(current_period_start=start, current_period_end=start + timedelta(days=30))
+        plan = MagicMock(quota_pools=[{"key": "support", "label": "Support messages", "limit": 5}])
+        db.scalar.return_value = 2
+        tenant = uuid4()
+        service = QuotaService(db)
+        with patch.object(service, "_active_plan", AsyncMock(return_value=(sub, plan))) as active:
+            available, status = await service.precheck(tenant, "support")
+            assert active.await_count == 1
+            assert available is None and status == await service.get_pool_status(tenant, "support")
+            assert await service.precheck(tenant, "sales") == (["support"], None)
+            assert await service.unassigned_pool_keys(tenant, "sales") == ["support"]
+
+    async def test_without_an_active_plan_nothing_is_metered(self, db):
+        service = QuotaService(db)
+        with patch.object(service, "_active_plan", AsyncMock(return_value=None)):
+            assert await service.precheck(uuid4(), "support") == (None, None)
+
+
+class TestAgentPricingReadOnce:
+    async def test_the_credit_check_and_the_paywall_share_one_read_of_the_agents_price(self, db):
+        from src.models.agent_pricing import PricingModel
+
+        pricing = MagicMock(pricing_model=PricingModel.PER_USE, credits_per_use=4)
+        agent_id = uuid4()
+        service = ChatBillingService(db)
+        with patch(
+            "src.services.billing.agent_pricing_service.AgentPricingService.get_agent_pricing",
+            AsyncMock(return_value=pricing),
+        ) as read:
+            base = await service.chat_credit_cost("claude-sonnet-4", None)
+            assert await service.chat_credit_cost("claude-sonnet-4", agent_id) == base + 4
+            assert await service.agent_pricing(agent_id) is pricing
+        read.assert_awaited_once()
+
+    async def test_an_agent_without_a_price_is_also_read_only_once(self, db):
+        service = ChatBillingService(db)
+        with patch(
+            "src.services.billing.agent_pricing_service.AgentPricingService.get_agent_pricing",
+            AsyncMock(return_value=None),
+        ) as read:
+            agent_id = uuid4()
+            assert await service.agent_pricing(agent_id) is None
+            assert await service.agent_pricing(agent_id) is None
+        read.assert_awaited_once()

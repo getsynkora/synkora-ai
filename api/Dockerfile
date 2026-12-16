@@ -90,6 +90,15 @@ RUN apt-get update \
 COPY --from=packages /usr/local/lib/python3.11/site-packages /usr/local/lib/python3.11/site-packages
 COPY --from=packages /usr/local/bin /usr/local/bin
 
+# Token-counting encoder files. tiktoken downloads them on first use into a temp folder, so each new pod spent
+# seconds of its first chat fetching them. Ship them in the image. If the download is unavailable at build time
+# the image still works: the app loads the encoder at startup, before it serves requests.
+ENV TIKTOKEN_CACHE_DIR=/opt/tiktoken
+RUN mkdir -p /opt/tiktoken \
+    && (python -c "import tiktoken; [tiktoken.get_encoding(n) for n in ('cl100k_base', 'o200k_base')]" \
+        || echo "WARNING: tiktoken encoders not bundled; they will be downloaded at startup") \
+    && chmod -R a+rwX /opt/tiktoken
+
 # Configure git identity for agent git operations (commit requires user.name + user.email)
 # These are overridden at runtime by GIT_AGENT_EMAIL / GIT_AGENT_NAME env vars in git_commit_tools.py
 RUN git config --system user.email "agent@localhost" && \

@@ -266,16 +266,16 @@ class TestProcessUpdate:
 
     async def test_text_message_is_dispatched_in_background(self, service):
         telegram_bot = _telegram_bot()
-        service._handle_message = AsyncMock()
-
-        result = await service.process_update(telegram_bot, _update_payload(text="hi bot"))
-        await asyncio.sleep(0)  # let the background task run
+        with patch.object(mod, "_handle_message_in_own_session", AsyncMock()) as handle:
+            result = await service.process_update(telegram_bot, _update_payload(text="hi bot"))
+            await asyncio.sleep(0)  # let the background task run
 
         assert result == {"success": True}
-        kwargs = service._handle_message.await_args.kwargs
+        kwargs = handle.await_args.kwargs
         assert kwargs.pop("bot").token == "123456:TESTTOKEN"
+        # The bot is passed by id: the work outlives this request, so it loads the bot on a session of its own
         assert kwargs == {
-            "telegram_bot": telegram_bot,
+            "telegram_bot_id": telegram_bot.id,
             "chat_id": 10,
             "chat_type": "group",
             "chat_title": "Team",
@@ -509,3 +509,48 @@ class TestConversationMapping:
         )
         assert conversation.name == "Telegram chat with User 42"
         assert db.add.call_args_list[1].args[0].telegram_user_display == "User 42"
+
+
+class TestBackgroundMessageSession:
+    """The handler runs after the webhook request has returned, so it must not use that request's session."""
+
+    def _factory(self, session):
+        cm = MagicMock()
+        cm.__aenter__ = AsyncMock(return_value=session)
+        cm.__aexit__ = AsyncMock(return_value=False)
+        return MagicMock(return_value=cm), cm
+
+    async def test_the_message_is_handled_on_a_session_opened_and_closed_for_it(self):
+        bot_row = _telegram_bot()
+        session = MagicMock(get=AsyncMock(return_value=bot_row))
+        factory, cm = self._factory(session)
+        with (
+            patch("src.core.database.get_async_session_factory", return_value=factory),
+            patch.object(mod.TelegramWebhookService, "_handle_message", AsyncMock()) as handle,
+        ):
+            await mod._handle_message_in_own_session(telegram_bot_id=bot_row.id, text="hi", chat_id=1)
+
+        session.get.assert_awaited_once_with(mod.TelegramBot, bot_row.id)
+        handle.assert_awaited_once_with(telegram_bot=bot_row, text="hi", chat_id=1)
+        cm.__aexit__.assert_awaited_once()  # closed, so its connection goes back to the pool
+
+    async def test_the_session_is_closed_even_when_handling_fails(self):
+        session = MagicMock(get=AsyncMock(return_value=_telegram_bot()))
+        factory, cm = self._factory(session)
+        with (
+            patch("src.core.database.get_async_session_factory", return_value=factory),
+            patch.object(mod.TelegramWebhookService, "_handle_message", AsyncMock(side_effect=RuntimeError("boom"))),
+            pytest.raises(RuntimeError),
+        ):
+            await mod._handle_message_in_own_session(telegram_bot_id="id", text="hi")
+        cm.__aexit__.assert_awaited_once()
+
+    async def test_a_bot_deleted_in_the_meantime_is_ignored(self):
+        session = MagicMock(get=AsyncMock(return_value=None))
+        factory, _ = self._factory(session)
+        with (
+            patch("src.core.database.get_async_session_factory", return_value=factory),
+            patch.object(mod.TelegramWebhookService, "_handle_message", AsyncMock()) as handle,
+        ):
+            await mod._handle_message_in_own_session(telegram_bot_id="id", text="hi")
+        handle.assert_not_awaited()

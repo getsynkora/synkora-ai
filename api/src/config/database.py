@@ -99,6 +99,15 @@ class DatabaseConfig(BaseSettings):
         description="Pre-ping connections before reuse. Catches stale connections (e.g. after DB restart or load-balancer timeout) before they cause a 500 error",
     )
 
+    sqlalchemy_pool_pre_ping_idle_seconds: NonNegativeInt = Field(
+        default=5,
+        description=(
+            "Async engine only: a connection used within this many seconds is handed out without the pre-ping. "
+            "The ping costs three round trips (BEGIN, an empty statement, ROLLBACK); a chat opens several short "
+            "sessions one after another, and with a database in another cloud that was most of the wait before "
+            "the model call. 0 pings on every checkout."
+        ),
+    )
     sqlalchemy_echo: bool = Field(
         default=False,
         description="If True, SQLAlchemy will log all SQL statements",
@@ -240,8 +249,9 @@ class DatabaseConfig(BaseSettings):
             # "prepared statement ... already exists" errors under transaction pooling.
             connect_args["statement_cache_size"] = 0
 
-        # pool_use_lifo is omitted: AsyncAdaptedQueuePool (used by async engines)
-        # does not support the use_lifo parameter — only the sync QueuePool does.
+        # pool_use_lifo: the most recently used connection is handed out first, so a chat's sessions, which run
+        # one after another, reuse one connection that was checked a moment ago rather than five idle ones that
+        # each need a ping.
         #
         # pool_pre_ping: disabled when PgBouncer is in front. PgBouncer keeps persistent
         # connections to PostgreSQL and handles dead connection detection itself.
@@ -254,6 +264,7 @@ class DatabaseConfig(BaseSettings):
             "max_overflow": self.sqlalchemy_max_overflow,
             "pool_recycle": self.sqlalchemy_pool_recycle,
             "pool_pre_ping": pre_ping,
+            "pool_use_lifo": self.sqlalchemy_pool_use_lifo,
             "connect_args": connect_args,
             "pool_reset_on_return": "rollback",
             "pool_timeout": self.sqlalchemy_pool_timeout,

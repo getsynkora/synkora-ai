@@ -102,6 +102,14 @@ def _build_tool_result(num_rows: int = 100) -> dict:
     }
 
 
+def _tool_execution(result: dict) -> MagicMock:
+    """One executed tool call. ``name`` is set after construction: passed to ``MagicMock(...)`` it names the mock
+    itself, and the tool name then renders as a mock repr whose memory address can look like a phone number."""
+    execution = MagicMock(result=result)
+    execution.name = "internal_query_database"
+    return execution
+
+
 # ---------------------------------------------------------------------------
 # Core fixture: capture every message list sent to the LLM
 # ---------------------------------------------------------------------------
@@ -178,7 +186,7 @@ async def test_llm_never_sees_pii_in_tool_result(redact_for_llm, redact_for_resp
         handler,
         "_execute_functions",
         new_callable=AsyncMock,
-        return_value=[MagicMock(result=tool_result, name="internal_query_database")],
+        return_value=[_tool_execution(tool_result)],
     ):
         events = []
         async for event in handler.generate_with_functions_stream(
@@ -272,7 +280,7 @@ async def test_no_redaction_when_disabled():
         handler,
         "_execute_functions",
         new_callable=AsyncMock,
-        return_value=[MagicMock(result=tool_result, name="internal_query_database")],
+        return_value=[_tool_execution(tool_result)],
     ):
         async for _ in handler.generate_with_functions_stream(
             prompt="Show me users.", temperature=0.7, max_tokens=4096, max_iterations=5
@@ -328,7 +336,7 @@ async def test_all_100_rows_redacted_not_just_one():
         handler,
         "_execute_functions",
         new_callable=AsyncMock,
-        return_value=[MagicMock(result=_build_tool_result(num_rows=100), name="internal_query_database")],
+        return_value=[_tool_execution(_build_tool_result(num_rows=100))],
     ):
         async for _ in handler.generate_with_functions_stream(
             prompt="List all users.", temperature=0.7, max_tokens=4096, max_iterations=5

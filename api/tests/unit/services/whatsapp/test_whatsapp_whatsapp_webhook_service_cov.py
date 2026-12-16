@@ -465,9 +465,7 @@ async def test_post_calls_the_graph_api_with_the_decrypted_token(monkeypatch):
     response = MagicMock()
     client = MagicMock()
     client.post = AsyncMock(return_value=response)
-    client.__aenter__ = AsyncMock(return_value=client)
-    client.__aexit__ = AsyncMock(return_value=False)
-    monkeypatch.setattr(svc, "httpx", SimpleNamespace(AsyncClient=MagicMock(return_value=client)))
+    monkeypatch.setattr(svc, "_get_graph_client", lambda: client)
     monkeypatch.setattr(svc, "decrypt_value", lambda value: f"plain:{value}")
 
     result = await svc.WhatsAppWebhookService(AsyncMock())._post(bot, {"to": PHONE, "type": "text"}, timeout=5.0)

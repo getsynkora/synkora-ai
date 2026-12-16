@@ -1,6 +1,7 @@
 """Microsoft Teams Bot Framework webhook service."""
 
 import asyncio
+import hashlib
 import json
 import logging
 import time
@@ -16,7 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...models.agent import Agent
 from ...models.conversation import Conversation, ConversationStatus
-from ...models.message import Message
+from ...models.message import Message, MessageRole
 from ...models.teams_bot import TeamsBot, TeamsConversation
 from ...services.agents.security import decrypt_value
 
@@ -55,6 +56,48 @@ class TeamsAuthError(Exception):
 def _host_matches(host: str, suffixes: tuple[str, ...]) -> bool:
     host = host.lower().rstrip(".")
     return any(host == s or host.endswith("." + s) for s in suffixes)
+
+
+# One keep-alive client for calls to Microsoft, so each message does not pay a new TLS handshake per call.
+_http_client: tuple[asyncio.AbstractEventLoop, httpx.AsyncClient] | None = None
+
+# Bot Framework access tokens by (app id, hash of the app password): (token, time.monotonic() it stops being used).
+# A token is valid for about an hour; fetching one per call put two requests to Microsoft's login service in
+# every message, the first of them before the agent started.
+_bot_tokens: dict[tuple[str, str], tuple[str, float]] = {}
+_BOT_TOKEN_EARLY_REFRESH_SECONDS = 300
+
+
+# Module-level singleton, reused across requests so the in-process agent registry stays warm.
+_teams_chat_service = None
+
+
+def _get_teams_chat_service():
+    """The chat stream the other bot channels use. This handler used to import a ``stream_agent_response``
+    function from the chat controller that does not exist, so every Teams message failed before the agent ran."""
+    global _teams_chat_service
+    if _teams_chat_service is None:
+        from ...services.agents.agent_loader_service import AgentLoaderService
+        from ...services.agents.agent_manager import AgentManager
+        from ...services.agents.chat_service import ChatService
+        from ...services.agents.chat_stream_service import ChatStreamService
+
+        _teams_chat_service = ChatStreamService(
+            agent_loader=AgentLoaderService(AgentManager()), chat_service=ChatService()
+        )
+    return _teams_chat_service
+
+
+def _get_http_client() -> httpx.AsyncClient:
+    global _http_client
+    loop = asyncio.get_running_loop()
+    # A client belongs to the loop it was first used on (a worker task may run on another loop).
+    if _http_client is None or _http_client[0] is not loop or _http_client[1].is_closed:
+        _http_client = (
+            loop,
+            httpx.AsyncClient(limits=httpx.Limits(max_keepalive_connections=20, keepalive_expiry=60.0)),
+        )
+    return _http_client[1]
 
 
 def is_allowed_service_url(service_url: str | None) -> bool:
@@ -297,7 +340,7 @@ class TeamsWebhookService:
             # Save user message
             user_message = Message(
                 conversation_id=conversation.id,
-                role="user",
+                role=MessageRole.USER,
                 content=text,
                 message_metadata={
                     "teams_activity_id": activity_id,
@@ -309,16 +352,16 @@ class TeamsWebhookService:
             conversation.increment_message_count()
             await self.db_session.commit()
 
-            # Send typing indicator
-            await self._send_typing(bot, service_url, conversation_id)
+            # Typing indicator, sent while the agent starts rather than before it (kept referenced until done)
+            typing_indicator = asyncio.create_task(self._send_typing(bot, service_url, conversation_id))
 
             # Get agent response
-            from ...controllers.agents.chat import stream_agent_response
             from ...services.conversation_service import ConversationService
 
             agent = await self.db_session.get(Agent, bot.agent_id)
             if not agent:
                 logger.error(f"Agent {bot.agent_id} not found for Teams bot {bot.id}")
+                await typing_indicator
                 return
 
             # Load conversation history with caching support
@@ -331,13 +374,15 @@ class TeamsWebhookService:
 
             # Collect streamed response
             response_chunks = []
-            async for event_data in stream_agent_response(
+            async for event_data in _get_teams_chat_service().stream_agent_response(
                 agent_name=agent.slug or agent.agent_name,
                 message=text,
                 conversation_history=conversation_history,  # Pass loaded history for memory
                 conversation_id=str(conversation.id),
                 attachments=None,
+                llm_config_id=None,
                 db=self.db_session,
+                trigger_source="teams",
             ):
                 if event_data.startswith("data: "):
                     try:
@@ -350,12 +395,13 @@ class TeamsWebhookService:
             agent_response = "".join(response_chunks)
 
             # Send Teams message
+            await typing_indicator  # never raises; finished long before the reply in practice
             await self._send_message(bot, service_url, conversation_id, agent_response, activity_id)
 
             # Save assistant message
             assistant_message = Message(
                 conversation_id=conversation.id,
-                role="assistant",
+                role=MessageRole.ASSISTANT,
                 content=agent_response,
             )
             self.db_session.add(assistant_message)
@@ -464,9 +510,10 @@ class TeamsWebhookService:
 
             payload = {"type": "message", "text": text}
 
-            async with httpx.AsyncClient() as client:
-                response = await client.post(url, headers=headers, json=payload, timeout=30.0)
-                response.raise_for_status()
+            response = await _get_http_client().post(url, headers=headers, json=payload, timeout=30.0)
+            if response.status_code == 401:
+                self._forget_bot_token(bot)  # rejected before its expiry; the next call fetches a new one
+            response.raise_for_status()
 
             logger.info(f"Sent Teams message to conversation {conversation_id}")
 
@@ -495,8 +542,7 @@ class TeamsWebhookService:
 
             payload = {"type": "typing"}
 
-            async with httpx.AsyncClient() as client:
-                await client.post(url, headers=headers, json=payload, timeout=10.0)
+            await _get_http_client().post(url, headers=headers, json=payload, timeout=10.0)
 
         except Exception as e:
             logger.debug(f"Failed to send Teams typing indicator: {str(e)}")
@@ -514,6 +560,11 @@ class TeamsWebhookService:
         app_id = bot.app_id
         app_password = decrypt_value(bot.app_password)
 
+        key = self._bot_token_key(app_id, app_password)
+        cached = _bot_tokens.get(key)
+        if cached is not None and time.monotonic() < cached[1]:
+            return cached[0]
+
         url = "https://login.microsoftonline.com/botframework.com/oauth2/v2.0/token"
         data = {
             "grant_type": "client_credentials",
@@ -522,8 +573,21 @@ class TeamsWebhookService:
             "scope": "https://api.botframework.com/.default",
         }
 
-        async with httpx.AsyncClient() as client:
-            response = await client.post(url, data=data, timeout=10.0)
-            response.raise_for_status()
-            token_data = response.json()
-            return token_data["access_token"]
+        response = await _get_http_client().post(url, data=data, timeout=10.0)
+        response.raise_for_status()
+        token_data = response.json()
+        token = token_data["access_token"]
+        try:
+            lifetime = float(token_data.get("expires_in") or 0)
+        except (TypeError, ValueError):
+            lifetime = 0.0
+        if lifetime > 2 * _BOT_TOKEN_EARLY_REFRESH_SECONDS:
+            _bot_tokens[key] = (token, time.monotonic() + lifetime - _BOT_TOKEN_EARLY_REFRESH_SECONDS)
+        return token
+
+    @staticmethod
+    def _bot_token_key(app_id: str, app_password: str) -> tuple[str, str]:
+        return str(app_id), hashlib.sha256(str(app_password).encode()).hexdigest()
+
+    def _forget_bot_token(self, bot: TeamsBot) -> None:
+        _bot_tokens.pop(self._bot_token_key(bot.app_id, decrypt_value(bot.app_password)), None)
