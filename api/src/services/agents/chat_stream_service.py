@@ -361,7 +361,9 @@ async def _billing_refusal(
         from src.services.billing.chat_billing_service import ChatBillingService
 
         hold_id = credit_hold_service.new_hold_id() if charged else None
-        async with get_async_session_factory()() as session:
+        # These checks only read the database (the hold itself is kept in Redis), so a read-only session does:
+        # no transaction to open and close around the reads.
+        async with get_async_read_session_factory()() as session:
             billing = ChatBillingService(session)
             if run is not None:
                 billing.reuse_plans(tenant_id, run.plans)
@@ -2328,71 +2330,73 @@ class ChatStreamService:
         """
         Load agent resources (knowledge bases, tools, MCP tools, custom tools).
 
-        KB and tool queries are simple SELECTs with no side effects — they run
-        sequentially on the caller's session to avoid acquiring extra pool
-        connections on every request.
+        The four reads (knowledge bases, tools, MCP servers, sub-agents) do not depend on each other, so they run
+        at the same time, each on a short read-only session of its own: with a remote database they cost one
+        round trip of waiting instead of five. The caller's session holds no connection while they run (the
+        stream releases it first), so no chat holds one connection while waiting for another.
 
-        MCP, custom-tool and sub-agent loading register tools as a side effect; they
-        run one after another on the same session, so loading never needs a second
-        pool connection.
+        Custom-tool and sub-agent tools are registered afterwards, one after another.
         """
         from src.models.agent_knowledge_base import AgentKnowledgeBase
+        from src.models.agent_sub_agent import AgentSubAgent
         from src.models.agent_tool import AgentTool
 
         load_start = time.time()
+        # The reads below take connections of their own, so the caller's session must not be holding one.
+        await _release_connection(db)
+        read_session = get_async_read_session_factory()
 
-        # ── Fast sequential queries on the existing session (no extra connections) ──
-        # TODO(perf): AgentCacheService already has get_agent_tools / get_knowledge_bases
-        # methods backed by Redis.  Wiring them here would avoid these DB hits on every
-        # chat message.  The blocker is that the cache stores plain dicts (JSON-serialised)
-        # while the downstream code expects live SQLAlchemy model instances (AgentKnowledgeBase
-        # with .knowledge_base relationship, AgentTool with ORM attributes).  To close this
-        # gap we'd need either:
-        #   1. A lightweight dataclass / TypedDict that both the cache and downstream accept, or
-        #   2. Reconstituting detached ORM objects from the cached dicts (fragile).
-        # Until then, the DB queries below are cheap indexed SELECTs (<1ms each) and
-        # the 5-minute Redis TTL on the cache would still serve the agent-config endpoint.
-        try:
-            kb_result = await db.execute(
-                select(AgentKnowledgeBase)
-                .options(selectinload(AgentKnowledgeBase.knowledge_base))
-                .filter(
-                    AgentKnowledgeBase.agent_id == db_agent.id,
-                    AgentKnowledgeBase.is_active,
+        async def read_knowledge_bases() -> list:
+            async with read_session() as session:
+                result = await session.execute(
+                    select(AgentKnowledgeBase)
+                    .options(selectinload(AgentKnowledgeBase.knowledge_base))
+                    .filter(AgentKnowledgeBase.agent_id == db_agent.id, AgentKnowledgeBase.is_active)
                 )
-            )
-            agent_kbs = list(kb_result.scalars().all())
-        except Exception as e:
-            logger.error(f"Error loading knowledge bases: {e}")
-            agent_kbs = []
+                return list(result.scalars().all())
 
-        try:
-            tool_result = await db.execute(
-                select(AgentTool).filter(
-                    AgentTool.agent_id == db_agent.id,
-                    AgentTool.enabled,
+        async def read_tools() -> list:
+            async with read_session() as session:
+                result = await session.execute(
+                    select(AgentTool).filter(AgentTool.agent_id == db_agent.id, AgentTool.enabled)
                 )
-            )
-            agent_tools = list(tool_result.scalars().all())
-            loaded_agent_tools: list | None = agent_tools
-        except Exception as e:
-            logger.error(f"Error loading agent tools: {e}")
-            agent_tools = []
-            loaded_agent_tools = None  # the custom-tool loader reads them itself
+                return list(result.scalars().all())
 
-        # ── Tool registrations, one after another on the caller's session ──
-        # These used to open a session each and run at the same time, while the caller's session still held its
-        # own connection: one chat held a connection and waited for three more. As soon as more chats arrived
-        # together than the pool has connections, every one of them held one and waited for another that could
-        # never come free, and all of them stalled until the pool timeout. On the session the chat already holds
-        # there is nothing to wait for; the three reads take about a millisecond each.
+        async def read_sub_agents() -> list:
+            async with read_session() as session:
+                result = await session.execute(
+                    select(AgentSubAgent)
+                    .options(selectinload(AgentSubAgent.sub_agent))
+                    .filter(AgentSubAgent.parent_agent_id == db_agent.id, AgentSubAgent.is_active)
+                    .order_by(AgentSubAgent.execution_order)
+                )
+                return list(result.scalars().all())
+
         async def load_mcp_tools():
             """Load MCP tools. Returns registered tool names."""
-            return await self.tool_registry.load_agent_mcp_tools(
-                agent_id=str(db_agent.id),
-                db=db,
-                shared_state=shared_state,
-            )
+            async with read_session() as session:
+                return await self.tool_registry.load_agent_mcp_tools(
+                    agent_id=str(db_agent.id),
+                    db=session,
+                    shared_state=shared_state,
+                )
+
+        kb_rows, tool_rows, sub_agent_rows, mcp_result = await asyncio.gather(
+            read_knowledge_bases(), read_tools(), read_sub_agents(), load_mcp_tools(), return_exceptions=True
+        )
+
+        if isinstance(kb_rows, BaseException):
+            logger.error(f"Error loading knowledge bases: {kb_rows}")
+            kb_rows = []
+        agent_kbs = kb_rows
+
+        if isinstance(tool_rows, BaseException):
+            logger.error(f"Error loading agent tools: {tool_rows}")
+            agent_tools = []
+            loaded_agent_tools: list | None = None  # the custom-tool loader reads them itself
+        else:
+            agent_tools = tool_rows
+            loaded_agent_tools = agent_tools
 
         async def load_custom_tools():
             await self.tool_registry.load_agent_custom_tools(
@@ -2412,23 +2416,13 @@ class ChatStreamService:
             """
             import re
 
-            from sqlalchemy.orm import selectinload
-
-            from src.models.agent_sub_agent import AgentSubAgent
             from src.services.agents.internal_tools.spawn_agent_tool import internal_spawn_agent
 
             registered: list[str] = []
             try:
-                result = await db.execute(
-                    select(AgentSubAgent)
-                    .options(selectinload(AgentSubAgent.sub_agent))
-                    .filter(
-                        AgentSubAgent.parent_agent_id == db_agent.id,
-                        AgentSubAgent.is_active,
-                    )
-                    .order_by(AgentSubAgent.execution_order)
-                )
-                rels = list(result.scalars().all())
+                if isinstance(sub_agent_rows, BaseException):
+                    raise sub_agent_rows
+                rels = sub_agent_rows
 
                 for rel in rels:
                     sub = rel.sub_agent
@@ -2500,7 +2494,6 @@ class ChatStreamService:
             except Exception as exc:
                 return exc
 
-        mcp_result: list[str] | Exception = await _outcome(load_mcp_tools)
         custom_result: bool | Exception = await _outcome(load_custom_tools)
         if isinstance(custom_result, Exception):
             logger.error(f"Error loading custom tools: {custom_result}")
@@ -2802,15 +2795,18 @@ class ChatStreamService:
 
                     from src.models.conversation import Conversation
 
-                    row = (
-                        await db.execute(
-                            select(
-                                Conversation.context_summary,
-                                Conversation.summary_message_count,
-                                Conversation.message_count,
-                            ).where(Conversation.id == UUIDType(conversation_id))
-                        )
-                    ).one_or_none()
+                    # A lone read: on a read-only session it is one round trip, where the chat's own session would
+                    # open a transaction for it.
+                    async with get_async_read_session_factory()() as summary_db:
+                        row = (
+                            await summary_db.execute(
+                                select(
+                                    Conversation.context_summary,
+                                    Conversation.summary_message_count,
+                                    Conversation.message_count,
+                                ).where(Conversation.id == UUIDType(conversation_id))
+                            )
+                        ).one_or_none()
                     if row is not None:
                         summary_message_count = row.summary_message_count or 0
                         total_message_count = max(row.message_count or 0, total_message_count)

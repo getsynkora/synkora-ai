@@ -931,8 +931,10 @@ class TestBuildPrompt:
         conversation_id = str(uuid.uuid4())
         row = SimpleNamespace(context_summary="Earlier summary", summary_message_count=20, message_count=80)
         mock_db.execute = AsyncMock(return_value=Mock(one_or_none=Mock(return_value=row)))
+        read_session = Mock(return_value=Mock(__aenter__=AsyncMock(return_value=mock_db), __aexit__=AsyncMock()))
 
         with (
+            patch("src.services.agents.chat_stream_service.get_async_read_session_factory", return_value=read_session),
             patch("src.services.agents.prompt_builder.SystemPromptBuilder") as mock_builder,
             patch("src.services.agents.chat_stream_service.get_conversation_cache") as mock_cache,
             patch("src.services.agents.chat_stream_service._schedule_summary_refresh") as schedule,
@@ -976,8 +978,10 @@ class TestBuildPrompt:
         llm_client.config.model_name = "claude-sonnet-4-6"
         row = SimpleNamespace(context_summary="Summary", summary_message_count=62, message_count=64)
         mock_db.execute = AsyncMock(return_value=Mock(one_or_none=Mock(return_value=row)))
+        read_session = Mock(return_value=Mock(__aenter__=AsyncMock(return_value=mock_db), __aexit__=AsyncMock()))
 
         with (
+            patch("src.services.agents.chat_stream_service.get_async_read_session_factory", return_value=read_session),
             patch("src.services.agents.prompt_builder.SystemPromptBuilder") as mock_builder,
             patch("src.services.agents.chat_stream_service.get_conversation_cache") as mock_cache,
             patch("src.services.agents.chat_stream_service._schedule_summary_refresh") as schedule,

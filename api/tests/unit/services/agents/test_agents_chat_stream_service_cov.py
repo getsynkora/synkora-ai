@@ -105,7 +105,7 @@ class TestModuleHelpers:
         )
         with (
             patch.object(mod.settings, "chat_billing_precheck_all_channels", True, create=True),
-            patch.object(mod, "get_async_session_factory", return_value=_session_factory(session)),
+            patch.object(mod, "get_async_read_session_factory", return_value=_session_factory(session)),
             patch("src.services.billing.chat_billing_service.ChatBillingService", return_value=billing) as cls,
         ):
             assert await mod._billing_refusal(TENANT_ID, "gpt-4o", "widget") == "No credits"
@@ -125,7 +125,7 @@ class TestModuleHelpers:
     async def test_billing_precheck_failure_refuses_chat(self):
         with (
             patch.object(mod.settings, "chat_billing_precheck_all_channels", True, create=True),
-            patch.object(mod, "get_async_session_factory", side_effect=RuntimeError("db down")),
+            patch.object(mod, "get_async_read_session_factory", side_effect=RuntimeError("db down")),
         ):
             refusal = await mod._billing_refusal(TENANT_ID, "gpt-4o", None)
         assert refusal.error_code.value == "BILLING_UNAVAILABLE"
@@ -237,11 +237,12 @@ class TestLoadAgentResources:
         registry.load_agent_mcp_tools.return_value = ["mcp_search"]
         shared_state = {"k": "v"}
         spawn = AsyncMock(return_value={"success": True})
-        # Everything loads on the session the chat already holds. A second session here made each chat hold one
-        # connection while waiting for another, which stalls every chat once the pool is that busy.
-        other_sessions = MagicMock()
+        # The four reads run together, each on a read-only session of its own (here they all resolve to ``db``).
+        # The caller's connection is given back first, so no chat holds one connection while waiting for another.
+        release = AsyncMock()
         with (
-            patch("src.core.database.get_async_session_factory", other_sessions),
+            patch.object(mod, "get_async_read_session_factory", return_value=_session_factory(db)),
+            patch.object(mod, "_release_connection", release),
             patch("src.services.agents.internal_tools.spawn_agent_tool.internal_spawn_agent", spawn),
         ):
             kbs, tools, names = await service._load_agent_resources(_db_agent(), db, shared_state=shared_state)
@@ -251,13 +252,13 @@ class TestLoadAgentResources:
             result = await wrapper(config={"_runtime_context": runtime}, task_description="audit the repo")
             await wrapper(config=None)
 
+        release.assert_awaited_once_with(db)
         assert kbs == [kb]
         assert tools == [tool]
         assert sorted(names) == ["delegate_to_security_reviewer", "delegate_to_writer", "mcp_search"]
         registry.load_agent_mcp_tools.assert_awaited_once_with(agent_id=str(AGENT_ID), db=db, shared_state=shared_state)
         # the tool rows read above are handed on, so the loader does not read them again
         registry.load_agent_custom_tools.assert_awaited_once_with(agent_id=str(AGENT_ID), db=db, agent_tools=[tool])
-        other_sessions.return_value.assert_not_called()
         reviewer = registered["delegate_to_security_reviewer"]
         assert reviewer["description"] == "Delegate a task to the Sec specialist agent. Audits"
         assert reviewer["parameters"]["required"] == ["task_description"]
@@ -484,6 +485,7 @@ class TestBuildPrompt:
         ]
         with (
             self._builder() as builder,
+            patch.object(mod, "get_async_read_session_factory", return_value=_session_factory(db)),
             patch.object(mod, "get_conversation_cache") as get_cache,
             patch.object(mod, "ContextManager") as context_cls,
         ):

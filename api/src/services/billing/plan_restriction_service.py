@@ -140,6 +140,10 @@ class PlanRestrictionService:
             .join(TenantSubscription)
             .where(TenantSubscription.tenant_id == tenant_id)
             .where(TenantSubscription.status.in_([SubscriptionStatus.ACTIVE, SubscriptionStatus.TRIAL]))
+            # A tenant can hold more than one such row (a trial next to a paid plan); take the newest instead of
+            # failing, which refused every chat for that tenant.
+            .order_by(TenantSubscription.created_at.desc())
+            .limit(1)
         )
         plan = result.scalar_one_or_none()
 
@@ -560,17 +564,21 @@ class PlanRestrictionService:
             return None
         return limit
 
-    async def get_message_limit(self, tenant_id: UUID) -> int | None:
+    async def get_message_limit(self, tenant_id: UUID, features: dict | None = None) -> int | None:
         """Get max messages per conversation limit from plan features.
+
+        ``features`` is the tenant's plan features when the caller has already read the plan; without it the
+        plan is looked up here.
 
         Returns:
             Limit as int, None for unlimited, or -1 for unlimited (from features JSON)
         """
-        plan = await self.get_tenant_plan(tenant_id)
-        if not plan:
-            return 100  # Default for no plan
+        if features is None:
+            plan = await self.get_tenant_plan(tenant_id)
+            if not plan:
+                return 100  # Default for no plan
+            features = plan.features or {}
 
-        features = plan.features or {}
         limit = features.get("max_messages_per_conversation", 100)
 
         # -1 means unlimited in the features JSON
@@ -605,7 +613,7 @@ class PlanRestrictionService:
 
         return current_count < limit
 
-    async def check_message_limit(self, tenant_id: UUID, conversation_id: UUID) -> bool:
+    async def check_message_limit(self, tenant_id: UUID, conversation_id: UUID, features: dict | None = None) -> bool:
         """Check if conversation can have more messages.
 
         Args:
@@ -615,7 +623,7 @@ class PlanRestrictionService:
         Returns:
             True if can add more messages, False if limit reached
         """
-        limit = await self.get_message_limit(tenant_id)
+        limit = await self.get_message_limit(tenant_id, features)
 
         # None means unlimited
         if limit is None:
@@ -640,14 +648,14 @@ class PlanRestrictionService:
                 f"Please upgrade your plan to create more conversations or delete old ones."
             )
 
-    async def enforce_message_limit(self, tenant_id: UUID, conversation_id: UUID):
+    async def enforce_message_limit(self, tenant_id: UUID, conversation_id: UUID, features: dict | None = None):
         """Enforce message limit per conversation.
 
         Raises:
             MessageLimitExceededError: If limit reached
         """
-        if not await self.check_message_limit(tenant_id, conversation_id):
-            limit = await self.get_message_limit(tenant_id)
+        if not await self.check_message_limit(tenant_id, conversation_id, features):
+            limit = await self.get_message_limit(tenant_id, features)
             raise MessageLimitExceededError(
                 f"Message limit reached. Your plan allows {limit} messages per conversation. "
                 f"Please upgrade your plan or start a new conversation."

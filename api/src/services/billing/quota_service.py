@@ -90,6 +90,7 @@ class SubscriptionFacts:
 @dataclass(frozen=True)
 class PlanFacts:
     quota_pools: list[dict] | None
+    features: dict | None = None
 
 
 @dataclass(frozen=True)
@@ -141,6 +142,7 @@ class QuotaService:
                 TenantSubscription.current_period_end,
                 SubscriptionPlan.id,
                 SubscriptionPlan.quota_pools,
+                SubscriptionPlan.features,
             )
             .outerjoin(SubscriptionPlan, SubscriptionPlan.id == TenantSubscription.plan_id)
             .where(TenantSubscription.tenant_id == tenant_id)
@@ -148,8 +150,8 @@ class QuotaService:
         )
         return TenantPlans(
             rows=tuple(
-                (SubscriptionFacts(status, start, end), PlanFacts(pools) if plan_id is not None else None)
-                for status, start, end, plan_id, pools in result.all()
+                (SubscriptionFacts(status, start, end), PlanFacts(pools, features) if plan_id is not None else None)
+                for status, start, end, plan_id, pools, features in result.all()
             )
         )
 

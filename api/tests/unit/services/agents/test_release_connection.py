@@ -44,6 +44,10 @@ def test_the_reply_path_releases_before_every_step_that_opens_its_own_session():
     assert source.index("await asyncio.shield(db.close())") < releases[2] < source.index("self._stream_with_tools(")
 
 
-def test_loading_the_agents_tools_opens_no_session_of_its_own():
-    assert "session_factory" not in inspect.getsource(ChatStreamService._load_agent_resources)
+def test_loading_the_agents_tools_gives_the_connection_back_before_its_own_reads():
+    # The reads run together on sessions of their own; the caller's connection must be released first, or each
+    # chat would hold one connection while waiting for another.
+    source = inspect.getsource(ChatStreamService._load_agent_resources)
+    assert source.index("await _release_connection(db)") < source.index("asyncio.gather(")
+    assert "get_async_session_factory" not in source
     assert hasattr(module, "_release_connection")

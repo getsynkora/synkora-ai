@@ -230,6 +230,13 @@ class TestConversationAndMessageLimits:
         service.get_tenant_plan = AsyncMock(return_value=_plan(features={"max_messages_per_conversation": 30}))
         assert await service.get_message_limit(TENANT) == 30
 
+    async def test_message_limit_from_features_already_read_skips_the_plan_lookup(self, service):
+        service.get_tenant_plan = AsyncMock()
+        assert await service.get_message_limit(TENANT, {"max_messages_per_conversation": 30}) == 30
+        assert await service.get_message_limit(TENANT, {}) == 100
+        assert await service.get_message_limit(TENANT, {"max_messages_per_conversation": -1}) is None
+        service.get_tenant_plan.assert_not_awaited()
+
     async def test_message_limit_minus_one_is_unlimited(self, service):
         service.get_tenant_plan = AsyncMock(return_value=_plan(features={"max_messages_per_conversation": -1}))
         assert await service.get_message_limit(TENANT) is None
