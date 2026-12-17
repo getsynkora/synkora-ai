@@ -45,7 +45,7 @@ from src.services.agents.response_language import language_instruction
 from src.services.agents.token_counter import TokenCounter
 from src.services.agents.tool_facts import extract_tool_fact, join_turn_facts, recent_tool_facts_section
 from src.services.billing.credit_hold_service import HOLD_REFRESH_SECONDS
-from src.services.billing.quota_service import QuotaService, ReserveResult
+from src.services.billing.quota_service import QuotaService, ReserveResult, TenantPlans
 from src.services.cache.conversation_cache_service import get_conversation_cache
 from src.services.security.output_sanitizer import output_sanitizer as default_output_sanitizer
 from src.services.security.secret_scanner import scan as _scan_secrets
@@ -234,6 +234,9 @@ class _QuotaRun:
     # otherwise the deduction task releases it once the charge is applied or skipped.
     credit_hold_id: str | None = None
     credit_hold_tenant: Any = None
+    # The tenant's subscriptions as the billing gate read them, so the reservation right after it does not read
+    # them again.
+    plans: Any = None
 
 
 CHAT_PAUSED_MESSAGE = "The AI assistant is turned off right now."
@@ -360,6 +363,8 @@ async def _billing_refusal(
         hold_id = credit_hold_service.new_hold_id() if charged else None
         async with get_async_session_factory()() as session:
             billing = ChatBillingService(session)
+            if run is not None:
+                billing.reuse_plans(tenant_id, run.plans)
             if prechecked:
                 result = await billing.reserve_chat_credits(tenant_id, model_name, agent_id, quota_pool, hold_id)
             else:
@@ -374,6 +379,8 @@ async def _billing_refusal(
                     hold_id=hold_id,
                     count_holds=charged,
                 )
+        if run is not None:
+            run.plans = billing.known_plans(tenant_id) or run.plans
         if not result.is_valid:
             return result.error
         if result.credit_hold_id:
@@ -615,6 +622,7 @@ class ChatStreamService:
         confirm_changes: bool = False,
         language: str | None = None,
         billing_prechecked: bool = False,
+        billing_plans: Any = None,
         _quota_run: "_QuotaRun | None" = None,
     ) -> AsyncGenerator[str, None]:
         """
@@ -638,6 +646,8 @@ class ChatStreamService:
             billing_prechecked: The caller already ran ``ChatBillingService.validate_chat_request`` for this
                 message (dashboard chat, public agent API). Every other caller leaves it False and the same
                 check runs here, so no channel can chat without a valid subscription and enough credits.
+            billing_plans: The tenant's subscriptions as that pre-check read them (``ChatBillingService.tenant_plans``),
+                so the credit and quota reservations of this same message do not read them again.
         """
         # A service can serve concurrent streams. Never mutate its shared registry.
         from copy import copy
@@ -669,6 +679,7 @@ class ChatStreamService:
         completion_sent = False
         # Plan quota unit taken before the reply; given back in ``finally`` unless part of the reply was delivered
         run = _quota_run if _quota_run is not None else _QuotaRun()
+        run.plans = billing_plans
 
         # Initialize shared_state and inject chat session metadata
         if shared_state is None:
@@ -893,6 +904,7 @@ class ChatStreamService:
                         pool_key=db_agent.quota_pool,
                         idempotency_key=_quota_key,
                         agent_id=db_agent.id,
+                        plans=run.plans if isinstance(run.plans, TenantPlans) else None,
                     )
                     if _reserve != ReserveResult.RESERVED:
                         # Nothing was taken under this key (or it belongs to another run): never give it back

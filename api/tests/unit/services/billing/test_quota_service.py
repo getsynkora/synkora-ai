@@ -10,9 +10,12 @@ from src.services.billing.chat_billing_service import BillingErrorCode, ChatBill
 from src.services.billing.quota_service import (
     DEFAULT_POOL_KEY,
     ConsumeResult,
+    PlanFacts,
     PoolStatus,
     QuotaService,
     ReserveResult,
+    SubscriptionFacts,
+    TenantPlans,
 )
 
 POOLS = [
@@ -108,6 +111,7 @@ class TestConsume:
 class TestValidateQuota:
     def _quota(self, quota, status=None, unassigned=None):
         quota.return_value.precheck = AsyncMock(return_value=(unassigned, None if unassigned else status))
+        quota.return_value.load_plans = AsyncMock(return_value=TenantPlans())
 
     async def test_not_metered_returns_none_so_credits_apply(self, db):
         service = ChatBillingService(db)
@@ -360,3 +364,86 @@ class TestAgentPricingReadOnce:
             assert await service.agent_pricing(agent_id) is None
             assert await service.agent_pricing(agent_id) is None
         read.assert_awaited_once()
+
+
+def _row(status, plan=True, pools=None):
+    return SubscriptionFacts(status, None, None), (PlanFacts(pools) if plan else None)
+
+
+class TestTenantPlansPicks:
+    """One read of the tenant's subscriptions answers what four separate queries used to."""
+
+    def test_no_rows(self):
+        plans = TenantPlans()
+        assert plans.active is None and plans.current is None and plans.has_inactive is False
+
+    def test_active_is_the_newest_active_or_trial_row_with_a_plan(self):
+        cancelled, trial, active = (
+            _row(SubscriptionStatus.CANCELLED),
+            _row(SubscriptionStatus.TRIAL),
+            _row(SubscriptionStatus.ACTIVE),
+        )
+        assert TenantPlans(rows=(cancelled, trial, active)).active == trial
+        assert TenantPlans(rows=(_row(SubscriptionStatus.ACTIVE, plan=False), active)).active == active
+
+    def test_current_is_the_newest_active_row_otherwise_the_newest(self):
+        cancelled, active = _row(SubscriptionStatus.CANCELLED), _row(SubscriptionStatus.ACTIVE)
+        assert TenantPlans(rows=(cancelled, active)).current is active[0]
+        assert TenantPlans(rows=(cancelled, _row(SubscriptionStatus.EXPIRED))).current is cancelled[0]
+
+    @pytest.mark.parametrize(
+        "status", [SubscriptionStatus.SUSPENDED, SubscriptionStatus.CANCELLED, SubscriptionStatus.EXPIRED]
+    )
+    def test_the_newest_row_decides_whether_the_tenant_is_inactive(self, status):
+        assert TenantPlans(rows=(_row(status), _row(SubscriptionStatus.ACTIVE))).has_inactive is True
+        assert TenantPlans(rows=(_row(SubscriptionStatus.ACTIVE), _row(status))).has_inactive is False
+
+
+class TestSubscriptionsAreReadOncePerChat:
+    async def test_the_validity_check_and_the_quota_check_share_one_read(self, db):
+        tenant = uuid4()
+        service = ChatBillingService(db)
+        with patch("src.services.billing.chat_billing_service.QuotaService") as quota:
+            quota.return_value.load_plans = AsyncMock(return_value=TenantPlans())
+            quota.return_value.precheck = AsyncMock(return_value=(None, None))
+            assert (await service.validate_subscription(tenant)).is_valid
+            assert await service.validate_quota(tenant, "support") is None
+        quota.return_value.load_plans.assert_awaited_once_with(tenant)
+        assert quota.return_value.precheck.await_args.kwargs["plans"] == TenantPlans()
+
+    async def test_a_reservation_given_the_subscriptions_reads_none_itself(self, db):
+        service = QuotaService(db)
+        with patch.object(service, "_active_plan", AsyncMock()) as active:
+            result = await service.reserve(uuid4(), "support", "msg_1", plans=TenantPlans())
+        assert result == ReserveResult.NOT_METERED
+        active.assert_not_awaited()
+        db.execute.assert_not_awaited()
+        db.scalar.assert_not_awaited()
+
+    async def test_a_reservation_given_an_inactive_tenant_is_refused(self, db):
+        plans = TenantPlans(rows=(_row(SubscriptionStatus.SUSPENDED),))
+        assert await QuotaService(db).reserve(uuid4(), "support", "msg_1", plans=plans) == ReserveResult.INACTIVE
+
+
+class TestLoadPlans:
+    async def test_one_query_returns_plain_values_newest_first(self, db):
+        from sqlalchemy.dialects import postgresql
+
+        start = datetime(2026, 12, 1, tzinfo=UTC)
+        db.execute.return_value.all = MagicMock(
+            return_value=[
+                (SubscriptionStatus.CANCELLED, None, None, None, None),
+                (SubscriptionStatus.ACTIVE, start, None, uuid4(), [{"key": "support", "limit": 5}]),
+            ]
+        )
+        plans = await QuotaService(db).load_plans(uuid4())
+
+        db.execute.assert_awaited_once()
+        sql = str(db.execute.await_args.args[0].compile(dialect=postgresql.dialect()))
+        assert "LEFT OUTER JOIN" in sql and "ORDER BY tenant_subscriptions.created_at DESC" in sql
+        assert plans.rows[0] == (SubscriptionFacts(SubscriptionStatus.CANCELLED, None, None), None)
+        assert plans.active == (
+            SubscriptionFacts(SubscriptionStatus.ACTIVE, start, None),
+            PlanFacts([{"key": "support", "limit": 5}]),
+        )
+        assert plans.has_inactive is True
