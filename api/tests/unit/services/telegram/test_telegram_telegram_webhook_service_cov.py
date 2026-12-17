@@ -354,7 +354,7 @@ class TestHandleMessage:
         )
         db.add.assert_not_called()
 
-    async def test_full_flow_streams_response_and_persists_messages(self, service, db, api_bot):
+    async def test_full_flow_streams_response_and_leaves_saving_to_the_stream(self, service, db, api_bot):
         telegram_bot = _telegram_bot()
         conversation = MagicMock()
         conversation.id = uuid4()
@@ -378,18 +378,14 @@ class TestHandleMessage:
         assert stream_kwargs["message"] == (
             "[Telegram Context: private chat 'Support', User: Test User (@tester)]\n\nhello there"
         )
-        assert stream_kwargs["conversation_history"] == [{"role": "user", "content": "old"}]
+        assert stream_kwargs["conversation_history"] is None
         assert stream_kwargs["conversation_id"] == str(conversation.id)
         assert stream_kwargs["trigger_source"] == "telegram"
 
         api_bot.send_message.assert_awaited_once_with(chat_id=123, text="Hello <b>world</b>", parse_mode="HTML")
         assert tg_conv.last_bot_message_id == 9001
 
-        user_msg, assistant_msg = (call.args[0] for call in db.add.call_args_list)
-        assert user_msg.role == MessageRole.USER
-        assert user_msg.conversation_id == conversation.id
-        assert user_msg.content == stream_kwargs["message"]
-        assert user_msg.message_metadata == {
+        assert stream_kwargs["user_message_metadata"] == {
             "telegram_chat_id": 123,
             "telegram_chat_type": "private",
             "telegram_user_id": 456,
@@ -398,10 +394,10 @@ class TestHandleMessage:
             "telegram_message_id": 789,
             "original_text": "hello there",
         }
-        assert assistant_msg.role == MessageRole.ASSISTANT
-        assert assistant_msg.content == "Hello **world**"
-        assert conversation.increment_message_count.call_count == 2
-        assert db.commit.await_count == 3
+        # The stream stores the user message and the reply; a second copy here put every turn in twice.
+        db.add.assert_not_called()
+        conversation.increment_message_count.assert_not_called()
+        assert db.commit.await_count == 1  # the chat mapping's last bot message id
         db.rollback.assert_not_awaited()
 
     async def test_empty_response_uses_fallback_and_agent_name(self, service, db, api_bot):
@@ -420,8 +416,8 @@ class TestHandleMessage:
         api_bot.send_message.assert_awaited_once_with(
             chat_id=123, text="Done! I&#x27;ve processed your request.", parse_mode="HTML"
         )
-        assert db.add.call_args_list[1].args[0].content == "Done! I've processed your request."
-        assert db.commit.await_count == 2  # user message + assistant message (no mapping to update)
+        db.add.assert_not_called()  # the filler line is sent, not stored as the agent's reply
+        db.commit.assert_not_awaited()  # no chat mapping to update
 
     async def test_agent_missing_after_gate_reports_error(self, service, db, api_bot):
         conversation = MagicMock()
@@ -435,7 +431,7 @@ class TestHandleMessage:
 
         stream_service.stream_agent_response.assert_not_called()
         db.rollback.assert_awaited_once()
-        assert db.add.call_count == 1  # only the user message was saved
+        db.add.assert_not_called()
         api_bot.send_message.assert_awaited_once_with(
             chat_id=123, text="Sorry, I encountered an error processing your message. Please try again."
         )

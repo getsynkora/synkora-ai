@@ -136,12 +136,12 @@ class TestTeamsGate:
             patch(
                 "src.services.teams.teams_webhook_service._get_teams_chat_service",
                 return_value=MagicMock(stream_agent_response=MagicMock(return_value=_empty_aiter())),
-            ),
+            ) as chat_service,
         ):
             await service._handle_message(bot, activity)
 
-        # Message was saved (gate passed)
-        mock_db.add.assert_called()
+        # The gate passed: the message reached the agent (which also stores it)
+        chat_service.return_value.stream_agent_response.assert_called_once()
 
     @pytest.mark.asyncio
     async def test_fail_open_when_gate_agent_not_found(self):

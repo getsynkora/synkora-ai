@@ -290,26 +290,17 @@ class TelegramPollingService:
             if _gate_decision.action == "skip":
                 return
 
-            # Save user message
-            user_message = Message(
-                conversation_id=conversation.id,
-                role=MessageRole.USER,
-                content=context_message,
-                message_metadata={
-                    "telegram_chat_id": chat_id,
-                    "telegram_chat_type": chat_type,
-                    "telegram_user_id": user_id,
-                    "telegram_user_name": user_name,
-                    "telegram_user_display": user_display,
-                    "telegram_message_id": message_id,
-                    "original_text": text,
-                },
-            )
-            self.db_session.add(user_message)
-            conversation.increment_message_count()
-            # OPTIMIZATION: Use flush() instead of commit() - saves ~100-200ms by avoiding fsync
-            # The final commit happens after assistant message is saved
-            await self.db_session.flush()
+            # Telegram details to attach to the user message: the row is saved by ChatStreamService.stream_agent_response() below; saving it here too stored every
+            # message twice.
+            user_message_metadata = {
+                "telegram_chat_id": chat_id,
+                "telegram_chat_type": chat_type,
+                "telegram_user_id": user_id,
+                "telegram_user_name": user_name,
+                "telegram_user_display": user_display,
+                "telegram_message_id": message_id,
+                "original_text": text,
+            }
 
             # Start continuous typing indicator task
             typing_task = asyncio.create_task(self._send_typing_continuously(context, chat_id))
@@ -319,18 +310,11 @@ class TelegramPollingService:
             from ...services.agents.agent_loader_service import AgentLoaderService
             from ...services.agents.chat_service import ChatService
             from ...services.agents.chat_stream_service import ChatStreamService
-            from ...services.conversation_service import ConversationService
 
             # Get agent
             agent = await self.db_session.get(Agent, telegram_bot.agent_id)
             if not agent:
                 raise ValueError(f"Agent {telegram_bot.agent_id} not found")
-
-            # Load conversation history
-            conversation_history = await ConversationService.get_conversation_history_cached(
-                db=self.db_session, conversation_id=conversation.id, limit=30
-            )
-            logger.info(f"Loaded {len(conversation_history)} messages from conversation history")
 
             # Initialize chat stream service
             chat_stream_service = ChatStreamService(
@@ -342,7 +326,8 @@ class TelegramPollingService:
             async for event_data in chat_stream_service.stream_agent_response(
                 agent_name=agent.slug or agent.agent_name,
                 message=context_message,
-                conversation_history=conversation_history,
+                conversation_history=None,  # the stream loads the conversation's history itself
+                user_message_metadata=user_message_metadata,
                 conversation_id=str(conversation.id),
                 attachments=None,
                 llm_config_id=None,
@@ -387,17 +372,6 @@ class TelegramPollingService:
             tg_conv = await self._get_telegram_conversation(telegram_bot.id, chat_id, user_id)
             if tg_conv:
                 tg_conv.last_bot_message_id = sent_msg.message_id
-                # No commit yet - will be committed with assistant message
-
-            # Save assistant response
-            assistant_message = Message(
-                conversation_id=conversation.id,
-                role=MessageRole.ASSISTANT,
-                content=agent_response,
-            )
-            self.db_session.add(assistant_message)
-            conversation.increment_message_count()
-            # OPTIMIZATION: Single commit for user message, bot message ID, and assistant message
             await self.db_session.commit()
 
         except Exception as e:

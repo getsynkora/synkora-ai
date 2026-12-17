@@ -466,7 +466,9 @@ class TestHandleMessageFlow:
         db.get.assert_not_awaited()
         db.add.assert_not_called()
 
-    async def test_full_flow_streams_response_and_persists_messages(self, service, db):
+    async def test_full_flow_streams_response_and_leaves_saving_to_the_stream(self, service, db):
+        """The stream stores the user message and the reply. The handler used to store both as well, so every
+        turn was in the conversation twice."""
         bot = _teams_bot()
         conversation = _conversation()
         service._get_or_create_conversation = AsyncMock(return_value=conversation)
@@ -488,26 +490,20 @@ class TestHandleMessageFlow:
         stream_kwargs = stream.call_args.kwargs
         assert stream_kwargs["agent_name"] == "test-agent"
         assert stream_kwargs["message"] == "hello agent"
-        assert stream_kwargs["conversation_history"] == [{"role": "user", "content": "old"}]
+        assert stream_kwargs["conversation_history"] is None
         assert stream_kwargs["conversation_id"] == str(conversation.id)
-        service._send_message.assert_awaited_once_with(bot, SERVICE_URL, "conv-1", "Hi there", "act-1")
-
-        user_msg, assistant_msg = (call.args[0] for call in db.add.call_args_list)
-        assert (user_msg.role, user_msg.content, user_msg.conversation_id) == (
-            MessageRole.USER,
-            "hello agent",
-            conversation.id,
-        )
-        assert user_msg.message_metadata == {
+        assert stream_kwargs["user_message_metadata"] == {
             "teams_activity_id": "act-1",
             "teams_user_id": "user-1",
             "teams_user_name": "Test User",
         }
-        assert (assistant_msg.role, assistant_msg.content) == (MessageRole.ASSISTANT, "Hi there")
-        assert conversation.increment_message_count.call_count == 2
+        service._send_message.assert_awaited_once_with(bot, SERVICE_URL, "conv-1", "Hi there", "act-1")
+
+        db.add.assert_not_called()
+        conversation.increment_message_count.assert_not_called()
         assert bot.last_message_at is not None
         assert bot.last_message_at.tzinfo is None
-        assert db.commit.await_count == 2
+        assert db.commit.await_count == 1
         db.rollback.assert_not_awaited()
 
     async def test_user_name_defaults_to_id_and_agent_name_used_without_slug(self, service, db):
@@ -521,9 +517,9 @@ class TestHandleMessageFlow:
             await service._handle_message(_teams_bot(), _activity(**{"from": {"id": "user-9"}}))
 
         assert stream.call_args.kwargs["agent_name"] == "Test Agent"
-        assert db.add.call_args_list[0].args[0].message_metadata["teams_user_name"] == "user-9"
+        assert stream.call_args.kwargs["user_message_metadata"]["teams_user_name"] == "user-9"
 
-    async def test_missing_agent_stops_after_saving_user_message(self, service, db):
+    async def test_missing_agent_stops_before_the_stream(self, service, db):
         service._get_or_create_conversation = AsyncMock(return_value=_conversation())
         service._send_typing = AsyncMock()
         service._send_message = AsyncMock()
@@ -535,8 +531,7 @@ class TestHandleMessageFlow:
         stream.assert_not_called()
         service._send_typing.assert_awaited_once()
         service._send_message.assert_not_awaited()
-        assert db.add.call_count == 1
-        db.commit.assert_awaited_once()
+        db.add.assert_not_called()
 
     async def test_send_failure_rolls_back(self, service, db):
         bot = _teams_bot()
@@ -549,7 +544,7 @@ class TestHandleMessageFlow:
             await service._handle_message(bot, _activity())
 
         db.rollback.assert_awaited_once()
-        assert db.add.call_count == 1  # assistant message never staged
+        db.add.assert_not_called()
         assert bot.last_message_at is None
 
 
@@ -780,12 +775,12 @@ class TestTeamsReachesTheAgent:
 
         assert "controllers.agents.chat" not in inspect.getsource(mod.TeamsWebhookService)
 
-    def test_messages_are_stored_with_enum_roles(self):
+    def test_the_handler_stores_no_message_of_its_own(self):
+        """The stream stores both messages; a second copy here put every turn in the conversation twice."""
         import inspect
 
         from src.services.teams import teams_webhook_service as mod
 
         source = inspect.getsource(mod.TeamsWebhookService._handle_message)
-        assert "role=MessageRole.USER" in source
-        assert "role=MessageRole.ASSISTANT" in source
-        assert 'role="' not in source
+        assert "Message(" not in source
+        assert "user_message_metadata=user_message_metadata" in source

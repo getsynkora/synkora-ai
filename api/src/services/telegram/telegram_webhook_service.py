@@ -330,24 +330,17 @@ class TelegramWebhookService:
             if _gate_decision.action == "skip":
                 return
 
-            # Save user message
-            user_message = Message(
-                conversation_id=conversation.id,
-                role=MessageRole.USER,
-                content=context_message,
-                message_metadata={
-                    "telegram_chat_id": chat_id,
-                    "telegram_chat_type": chat_type,
-                    "telegram_user_id": user_id,
-                    "telegram_user_name": user_name,
-                    "telegram_user_display": user_display,
-                    "telegram_message_id": message_id,
-                    "original_text": text,
-                },
-            )
-            self.db_session.add(user_message)
-            conversation.increment_message_count()
-            await self.db_session.commit()
+            # Telegram details to attach to the user message: the row is saved by ChatStreamService.stream_agent_response() below; saving it here too stored every
+            # message twice.
+            user_message_metadata = {
+                "telegram_chat_id": chat_id,
+                "telegram_chat_type": chat_type,
+                "telegram_user_id": user_id,
+                "telegram_user_name": user_name,
+                "telegram_user_display": user_display,
+                "telegram_message_id": message_id,
+                "original_text": text,
+            }
 
             # Start typing indicator
             typing_task = asyncio.create_task(self._send_typing_continuously(bot, chat_id))
@@ -355,15 +348,10 @@ class TelegramWebhookService:
             try:
                 # Get agent response
                 from ...models.agent import Agent
-                from ...services.conversation_service import ConversationService
 
                 agent = await self.db_session.get(Agent, telegram_bot.agent_id)
                 if not agent:
                     raise ValueError(f"Agent {telegram_bot.agent_id} not found")
-
-                conversation_history = await ConversationService.get_conversation_history_cached(
-                    db=self.db_session, conversation_id=conversation.id, limit=30
-                )
 
                 chat_stream_service = _get_telegram_webhook_chat_service()
 
@@ -372,12 +360,13 @@ class TelegramWebhookService:
                 async for event_data in chat_stream_service.stream_agent_response(
                     agent_name=agent.slug or agent.agent_name,
                     message=context_message,
-                    conversation_history=conversation_history,
+                    conversation_history=None,  # the stream loads the conversation's history itself
                     conversation_id=str(conversation.id),
                     attachments=None,
                     llm_config_id=None,
                     db=self.db_session,
                     trigger_source="telegram",
+                    user_message_metadata=user_message_metadata,
                 ):
                     if event_data.startswith("data: "):
                         try:
@@ -416,16 +405,6 @@ class TelegramWebhookService:
             if tg_conv:
                 tg_conv.last_bot_message_id = sent_msg.message_id
                 await self.db_session.commit()
-
-            # Save assistant response
-            assistant_message = Message(
-                conversation_id=conversation.id,
-                role=MessageRole.ASSISTANT,
-                content=agent_response,
-            )
-            self.db_session.add(assistant_message)
-            conversation.increment_message_count()
-            await self.db_session.commit()
 
         except Exception as e:
             logger.error(f"Error handling webhook message: {str(e)}")

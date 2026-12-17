@@ -134,9 +134,9 @@ class TestPollingGate:
             patch(
                 "src.services.agents.chat_stream_service.ChatStreamService",
                 MagicMock(return_value=MagicMock(stream_agent_response=AsyncMock(return_value=_empty_aiter()))),
-            ),
+            ) as stream_cls,
         ):
-            # This will fail when trying to stream, but we only care that flush was called (gate passed)
+            # This will fail when trying to stream, but we only care that the agent was reached (gate passed)
             try:
                 await service._handle_message(
                     telegram_bot=telegram_bot,
@@ -154,8 +154,8 @@ class TestPollingGate:
             except Exception:
                 pass  # Expected — agent infrastructure not fully mocked
 
-        # Gate passed — message WAS flushed before stream attempt
-        mock_db.flush.assert_called()
+        # Gate passed: the message reached the agent (which also stores it)
+        stream_cls.return_value.stream_agent_response.assert_called_once()
 
 
 class TestWebhookGate:
