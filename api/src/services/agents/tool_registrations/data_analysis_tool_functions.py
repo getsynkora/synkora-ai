@@ -218,6 +218,12 @@ async def query_datadog_metrics(
         if not db_session:
             return {"success": False, "error": "Database session not available"}
 
+        # SECURITY: an agent may only use the connections attached to it
+        from src.services.agents.internal_tools.database_tools import connection_attachment_error
+
+        if attachment_error := connection_attachment_error(runtime_context, connection_id):
+            return {"success": False, "error": attachment_error}
+
         service = DataAnalysisService(db_session, tenant_id)
         return await service.query_datadog_connection(
             connection_id=UUID(connection_id),
@@ -274,6 +280,12 @@ async def query_datadog_logs(
 
         # Prefix query so the connector routes to the Logs API v2 (not the Metrics API)
         logs_query = f"logs: {query}" if not query.strip().lower().startswith("logs:") else query
+
+        # SECURITY: an agent may only use the connections attached to it
+        from src.services.agents.internal_tools.database_tools import connection_attachment_error
+
+        if attachment_error := connection_attachment_error(runtime_context, connection_id):
+            return {"success": False, "error": attachment_error}
 
         service = DataAnalysisService(db_session, tenant_id)
         result = await service.query_datadog_connection(
@@ -337,6 +349,12 @@ async def query_databricks(
         if not db_session:
             return {"success": False, "error": "Database session not available"}
 
+        # SECURITY: an agent may only use the connections attached to it
+        from src.services.agents.internal_tools.database_tools import connection_attachment_error
+
+        if attachment_error := connection_attachment_error(runtime_context, connection_id):
+            return {"success": False, "error": attachment_error}
+
         service = DataAnalysisService(db_session, tenant_id)
         return await service.query_databricks_connection(
             connection_id=UUID(connection_id),
@@ -396,6 +414,12 @@ async def query_docker_logs(
             docker_query = f"logs {target}"
         else:
             docker_query = "containers"
+
+        # SECURITY: an agent may only use the connections attached to it
+        from src.services.agents.internal_tools.database_tools import connection_attachment_error
+
+        if attachment_error := connection_attachment_error(runtime_context, connection_id):
+            return {"success": False, "error": attachment_error}
 
         service = DataAnalysisService(db_session, tenant_id)
         result = await service.query_docker_connection(

@@ -279,13 +279,71 @@ class TestQueryDataSource:
         service.db.rollback.assert_awaited_once()
 
 
+def _typed(db_type):
+    return MagicMock(database_type=db_type, host="h.example.com", port=None)
+
+
+class TestSingleTypeConnectorsRefuseOtherConnections:
+    """SECURITY: the Datadog, Databricks and Docker tools only ever dial a connection of their own type, re-check
+    its target before dialling, and (Databricks) refuse statements that write."""
+
+    @pytest.mark.parametrize(
+        ("method", "connector"),
+        [
+            ("query_docker_connection", "DBDockerConnector"),
+            ("query_databricks_connection", "DBDatabricksConnector"),
+            ("query_datadog_connection", "DBDatadogConnector"),
+        ],
+    )
+    async def test_a_connection_of_another_type_is_not_handed_to_the_connector(self, method, connector):
+        service = _service(_typed("DUCKDB"))
+        with patch.object(mod, connector) as connector_cls:
+            result = await getattr(service, method)(CONN_ID, "SELECT 1")
+        assert result == {"success": False, "message": "Database connection not found"}
+        connector_cls.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("method", "connector", "kind"),
+        [
+            ("query_docker_connection", "DBDockerConnector", "DOCKER"),
+            ("query_databricks_connection", "DBDatabricksConnector", "DATABRICKS"),
+            ("query_datadog_connection", "DBDatadogConnector", "DATADOG"),
+        ],
+    )
+    async def test_a_target_that_is_not_allowed_is_not_dialled(self, method, connector, kind):
+        service = _service(_typed(kind))
+        with (
+            patch.object(mod, connector) as connector_cls,
+            patch("src.services.security.url_validator.check_database_target", return_value="blocked") as target,
+        ):
+            result = await getattr(service, method)(CONN_ID, "SELECT 1")
+        assert result == {"success": False, "message": "Connection target is not allowed: blocked"}
+        target.assert_called_once_with(kind, "h.example.com", None)
+        connector_cls.assert_not_called()
+
+    async def test_databricks_refuses_a_statement_that_writes(self):
+        service = _service(_typed("DATABRICKS"))
+        with (
+            patch.object(mod, "DBDatabricksConnector") as connector_cls,
+            patch("src.services.security.url_validator.check_database_target", return_value=None),
+        ):
+            result = await service.query_databricks_connection(CONN_ID, "DROP TABLE users")
+        assert result["success"] is False and "read-only" in result["message"]
+        connector_cls.assert_not_called()
+
+
 class TestQueryDatadogConnection:
+    @pytest.fixture(autouse=True)
+    def _target_allowed(self):
+        with patch("src.services.security.url_validator.check_database_target", return_value=None) as target:
+            yield target
+
     async def test_not_found(self):
         result = await _service(None).query_datadog_connection(CONN_ID, "q")
         assert result == {"success": False, "message": "Database connection not found"}
 
     async def test_iso_times_are_converted_to_unix(self):
-        connection = MagicMock()
+        connection = _typed("DATADOG")
         service = _service(connection)
         with patch.object(mod, "DBDatadogConnector") as connector_cls:
             connector_cls.return_value.execute_query = AsyncMock(return_value={"success": True})
@@ -305,7 +363,7 @@ class TestQueryDatadogConnection:
         [("now-30s", 30), ("now-30m", 1800), ("now-24h", 86400), ("now-1d", 86400), ("now-1w", 604800)],
     )
     async def test_relative_times(self, relative, seconds):
-        service = _service(MagicMock())
+        service = _service(_typed("DATADOG"))
         with patch.object(mod, "DBDatadogConnector") as connector_cls:
             connector_cls.return_value.execute_query = AsyncMock(return_value={"success": True})
             await service.query_datadog_connection(CONN_ID, "q", from_time=relative, to_time="now")
@@ -315,14 +373,14 @@ class TestQueryDatadogConnection:
         assert abs(params["to"] - int(datetime.now(UTC).timestamp())) <= 5
 
     async def test_no_time_range_sends_no_params(self):
-        service = _service(MagicMock())
+        service = _service(_typed("DATADOG"))
         with patch.object(mod, "DBDatadogConnector") as connector_cls:
             connector_cls.return_value.execute_query = AsyncMock(return_value={"success": True})
             await service.query_datadog_connection(CONN_ID, "q")
         connector_cls.return_value.execute_query.assert_awaited_once_with(query="q", params=None)
 
     async def test_invalid_time_string(self):
-        service = _service(MagicMock())
+        service = _service(_typed("DATADOG"))
         with patch.object(mod, "DBDatadogConnector") as connector_cls:
             connector_cls.return_value.execute_query = AsyncMock()
             result = await service.query_datadog_connection(CONN_ID, "q", from_time="yesterday-ish")
@@ -333,6 +391,11 @@ class TestQueryDatadogConnection:
 
 
 class TestQueryDatabricksConnection:
+    @pytest.fixture(autouse=True)
+    def _target_allowed(self):
+        with patch("src.services.security.url_validator.check_database_target", return_value=None) as target:
+            yield target
+
     async def test_not_found(self):
         result = await _service(None).query_databricks_connection(CONN_ID, "SELECT 1")
         assert result == {"success": False, "message": "Database connection not found"}
@@ -349,7 +412,7 @@ class TestQueryDatabricksConnection:
         ],
     )
     async def test_limit_handling(self, query, limit, expected):
-        connection = MagicMock()
+        connection = _typed("DATABRICKS")
         service = _service(connection)
         with patch.object(mod, "DBDatabricksConnector") as connector_cls:
             connector_cls.return_value.execute_query = AsyncMock(return_value={"success": True})
@@ -360,19 +423,24 @@ class TestQueryDatabricksConnection:
         connector_cls.return_value.execute_query.assert_awaited_once_with(query=expected)
 
     async def test_error(self):
-        service = _service(MagicMock())
+        service = _service(_typed("DATABRICKS"))
         with patch.object(mod, "DBDatabricksConnector", side_effect=RuntimeError("bad creds")):
             result = await service.query_databricks_connection(CONN_ID, "SELECT 1")
         assert result == {"success": False, "message": "Query failed: bad creds", "error": "bad creds"}
 
 
 class TestQueryDockerConnection:
+    @pytest.fixture(autouse=True)
+    def _target_allowed(self):
+        with patch("src.services.security.url_validator.check_database_target", return_value=None) as target:
+            yield target
+
     async def test_not_found(self):
         result = await _service(None).query_docker_connection(CONN_ID, "containers")
         assert result == {"success": False, "message": "Database connection not found"}
 
     async def test_success(self):
-        connection = MagicMock()
+        connection = _typed("DOCKER")
         service = _service(connection)
         with patch.object(mod, "DBDockerConnector") as connector_cls:
             connector_cls.return_value.execute_query = AsyncMock(return_value={"success": True, "rows": []})
@@ -383,7 +451,7 @@ class TestQueryDockerConnection:
         connector_cls.return_value.execute_query.assert_awaited_once_with(query="containers")
 
     async def test_error(self):
-        service = _service(MagicMock())
+        service = _service(_typed("DOCKER"))
         with patch.object(mod, "DBDockerConnector", side_effect=RuntimeError("no socket")):
             result = await service.query_docker_connection(CONN_ID, "containers")
         assert result == {"success": False, "message": "Query failed: no socket", "error": "no socket"}

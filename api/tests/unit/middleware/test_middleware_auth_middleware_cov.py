@@ -39,6 +39,18 @@ class TestGetCurrentAccount:
         assert exc.value.detail == "Invalid authentication token"
         assert exc.value.headers == {"WWW-Authenticate": "Bearer"}
 
+    @pytest.mark.parametrize("claims, pinned", [({}, False), ({mod.SSO_TENANT_CLAIM: str(TENANT_ID)}, True)])
+    async def test_the_account_records_whether_its_session_came_from_workspace_sso(self, claims, pinned):
+        account = SimpleNamespace(id=ACCOUNT_ID, status=AccountStatus.ACTIVE)
+        with (
+            patch.object(mod, "_check_token_revocation", AsyncMock()),
+            patch.object(mod.AuthService, "validate_account_auth_version"),
+        ):
+            got = await mod.get_current_account(
+                token="tok", payload={"sub": str(ACCOUNT_ID), **claims}, db=_db(account)
+            )
+        assert got.sso_pinned_session is pinned
+
 
 class TestGetCurrentTenantId:
     async def _call(self, payload, db=None, account_id=ACCOUNT_ID):
@@ -233,3 +245,23 @@ class TestGetOptionalTenantId:
         auth = AsyncMock(side_effect=HTTPException(status_code=401, detail="nope"))
         with patch.object(mod, "authenticate_tenant_token", auth):
             assert await mod.get_optional_tenant_id(authorization="Bearer tok", db=_db()) is None
+
+
+class TestPlatformAdminNeedsAnOrdinarySession:
+    """A session opened through a workspace's own identity provider never carries platform-wide power."""
+
+    async def test_platform_admin_on_an_ordinary_session_is_allowed(self):
+        from src.middleware.auth_middleware import require_platform_admin
+
+        account = SimpleNamespace(is_platform_admin="true", sso_pinned_session=False)
+        assert await require_platform_admin(account) is None
+
+    async def test_platform_admin_on_a_workspace_sso_session_is_refused(self):
+        from fastapi import HTTPException
+
+        from src.middleware.auth_middleware import require_platform_admin
+
+        account = SimpleNamespace(is_platform_admin="true", sso_pinned_session=True)
+        with pytest.raises(HTTPException) as refused:
+            await require_platform_admin(account)
+        assert refused.value.status_code == 403

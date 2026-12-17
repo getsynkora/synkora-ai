@@ -18,6 +18,12 @@ from src.services.agents.tool_registrations.data_analysis_tool_functions import 
 PRUNING_RESOLVER = "src.services.agents.context_relevance_pruner.resolve_typesafe_client_for_pruning"
 
 
+@pytest.fixture(autouse=True)
+def _connection_attached():
+    with patch("src.services.agents.internal_tools.database_tools.connection_attachment_error", return_value=None):
+        yield
+
+
 def _runtime_context():
     return SimpleNamespace(db_session=MagicMock(), tenant_id=uuid.uuid4())
 
