@@ -26,6 +26,18 @@ EXPORT_SERVICE = "src.services.report_export_service.ReportExportService"
 PRUNING_RESOLVER = "src.services.agents.context_relevance_pruner.resolve_typesafe_client_for_pruning"
 TRIAGE = "src.services.agents.internal_tools.log_triage.triage_log_lines"
 
+ATTACHMENT = "src.services.agents.internal_tools.database_tools.connection_attachment_error"
+
+
+@pytest.fixture(autouse=True)
+def _connection_attached(request):
+    """These tests are about what the tools do once allowed; the attachment rule has its own test."""
+    if request.cls is TestToolsOnlyUseConnectionsAttachedToTheAgent:
+        yield
+        return
+    with patch(ATTACHMENT, return_value=None):
+        yield
+
 
 def _ctx(**overrides):
     values = {"db_session": MagicMock(), "tenant_id": uuid.uuid4()}
@@ -393,3 +405,32 @@ class TestExportDataReport:
         with patch(EXPORT_SERVICE, return_value=service):
             result = await export_data_report([], "csv", config={"_runtime_context": _ctx()})
         assert result == {"success": False, "error": "storage full"}
+
+
+class TestToolsOnlyUseConnectionsAttachedToTheAgent:
+    """SECURITY: someone talking to one agent cannot reach a connection attached only to another agent."""
+
+    @pytest.mark.parametrize(
+        "call",
+        [
+            lambda cid, cfg: query_datadog_metrics(cid, "q", "a", "b", config=cfg),
+            lambda cid, cfg: query_datadog_logs(cid, "q", "a", "b", config=cfg),
+            lambda cid, cfg: query_databricks(cid, "select 1", config=cfg),
+            lambda cid, cfg: query_docker_logs(cid, config=cfg),
+        ],
+    )
+    @pytest.mark.parametrize("attached", [None, [], [str(uuid.uuid4())]])
+    async def test_a_connection_not_attached_to_the_agent_is_refused(self, call, attached):
+        ctx = _ctx(allowed_database_connections=attached)
+        with patch(SERVICE) as service_cls:
+            result = await call(str(uuid.uuid4()), {"_runtime_context": ctx})
+        assert result["success"] is False and "attached" in result["error"]
+        service_cls.assert_not_called()
+
+    async def test_an_attached_connection_reaches_the_service(self):
+        connection_id = str(uuid.uuid4())
+        ctx = _ctx(allowed_database_connections=[connection_id])
+        with patch(SERVICE) as service_cls:
+            service_cls.return_value.query_databricks_connection = AsyncMock(return_value={"success": True})
+            result = await query_databricks(connection_id, "select 1", config={"_runtime_context": ctx})
+        assert result == {"success": True}

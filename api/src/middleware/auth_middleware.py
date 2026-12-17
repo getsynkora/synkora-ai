@@ -225,6 +225,8 @@ async def get_current_account(
     except ValueError as exc:
         raise HTTPException(401, "Session has been revoked", headers={"WWW-Authenticate": "Bearer"}) from exc
 
+    # Not a database column: how this request's session was opened, for ``require_platform_admin``.
+    account.sso_pinned_session = bool(payload.get(SSO_TENANT_CLAIM))
     return account
 
 
@@ -419,8 +421,14 @@ def require_role(required_role: AccountRole):
 
 
 async def require_platform_admin(current_account: Account = Depends(get_current_account)) -> None:
-    """Authorize global configuration using the current account record."""
-    if str(current_account.is_platform_admin).lower() != "true":
+    """
+    Authorize global configuration using the current account record.
+
+    SECURITY: a session opened through a workspace's SAML/OIDC IdP is vouched for by that workspace's admins
+    only, so it never carries platform-wide power, whatever the account's flag says.
+    """
+    pinned = getattr(current_account, "sso_pinned_session", False) is True
+    if pinned or str(current_account.is_platform_admin).lower() != "true":
         raise HTTPException(status_code=403, detail="Platform administrator access required")
 
 

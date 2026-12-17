@@ -406,6 +406,33 @@ class DataAnalysisService:
             logger.error(f"Failed to query data source: {e}")
             return {"success": False, "message": f"Query failed: {str(e)}", "error": str(e)}
 
+    async def _connection_of_type(
+        self, connection_id: UUID, expected_type: str
+    ) -> tuple[DatabaseConnection | None, dict[str, Any] | None]:
+        """
+        The tenant's connection for a connector that handles exactly one connection type, or the refusal to return.
+
+        SECURITY: the row must be of the connector's own type. Each type is validated differently when it is
+        saved, so a row of another type must never be handed to this connector. The target is also checked again
+        right before it is dialled (DNS rebinding, rows saved before validation existed).
+        """
+        from src.services.database.sql_guard import normalise_db_type
+        from src.services.security.url_validator import check_database_target
+
+        result = await self.db.execute(
+            select(DatabaseConnection).filter(
+                DatabaseConnection.id == connection_id, DatabaseConnection.tenant_id == self.tenant_id
+            )
+        )
+        connection = result.scalar_one_or_none()
+        if not connection or normalise_db_type(connection.database_type) != expected_type:
+            return None, {"success": False, "message": "Database connection not found"}
+
+        target_error = await asyncio.to_thread(check_database_target, expected_type, connection.host, connection.port)
+        if target_error:
+            return None, {"success": False, "message": f"Connection target is not allowed: {target_error}"}
+        return connection, None
+
     async def query_datadog_connection(
         self, connection_id: UUID, query: str, from_time: str | None = None, to_time: str | None = None
     ) -> dict[str, Any]:
@@ -421,14 +448,9 @@ class DataAnalysisService:
             Dict with metric series data
         """
         try:
-            stmt = select(DatabaseConnection).filter(
-                DatabaseConnection.id == connection_id, DatabaseConnection.tenant_id == self.tenant_id
-            )
-            result = await self.db.execute(stmt)
-            connection = result.scalar_one_or_none()
-
-            if not connection:
-                return {"success": False, "message": "Database connection not found"}
+            connection, refusal = await self._connection_of_type(connection_id, "DATADOG")
+            if refusal:
+                return refusal
 
             connector = DBDatadogConnector(database_connection=connection)
 
@@ -481,14 +503,16 @@ class DataAnalysisService:
             Dict with columns, rows, and row_count
         """
         try:
-            stmt = select(DatabaseConnection).filter(
-                DatabaseConnection.id == connection_id, DatabaseConnection.tenant_id == self.tenant_id
-            )
-            result = await self.db.execute(stmt)
-            connection = result.scalar_one_or_none()
+            connection, refusal = await self._connection_of_type(connection_id, "DATABRICKS")
+            if refusal:
+                return refusal
 
-            if not connection:
-                return {"success": False, "message": "Database connection not found"}
+            # SECURITY: the same read-only guard every other tool applies to model-written queries
+            from src.services.agents.internal_tools.database_tools import _write_guard_error
+
+            guard_error = _write_guard_error("DATABRICKS", query)
+            if guard_error:
+                return {"success": False, "message": guard_error}
 
             # SECURITY: Validate and sanitize LIMIT value to prevent SQL injection
             if limit is not None and "LIMIT" not in query.upper():
@@ -515,14 +539,9 @@ class DataAnalysisService:
             Dict with container/log data
         """
         try:
-            stmt = select(DatabaseConnection).filter(
-                DatabaseConnection.id == connection_id, DatabaseConnection.tenant_id == self.tenant_id
-            )
-            result = await self.db.execute(stmt)
-            connection = result.scalar_one_or_none()
-
-            if not connection:
-                return {"success": False, "message": "Database connection not found"}
+            connection, refusal = await self._connection_of_type(connection_id, "DOCKER")
+            if refusal:
+                return refusal
 
             connector = DBDockerConnector(database_connection=connection)
             return await connector.execute_query(query=query)
