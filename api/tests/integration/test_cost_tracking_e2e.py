@@ -673,8 +673,7 @@ class TestStep8_BillingEndpointShape:
 class TestStep9_ToolCaching:
     """
     When an agent has tools and the model is claude-haiku,
-    _generate_anthropic_with_tools() must add cache_control to the last tool
-    and set the anthropic-beta header.
+    _generate_anthropic_with_tools() must add cache_control to the last tool.
     """
 
     @pytest.mark.asyncio
@@ -736,11 +735,8 @@ class TestStep9_ToolCaching:
         # Other tools must NOT have cache_control added
         assert "cache_control" not in sent_tools[0], "Only the last tool should have cache_control"
 
-        # anthropic-beta header must be set
-        extra_headers = captured.get("extra_headers", {})
-        assert extra_headers.get("anthropic-beta") == "prompt-caching-2024-07-31", (
-            f"anthropic-beta header missing: {extra_headers}"
-        )
+        # Prompt caching needs no beta header: the cache_control marks above are what turn it on.
+        assert "anthropic-beta" not in captured.get("extra_headers", {})
 
 
 # ─── Step 10: ContextVar isolation — concurrent requests don't cross-contaminate
