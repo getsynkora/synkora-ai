@@ -625,6 +625,7 @@ class ChatStreamService:
         language: str | None = None,
         billing_prechecked: bool = False,
         billing_plans: Any = None,
+        crawl_message_urls: bool = False,
         _quota_run: "_QuotaRun | None" = None,
     ) -> AsyncGenerator[str, None]:
         """
@@ -650,6 +651,8 @@ class ChatStreamService:
                 check runs here, so no channel can chat without a valid subscription and enough credits.
             billing_plans: The tenant's subscriptions as that pre-check read them (``ChatBillingService.tenant_plans``),
                 so the credit and quota reservations of this same message do not read them again.
+            crawl_message_urls: True only when the caller has authenticated the user as a member of the agent's
+                workspace. URLs in the message are then queued for crawling into the agent's knowledge base.
         """
         # A service can serve concurrent streams. Never mutate its shared registry.
         from copy import copy
@@ -1097,7 +1100,10 @@ class ChatStreamService:
 
             # Detect URLs in user message and queue background Celery crawl tasks (non-blocking).
             # Reuses already-loaded agent_kbs so no extra DB query is needed.
-            url_notice = await self._queue_url_crawl_tasks(message, db_agent, agent_kbs)
+            # SECURITY: adding pages to a knowledge base is a write to the workspace's data. Only a caller that
+            # says its user is a signed-in member of the workspace (``crawl_message_urls``) gets it; for everyone
+            # else (widget visitors, public links, channel bots, API callers) the URLs are only pointed out.
+            url_notice = await self._queue_url_crawl_tasks(message, db_agent, agent_kbs if crawl_message_urls else [])
             if url_notice:
                 attachment_context = (attachment_context + "\n\n" + url_notice).strip()
             perf_config = (db_agent.agent_metadata or {}).get("performance_config") or {}

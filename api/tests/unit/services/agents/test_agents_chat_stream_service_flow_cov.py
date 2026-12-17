@@ -312,6 +312,23 @@ class TestHappyPath:
         assert kwargs["system_prompt"] == "SYSTEM"
         assert kwargs["agent_name"] == "helper"
 
+    async def test_urls_in_a_message_are_not_crawled_into_the_knowledge_base_by_default(self):
+        """SECURITY: a widget visitor, public link, channel bot or API caller must not be able to add pages to a
+        workspace's knowledge base by naming a URL."""
+        h = Harness()
+        kb = SimpleNamespace(knowledge_base_id=1)
+        h.service._load_agent_resources.return_value = ([kb], [], [])
+        await h.run(message="see https://example.com/page")
+        h.service._queue_url_crawl_tasks.assert_awaited_once()
+        assert h.service._queue_url_crawl_tasks.await_args.args[2] == []
+
+    async def test_urls_are_crawled_when_the_caller_vouches_for_a_workspace_member(self):
+        h = Harness()
+        kb = SimpleNamespace(knowledge_base_id=1)
+        h.service._load_agent_resources.return_value = ([kb], [], [])
+        await h.run(message="see https://example.com/page", crawl_message_urls=True)
+        assert h.service._queue_url_crawl_tasks.await_args.args[2] == [kb]
+
     async def test_attachments_rag_and_url_notice_feed_the_prompt(self):
         h = Harness()
         kb = SimpleNamespace(knowledge_base_id=1)

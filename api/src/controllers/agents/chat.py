@@ -465,6 +465,7 @@ async def chat_stream(
             language=request.language,
             billing_prechecked=billing_prechecked,
             billing_plans=billing_plans,
+            crawl_message_urls=True,  # this endpoint requires a signed-in member of the workspace
         ),
         media_type="text/event-stream",
         headers={
@@ -725,6 +726,7 @@ async def _ws_chat_pipeline(
         language=language,
         billing_prechecked=billing_prechecked,
         billing_plans=billing_plans,
+        crawl_message_urls=True,  # this endpoint requires a signed-in member of the workspace
     ):
         # sse_frame = "data: {...}\n\n" — strip SSE framing for WebSocket
         json_str = sse_frame.removeprefix("data: ").rstrip("\n")
