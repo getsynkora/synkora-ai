@@ -169,3 +169,61 @@ class TestDecisionShape:
         decision = await _eval(cfg, client)
         assert isinstance(decision.latency_ms, int)
         assert decision.latency_ms >= 0
+
+
+class TestGateMessageOnlyWaitsWhenItCanSkip:
+    """Only enforce mode can skip a message, so only enforce mode makes the reply wait for the score."""
+
+    @pytest.mark.asyncio
+    async def test_shadow_mode_answers_at_once_and_scores_in_the_background(self):
+        from unittest.mock import patch
+
+        from src.services.slack import slack_bot_gate as gate
+
+        scored = asyncio.Event()
+
+        async def slow_score(*_args):
+            await asyncio.sleep(0.05)
+            scored.set()
+
+        resolve = AsyncMock()
+        with (
+            patch.object(gate, "_score_for_the_log", slow_score),
+            patch("src.services.agents.context_relevance_pruner.resolve_typesafe_client_for_pruning", resolve),
+        ):
+            decision = await gate.gate_message(
+                cfg=gate.SlackBotGateConfig(),
+                tenant_id="t",
+                db=MagicMock(),
+                text="hello",
+                agent_name="a",
+                description=None,
+                channel="Slack",
+            )
+            assert decision.action == "run"
+            assert not scored.is_set()  # the reply did not wait for the score
+            resolve.assert_not_awaited()  # nor for the credential lookup
+            await asyncio.wait_for(scored.wait(), timeout=1)
+
+    @pytest.mark.asyncio
+    async def test_enforce_mode_waits_for_the_score(self):
+        from unittest.mock import patch
+
+        from src.services.slack import slack_bot_gate as gate
+
+        cfg = gate.SlackBotGateConfig(mode=gate.MODE_ENFORCE)
+        skip = gate.SlackBotGateDecision(action="skip", mode=gate.MODE_ENFORCE)
+        db = MagicMock()
+        with (
+            patch(
+                "src.services.agents.context_relevance_pruner.resolve_typesafe_client_for_pruning",
+                AsyncMock(return_value="client"),
+            ) as resolve,
+            patch.object(gate, "evaluate_slack_message", AsyncMock(return_value=skip)) as evaluate,
+        ):
+            decision = await gate.gate_message(
+                cfg=cfg, tenant_id="t", db=db, text="thanks", agent_name="a", description="d", channel="Teams"
+            )
+        assert decision is skip
+        resolve.assert_awaited_once_with("t", db)
+        assert evaluate.await_args.kwargs["client"] == "client"

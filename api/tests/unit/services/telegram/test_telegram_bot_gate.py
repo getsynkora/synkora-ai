@@ -23,6 +23,9 @@ def _make_telegram_bot():
     return bot
 
 
+ENFORCE = {"slack_bot_gate": {"mode": "enforce"}}
+
+
 def _make_agent():
     agent = MagicMock()
     agent.agent_name = "test-agent"
@@ -66,6 +69,7 @@ class TestPollingGate:
     async def test_skip_decision_returns_before_saving_message(self):
         """When gate returns skip, _handle_message returns before flushing user message."""
         mock_db = _make_mock_db()
+        mock_db.get.return_value.tools_config = ENFORCE  # only enforce mode can skip
         service = TelegramPollingService(db_session=mock_db)
 
         mock_conv = MagicMock()
@@ -163,6 +167,7 @@ class TestWebhookGate:
     async def test_skip_decision_returns_before_saving_message(self):
         """When gate returns skip, webhook _handle_message returns before commit."""
         mock_db = _make_mock_db()
+        mock_db.get.return_value.tools_config = ENFORCE  # only enforce mode can skip
         service = TelegramWebhookService(db_session=mock_db)
 
         mock_conv = MagicMock()

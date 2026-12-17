@@ -343,11 +343,7 @@ class SlackMessageHandler:
             # Runs in shadow mode by default (logs decisions, never skips).
             # Set agent.tools_config["slack_bot_gate"]["mode"] = "enforce" to enable skipping.
             from ...models.agent import Agent
-            from ...services.agents.context_relevance_pruner import resolve_typesafe_client_for_pruning
-            from ...services.slack.slack_bot_gate import (
-                SlackBotGateConfig,
-                evaluate_slack_message,
-            )
+            from ...services.slack.slack_bot_gate import SlackBotGateConfig, gate_message
 
             agent = await self.db_session.get(Agent, slack_bot.agent_id)
             if not agent:
@@ -356,13 +352,14 @@ class SlackMessageHandler:
             _gate_cfg = SlackBotGateConfig.from_agent_tools_config(
                 agent.tools_config if isinstance(agent.tools_config, dict) else None
             )
-            _gate_client = await resolve_typesafe_client_for_pruning(slack_bot.tenant_id, self.db_session)
-            _gate_decision = await evaluate_slack_message(
+            _gate_decision = await gate_message(
                 cfg=_gate_cfg,
-                client=_gate_client,
+                tenant_id=slack_bot.tenant_id,
+                db=self.db_session,
                 text=clean_text,
                 agent_name=agent.agent_name,
                 description=agent.description,
+                channel="Slack",
             )
             logger.info(
                 "Slack gate decision for agent=%s: action=%s reason=%s actionable=%s latency_ms=%s",
