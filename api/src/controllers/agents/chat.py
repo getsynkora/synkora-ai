@@ -260,6 +260,9 @@ async def chat_stream(
             # else: unclear — fall through to normal agent handling
     except Exception as _hitl_err:
         logger.warning(f"HITL chat intercept error: {_hitl_err}")
+        # A failed query leaves the session's transaction aborted; without this the agent load below fails too
+        # and the billing and paywall checks are skipped.
+        await db.rollback()
 
     # Load agent once — reused by both billing and paywall checks below.
     _preflight_agent = None
@@ -554,6 +557,7 @@ async def _ws_chat_pipeline(
                 return
     except Exception as _hitl_err:
         logger.warning("HITL WS intercept error: %s", _hitl_err)
+        await db.rollback()  # see the SSE endpoint: keeps a failed query from breaking the checks below
 
     # ── Agent load (shared by billing + paywall) ─────────────────────────────
     _ws_agent = None
