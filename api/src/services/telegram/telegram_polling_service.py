@@ -347,7 +347,8 @@ class TelegramPollingService:
                 attachments=None,
                 llm_config_id=None,
                 db=self.db_session,
-                user_id=str(telegram_bot.created_by) if telegram_bot.created_by else None,
+                # The sender is whoever can message the bot, not a signed-in member: no account identity.
+                user_id=None,
                 tenant_id=telegram_bot.tenant_id,
                 trigger_source="telegram",
             ):

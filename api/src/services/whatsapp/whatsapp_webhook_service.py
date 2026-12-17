@@ -631,7 +631,8 @@ class WhatsAppWebhookService:
                 attachments=None,
                 llm_config_id=None,
                 db=None,
-                user_id=str(bot.created_by) if bot.created_by else None,
+                # The sender is whoever can message the bot, not a signed-in member: no account identity.
+                user_id=None,
                 tenant_id=bot.tenant_id,
                 trigger_source="whatsapp",
                 trigger_detail=from_number,

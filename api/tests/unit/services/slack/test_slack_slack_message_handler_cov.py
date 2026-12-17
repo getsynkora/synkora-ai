@@ -339,7 +339,7 @@ class TestFullFlow:
         assert kw["message"] == "how many?"
         assert kw["conversation_history"] == thread_ctx
         assert kw["conversation_id"] == str(conv.id)
-        assert kw["user_id"] == str(bot.created_by)
+        assert kw["user_id"] is None  # a channel sender never runs as the bot's creator
         assert kw["trigger_detail"] == "#general"
         assert kw["shared_state"]["slack_user_name"] == "Alice"
         assert kw["user_message_metadata"]["original_text"] == "<@U0BOT> how many?"

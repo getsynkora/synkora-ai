@@ -466,7 +466,7 @@ class TestHandleMessage:
         )
         assert stream_kwargs["conversation_history"] == [{"role": "user", "content": "old"}]
         assert stream_kwargs["conversation_id"] == str(conversation.id)
-        assert stream_kwargs["user_id"] == str(telegram_bot.created_by)
+        assert stream_kwargs["user_id"] is None  # a channel sender never runs as the bot's creator
         assert stream_kwargs["tenant_id"] == telegram_bot.tenant_id
         assert stream_kwargs["trigger_source"] == "telegram"
 

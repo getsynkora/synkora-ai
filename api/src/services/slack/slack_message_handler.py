@@ -450,7 +450,8 @@ class SlackMessageHandler:
                 attachments=None,
                 llm_config_id=None,
                 db=self.db_session,
-                user_id=str(slack_bot.created_by) if slack_bot.created_by else None,
+                # The sender is whoever can message the bot, not a signed-in member: no account identity.
+                user_id=None,
                 tenant_id=slack_bot.tenant_id,
                 trigger_source="slack",
                 trigger_detail=f"#{channel_name}" if channel_name else f"#{channel_id}",
