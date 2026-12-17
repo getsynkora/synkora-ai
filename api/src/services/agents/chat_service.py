@@ -164,13 +164,15 @@ class ChatService:
                 status=MessageStatus.COMPLETED,
             )
 
+            # Read before the increment: afterwards the attribute is an SQL expression, and reading it back needs
+            # another query.
+            message_count = (conversation.message_count or 0) + 1
             db.add(assistant_message)
             conversation.increment_message_count()
+            # No refresh of either row after the commit: the message's id and timestamps are set here, not by the
+            # database, and the count is known. The two refreshes opened a second transaction before the reply
+            # could be marked done.
             await db.commit()
-            await db.refresh(assistant_message)
-            # Refresh conversation so message_count is re-loaded as a Python int,
-            # not an expired/lazy attribute (avoids greenlet_spawn in async context)
-            await db.refresh(conversation)
 
             # Append to conversation cache
             ChatService._append_message_to_cache(
@@ -185,7 +187,7 @@ class ChatService:
             if usage:
                 ChatService._update_conversation_metadata_cache(
                     conversation_id=str(conversation_id),
-                    total_messages=conversation.message_count,
+                    total_messages=message_count,
                     total_tokens=usage.get("total_tokens", 0),
                 )
 

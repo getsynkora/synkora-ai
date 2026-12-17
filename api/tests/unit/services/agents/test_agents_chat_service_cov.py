@@ -85,14 +85,15 @@ class TestSaveAssistantMessage:
         db.add.assert_called_once_with(message)
         conversation.increment_message_count.assert_called_once()
         db.commit.assert_awaited_once()
-        assert [c.args[0] for c in db.refresh.await_args_list] == [message, conversation]
+        # Neither row is read back after the commit: that was a second transaction before the reply was done.
+        db.refresh.assert_not_awaited()
 
         append = cache.append_message.call_args.kwargs
         assert append["conversation_id"] == str(CONV_ID)
         assert append["message"] == {"role": "assistant", "content": "answer", "reasoning_content": "because"}
         meta = cache.set_conversation_metadata.call_args.kwargs
         assert meta["conversation_id"] == str(CONV_ID)
-        assert meta["metadata"]["total_messages"] == 4
+        assert meta["metadata"]["total_messages"] == 5  # the four before, plus this reply
         assert meta["metadata"]["total_tokens"] == 99
 
     async def test_without_usage_does_not_touch_metadata_cache(self, cache):

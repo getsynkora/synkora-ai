@@ -337,52 +337,36 @@ class TeamsWebhookService:
                 if _gate_decision.action == "skip":
                     return
 
-            # Save user message
-            user_message = Message(
-                conversation_id=conversation.id,
-                role=MessageRole.USER,
-                content=text,
-                message_metadata={
-                    "teams_activity_id": activity_id,
-                    "teams_user_id": user_id,
-                    "teams_user_name": user_name,
-                },
-            )
-            self.db_session.add(user_message)
-            conversation.increment_message_count()
-            await self.db_session.commit()
+            # Teams details to attach to the user message: the row is saved by ChatStreamService.stream_agent_response() below; saving it here too stored every
+            # message twice.
+            user_message_metadata = {
+                "teams_activity_id": activity_id,
+                "teams_user_id": user_id,
+                "teams_user_name": user_name,
+            }
 
             # Typing indicator, sent while the agent starts rather than before it (kept referenced until done)
             typing_indicator = asyncio.create_task(self._send_typing(bot, service_url, conversation_id))
 
             # Get agent response
-            from ...services.conversation_service import ConversationService
-
             agent = await self.db_session.get(Agent, bot.agent_id)
             if not agent:
                 logger.error(f"Agent {bot.agent_id} not found for Teams bot {bot.id}")
                 await typing_indicator
                 return
 
-            # Load conversation history with caching support
-            conversation_history = await ConversationService.get_conversation_history_cached(
-                db=self.db_session,
-                conversation_id=conversation.id,
-                limit=30,  # Keep recent messages for context
-            )
-            logger.info(f"Loaded {len(conversation_history)} messages from Teams conversation history")
-
             # Collect streamed response
             response_chunks = []
             async for event_data in _get_teams_chat_service().stream_agent_response(
                 agent_name=agent.slug or agent.agent_name,
                 message=text,
-                conversation_history=conversation_history,  # Pass loaded history for memory
+                conversation_history=None,  # the stream loads the conversation's history itself
                 conversation_id=str(conversation.id),
                 attachments=None,
                 llm_config_id=None,
                 db=self.db_session,
                 trigger_source="teams",
+                user_message_metadata=user_message_metadata,
             ):
                 if event_data.startswith("data: "):
                     try:
@@ -398,14 +382,6 @@ class TeamsWebhookService:
             await typing_indicator  # never raises; finished long before the reply in practice
             await self._send_message(bot, service_url, conversation_id, agent_response, activity_id)
 
-            # Save assistant message
-            assistant_message = Message(
-                conversation_id=conversation.id,
-                role=MessageRole.ASSISTANT,
-                content=agent_response,
-            )
-            self.db_session.add(assistant_message)
-            conversation.increment_message_count()
             bot.last_message_at = datetime.now(UTC).replace(tzinfo=None)  # the column stores naive UTC
             await self.db_session.commit()
 
