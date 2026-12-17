@@ -385,7 +385,7 @@ async def test_reply_ignores_malformed_stream_events_and_skips_read_receipt_with
     assert world.sent == [{"to": PHONE, "type": "text", "text": {"body": "Hello there"}}]  # no "read" call
     call = agent.calls[0]
     assert call["agent_name"] == "Support"
-    assert call["user_id"] == str(world.bot.created_by)
+    assert call["user_id"] is None  # a channel sender never runs as the bot's creator
     assert call["shared_state"] is None and call["page_context"] is None
     assert world.bot.last_message_at is not None
     world.db.commit.assert_awaited()
