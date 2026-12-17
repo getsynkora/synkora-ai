@@ -677,6 +677,7 @@ class ChatStreamService:
         _execution_id = None
         run_lease = None
         completion_sent = False
+        received_at = time.time()  # for the timing line logged once the reply is complete
         # Plan quota unit taken before the reply; given back in ``finally`` unless part of the reply was delivered
         run = _quota_run if _quota_run is not None else _QuotaRun()
         run.plans = billing_plans
@@ -1374,6 +1375,17 @@ class ChatStreamService:
 
             end_time = time.time()
             timing_metrics = calculate_time_metrics(start_time, state.first_token_time, end_time)
+            # One line per chat, so response time can be read from the logs: when the run was admitted (agent
+            # loaded, billing passed), when the first token left, and the whole reply. All measured from when the
+            # stream was asked for; the caller's own checks before that are not included.
+            logger.info(
+                "chat timing agent=%s source=%s admitted_ms=%d first_token_ms=%s total_ms=%d",
+                agent_name,
+                trigger_source,
+                (start_time - received_at) * 1000,
+                round((state.first_token_time - received_at) * 1000) if state.first_token_time else "none",
+                (end_time - received_at) * 1000,
+            )
             routed_model = (
                 _active_agent.llm_client.config.model_name if _active_agent and _active_agent.llm_client else None
             )
