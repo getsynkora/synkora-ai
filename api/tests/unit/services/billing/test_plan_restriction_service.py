@@ -61,6 +61,17 @@ class TestPlanRestrictionService:
         # Should call execute once (found active subscription)
         mock_db.execute.assert_called_once()
 
+    async def test_get_tenant_plan_takes_the_newest_when_a_tenant_has_two_active_rows(
+        self, service, mock_db, mock_plan
+    ):
+        """Two active or trial rows used to raise, which refused every chat for that tenant."""
+        from sqlalchemy.dialects import postgresql
+
+        mock_db.execute.return_value = MagicMock(scalar_one_or_none=MagicMock(return_value=mock_plan))
+        assert await service.get_tenant_plan(uuid4()) == mock_plan
+        sql = str(mock_db.execute.call_args.args[0].compile(dialect=postgresql.dialect()))
+        assert "ORDER BY tenant_subscriptions.created_at DESC" in sql and "LIMIT" in sql
+
     async def test_get_tenant_plan_fallback_free(self, service, mock_db, mock_plan):
         tenant_id = uuid4()
         free_plan = MagicMock(spec=SubscriptionPlan)

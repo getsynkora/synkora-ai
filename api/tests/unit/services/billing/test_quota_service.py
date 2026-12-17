@@ -432,8 +432,15 @@ class TestLoadPlans:
         start = datetime(2026, 12, 1, tzinfo=UTC)
         db.execute.return_value.all = MagicMock(
             return_value=[
-                (SubscriptionStatus.CANCELLED, None, None, None, None),
-                (SubscriptionStatus.ACTIVE, start, None, uuid4(), [{"key": "support", "limit": 5}]),
+                (SubscriptionStatus.CANCELLED, None, None, None, None, None),
+                (
+                    SubscriptionStatus.ACTIVE,
+                    start,
+                    None,
+                    uuid4(),
+                    [{"key": "support", "limit": 5}],
+                    {"max_messages_per_conversation": 50},
+                ),
             ]
         )
         plans = await QuotaService(db).load_plans(uuid4())
@@ -444,6 +451,6 @@ class TestLoadPlans:
         assert plans.rows[0] == (SubscriptionFacts(SubscriptionStatus.CANCELLED, None, None), None)
         assert plans.active == (
             SubscriptionFacts(SubscriptionStatus.ACTIVE, start, None),
-            PlanFacts([{"key": "support", "limit": 5}]),
+            PlanFacts([{"key": "support", "limit": 5}], {"max_messages_per_conversation": 50}),
         )
         assert plans.has_inactive is True

@@ -54,8 +54,9 @@ class ChatService:
         """
         try:
             # Use conversation.message_count instead of count() query for O(1) performance
-            result = await db.execute(select(Conversation).filter(Conversation.id == conversation_id))
-            conversation = result.scalar_one_or_none()
+            # The caller has usually just loaded this conversation on the same session; ``get`` then answers from
+            # the session instead of asking the database again.
+            conversation = await db.get(Conversation, conversation_id)
             if not conversation:
                 logger.error(f"Conversation {conversation_id} not found")
                 return None
@@ -71,8 +72,9 @@ class ChatService:
 
             db.add(user_message)
             conversation.increment_message_count()
+            # No refresh after the commit: the id and timestamps are set here, not by the database, and sessions
+            # keep objects loaded after a commit. A refresh would open a new transaction for a row already held.
             await db.commit()
-            await db.refresh(user_message)
 
             # Append to conversation cache. Include page_context so history replay
             # (ConversationService.get_conversation_history_cached) sees it on a

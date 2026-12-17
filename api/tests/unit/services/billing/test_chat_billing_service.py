@@ -406,6 +406,33 @@ class TestValidateChatRequest:
         assert result.is_valid is False
         assert result.error.error_code == BillingErrorCode.INSUFFICIENT_CREDITS
 
+    async def test_message_limit_uses_the_plan_already_read_for_the_chat(self, billing_service):
+        from src.models.tenant_subscription import SubscriptionStatus
+        from src.services.billing.quota_service import PlanFacts, SubscriptionFacts
+
+        tenant_id, conversation_id = uuid.uuid4(), uuid.uuid4()
+        features = {"max_messages_per_conversation": 50}
+        plans = TenantPlans(
+            rows=((SubscriptionFacts(SubscriptionStatus.ACTIVE, None, None), PlanFacts(None, features)),)
+        )
+        billing_service.reuse_plans(tenant_id, plans)
+        billing_service.restriction_service.enforce_message_limit = AsyncMock()
+
+        result = await billing_service.validate_message_limit(tenant_id, conversation_id)
+
+        assert result.is_valid is True
+        billing_service.restriction_service.enforce_message_limit.assert_awaited_once_with(
+            tenant_id, conversation_id, features
+        )
+
+    async def test_message_limit_looks_the_plan_up_when_no_active_plan_is_known(self, billing_service):
+        tenant_id, conversation_id = uuid.uuid4(), uuid.uuid4()
+        billing_service.restriction_service.enforce_message_limit = AsyncMock()
+        await billing_service.validate_message_limit(tenant_id, conversation_id)
+        billing_service.restriction_service.enforce_message_limit.assert_awaited_once_with(
+            tenant_id, conversation_id, None
+        )
+
     async def test_message_limit_checked_when_conversation_provided(self, billing_service):
         """Test that message limit is checked when conversation_id provided."""
         tenant_id = uuid.uuid4()

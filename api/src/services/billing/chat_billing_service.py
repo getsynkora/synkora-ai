@@ -318,11 +318,16 @@ class ChatBillingService:
         Returns:
             BillingValidationResult with is_valid=True if within limit, or error details if not
         """
+        # The plan was already read with the subscriptions for this chat; its features carry the limit. With no
+        # active plan known, the restriction service looks the plan up itself (and falls back to the free plan).
+        plans = self.known_plans(tenant_id)
+        active = plans.active if plans is not None else None
+        features = (active[1].features or {}) if active is not None else None
         try:
-            await self.restriction_service.enforce_message_limit(tenant_id, conversation_id)
+            await self.restriction_service.enforce_message_limit(tenant_id, conversation_id, features)
             return BillingValidationResult(is_valid=True)
         except MessageLimitExceededError as e:
-            limit = await self.restriction_service.get_message_limit(tenant_id)
+            limit = await self.restriction_service.get_message_limit(tenant_id, features)
             return BillingValidationResult(
                 is_valid=False,
                 error=BillingValidationError(
