@@ -285,6 +285,7 @@ class TestHandoffAndGate:
     async def test_gate_skip_returns_none_without_reply(self, handler, bot, client, db, redis):
         handler._get_or_create_conversation = AsyncMock(return_value=_conversation())
         db.get.return_value = _agent()
+        db.get.return_value.tools_config = {"slack_bot_gate": {"mode": "enforce"}}  # only enforce mode can skip
         with _Wired(handler, db, [], action="skip") as wired:
             result = await handler.handle_message(bot, "C1", "U1", "hello", "1.0", None, client)
 

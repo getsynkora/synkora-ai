@@ -163,3 +163,65 @@ async def evaluate_slack_message(
         reason=reason,
         latency_ms=latency_ms,
     )
+
+
+# Shadow scoring runs after the handler has moved on; keep the tasks referenced until they finish.
+_shadow_tasks: set[asyncio.Task] = set()
+
+
+async def _score_for_the_log(
+    cfg: SlackBotGateConfig, tenant_id: Any, text: str, agent_name: str, description: str | None, channel: str
+) -> None:
+    """Shadow mode: score the message on a session of its own and log what enforce mode would have done."""
+    try:
+        from src.core.database import get_async_read_session_factory
+        from src.services.agents.context_relevance_pruner import resolve_typesafe_client_for_pruning
+
+        async with get_async_read_session_factory()() as db:
+            client = await resolve_typesafe_client_for_pruning(tenant_id, db)
+        if client is None:
+            return
+        decision = await evaluate_slack_message(
+            cfg=cfg, client=client, text=text, agent_name=agent_name, description=description
+        )
+        logger.info(
+            "%s gate (shadow) for agent=%s: reason=%s actionable=%s latency_ms=%s",
+            channel,
+            agent_name,
+            decision.reason,
+            decision.actionable,
+            decision.latency_ms,
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("Shadow gate scoring failed: %s", type(exc).__name__)
+
+
+async def gate_message(
+    *,
+    cfg: SlackBotGateConfig,
+    tenant_id: Any,
+    db: Any,
+    text: str,
+    agent_name: str,
+    description: str | None,
+    channel: str,
+) -> SlackBotGateDecision:
+    """
+    Decide whether the agent should run for an incoming channel message.
+
+    Only enforce mode can skip a message, so only enforce mode waits for the score. In shadow mode (the default)
+    the answer is always "run": the credential lookup and the scoring call (up to ``GATE_TIMEOUT_SECONDS``) happen
+    in the background for the log, and the reply does not wait for them.
+    """
+    if cfg.mode == MODE_ENFORCE:
+        from src.services.agents.context_relevance_pruner import resolve_typesafe_client_for_pruning
+
+        client = await resolve_typesafe_client_for_pruning(tenant_id, db)
+        return await evaluate_slack_message(
+            cfg=cfg, client=client, text=text, agent_name=agent_name, description=description
+        )
+
+    task = asyncio.create_task(_score_for_the_log(cfg, tenant_id, text, agent_name, description, channel))
+    _shadow_tasks.add(task)
+    task.add_done_callback(_shadow_tasks.discard)
+    return SlackBotGateDecision(action="run", mode=cfg.mode, reason="shadow: scored in the background", latency_ms=0)
