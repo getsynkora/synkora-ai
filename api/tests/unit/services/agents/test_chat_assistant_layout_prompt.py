@@ -12,7 +12,7 @@ from src.services.agents.chat_stream_service import (
 )
 
 
-async def _build(**kwargs):
+async def _build(message="How do I add a vehicle?", **kwargs):
     service = ChatStreamService.__new__(ChatStreamService)
     builder = MagicMock()
     builder.build_enhanced_prompt = AsyncMock(return_value="BASE PROMPT")
@@ -24,7 +24,7 @@ async def _build(**kwargs):
             conversation_history=None,
             attachment_context="",
             context_text="",
-            message="How do I add a vehicle?",
+            message=message,
             perf_config={},
             **kwargs,
         )
@@ -98,3 +98,23 @@ async def test_the_widget_settings_need_the_assistant_layout_and_no_voice():
 
     for prompt in (other_chat, voice):
         assert CONFIRM_CHANGES_PROMPT not in prompt and SHOW_STEPS_PROMPT not in prompt
+
+
+@pytest.mark.unit
+async def test_a_confirmed_change_is_carried_out_not_asked_again():
+    """On the user's "Confirmed: …" answer the ask-first rule is replaced: with it the agent asked again, forever."""
+    from src.services.agents.chat_stream_service import (
+        CONFIRM_CHANGES_PROMPT,
+        CONFIRMED_CHANGE_PROMPT,
+        user_confirmed,
+    )
+
+    asked = await _build(message="Cancel these overdue tasks", assistant_layout=True, confirm_changes=True)
+    confirmed = await _build(message="Confirmed: Cancel 3 overdue tasks", assistant_layout=True, confirm_changes=True)
+    cancelled = await _build(message="Cancelled: Cancel 3 overdue tasks", assistant_layout=True, confirm_changes=True)
+
+    assert CONFIRM_CHANGES_PROMPT in asked and CONFIRMED_CHANGE_PROMPT not in asked
+    assert CONFIRMED_CHANGE_PROMPT in confirmed and CONFIRM_CHANGES_PROMPT not in confirmed
+    assert CONFIRM_CHANGES_PROMPT in cancelled
+    assert user_confirmed("Confirmed: Text 3 riders\n\nMessage:\nHi!")
+    assert not user_confirmed("Is the change confirmed?") and not user_confirmed(None)

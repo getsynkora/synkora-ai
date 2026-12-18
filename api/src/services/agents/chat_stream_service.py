@@ -149,6 +149,21 @@ CONFIRM_CHANGES_PROMPT = (
     "message: the user sees it as a draft they can edit."
 )
 
+# Replaces the prompt above on the turn that carries the user's "Confirmed: …" answer. With the ask-first rule
+# still in force on that turn, the agent looked the details up again and then asked a second time, forever.
+CONFIRMED_CHANGE_PROMPT = (
+    "# Changing Things\n"
+    "The user has just confirmed the change named in their message ('Confirmed: …'). Carry it out now: look up "
+    "anything you still need, such as ids, then make exactly that change. Do not ask them to confirm again and "
+    "make no other change. If their message ends with a 'Message:' section, send exactly that text."
+)
+
+
+def user_confirmed(message: str | None) -> bool:
+    """Whether this message is the answer the confirmation card sends when the user confirms."""
+    return (message or "").lstrip().startswith("Confirmed:")
+
+
 # Added for assistant-layout widgets with "Show each step while working" (theme_config show_steps).
 SHOW_STEPS_PROMPT = (
     "# Showing Your Work\n"
@@ -1237,8 +1252,9 @@ class ChatStreamService:
             final_tool_names, all_configured_tool_names = self._select_tools(
                 agent, agent_tools, message, mcp_tool_names, allowed_names=_jev_allowed_names
             )
-            if shared_state.get("can_confirm"):
-                # Offered to the model and allowed to run (the registry only runs the run's assigned tools)
+            if shared_state.get("can_confirm") and not user_confirmed(message):
+                # Offered to the model and allowed to run (the registry only runs the run's assigned tools).
+                # Not on the turn that carries the user's confirmation: there is nothing left to ask.
                 if "request_confirmation" not in final_tool_names:
                     final_tool_names = [*final_tool_names, "request_confirmation"]
                 if all_configured_tool_names is not None and "request_confirmation" not in all_configured_tool_names:
@@ -2725,7 +2741,7 @@ class ChatStreamService:
             if site_pages:
                 prompt_parts.append(_format_site_pages(site_pages))
             if confirm_changes:
-                prompt_parts.append(CONFIRM_CHANGES_PROMPT)
+                prompt_parts.append(CONFIRMED_CHANGE_PROMPT if user_confirmed(message) else CONFIRM_CHANGES_PROMPT)
             if show_steps:
                 prompt_parts.append(SHOW_STEPS_PROMPT)
         if language_prompt := language_instruction(language):
