@@ -514,13 +514,14 @@ class MultiProviderLLMClient:
         Use _with_streaming_timeout for full timeout protection.
         """
 
-        async def get_next_chunk():
-            return await generator.__anext__()
-
         try:
             while True:
                 try:
-                    chunk = await asyncio.wait_for(get_next_chunk(), timeout=self.chunk_timeout)
+                    # asyncio.timeout keeps the generator in this task. asyncio.wait_for would run each step in a
+                    # task of its own with a copy of the context, and the token usage and reasoning the provider
+                    # generator stores in context variables at the end of the stream would be lost to the caller.
+                    async with asyncio.timeout(self.chunk_timeout):
+                        chunk = await generator.__anext__()
                     yield chunk
                 except StopAsyncIteration:
                     break

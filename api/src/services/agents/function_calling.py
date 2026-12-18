@@ -688,6 +688,28 @@ class FunctionCallingHandler:
                     _model_name = str(getattr(response, "model", "") or "")
                     _cost = _calc_cost(_model_name, _in_tok, _out_tok) or 0.0
 
+                    # This loop calls the provider SDK directly, so the usage recording inside LLMClient never
+                    # runs for it. Record the call here; the agent's cost and token totals are summed from it.
+                    if _usage is not None and self.runtime_context.tenant_id:
+                        from src.services.billing.llm_cost_service import fire_persist_llm_usage
+
+                        _cost_ctx = getattr(self.llm_client, "_cost_context", None) or {}
+                        fire_persist_llm_usage(
+                            tenant_id=self.runtime_context.tenant_id,
+                            provider=self.llm_client.provider,
+                            model_name=self.llm_client.config.model_name,
+                            input_tokens=_in_tok,
+                            output_tokens=_out_tok,
+                            agent_id=self.runtime_context.agent_id,
+                            conversation_id=self.runtime_context.conversation_id,
+                            cache_read_tokens=_cache_read_tok,
+                            cache_creation_tokens=_cache_creation_tok,
+                            optimization_flags={
+                                "routing_mode": getattr(self.llm_client.config, "routing_mode", "fixed")
+                            },
+                            routing_rules=_cost_ctx.get("routing_rules"),
+                        )
+
                     # Capture LLM inputs for inspection in Agent Lens
                     _sys_parts = [m.get("content", "") for m in conversation_history if m.get("role") == "system"]
                     _sys_prompt_trace = ("\n\n".join(s for s in _sys_parts if s))[:2000] or None

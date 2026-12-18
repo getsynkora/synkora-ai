@@ -406,6 +406,19 @@ class TestTimeoutWrappers:
         assert exc_info.value.timeout == 0.01
         assert exc_info.value.provider == "mock"
 
+    async def test_usage_stored_at_the_end_of_a_stream_reaches_the_caller(self, langfuse):
+        """Provider generators store token usage after the last chunk; the wrapper must not lose it."""
+        client = _make()
+
+        async def stream():
+            yield "first"
+            _llm_usage_ctx.set({"input_tokens": 100, "output_tokens": 30})
+
+        received = [chunk async for chunk in client._wrap_with_chunk_timeout(stream())]
+
+        assert received == ["first"]
+        assert _llm_usage_ctx.get() == {"input_tokens": 100, "output_tokens": 30}
+
 
 # ---------------------------------------------------------------------------
 # LiteLLM model name preparation
