@@ -63,6 +63,13 @@ def handler(llm_client, registry, langfuse):
     return FunctionCallingHandler(llm_client=llm_client, tools=["test_tool"])
 
 
+@pytest.fixture(autouse=True)
+def usage_recording():
+    """Recording a model call writes to the database in the background; keep these unit tests off it."""
+    with patch("src.services.billing.llm_cost_service.fire_persist_llm_usage") as persist:
+        yield persist
+
+
 @pytest.fixture
 def trace_service():
     fake = SimpleNamespace(fire_tool_call=MagicMock(), fire_llm_call=MagicMock(), fire_tool_pruning=MagicMock())
@@ -453,6 +460,32 @@ class TestStreamLlmCallTracing:
         assert tools == [
             {"name": "test_tool", "description": "A test tool", "parameters": TEST_TOOL["parameters"]},
         ]
+
+    async def test_each_model_call_is_recorded_for_cost_totals(self, handler, trace_service, usage_recording):
+        """The tool loop calls the provider SDK itself, so it must record usage; agent cost totals are summed from it."""
+        ctx = RuntimeContextStub()
+        handler.runtime_context = ctx
+        handler.llm_client._cost_context = {"routing_rules": {"cost_per_1k_input": 1}}
+        usage = SimpleNamespace(input_tokens=10, output_tokens=5, cache_read_tokens=2, cache_creation_tokens=1)
+
+        await _run(handler, [_resp(text="answer", usage=usage, model="gpt-4o")])
+
+        kwargs = usage_recording.call_args.kwargs
+        assert usage_recording.call_count == 1
+        assert kwargs["tenant_id"] == ctx.tenant_id
+        assert kwargs["agent_id"] == ctx.agent_id
+        assert kwargs["conversation_id"] == ctx.conversation_id
+        assert kwargs["model_name"] == handler.llm_client.config.model_name
+        assert (kwargs["input_tokens"], kwargs["output_tokens"]) == (10, 5)
+        assert (kwargs["cache_read_tokens"], kwargs["cache_creation_tokens"]) == (2, 1)
+        assert kwargs["routing_rules"] == {"cost_per_1k_input": 1}
+
+    async def test_a_call_without_usage_is_not_recorded(self, handler, trace_service, usage_recording):
+        handler.runtime_context = RuntimeContextStub()
+
+        await _run(handler, [_resp(text="answer")])
+
+        usage_recording.assert_not_called()
 
     async def test_llm_call_trace_failure_is_non_fatal(self, handler, trace_service):
         handler.runtime_context = RuntimeContextStub()
