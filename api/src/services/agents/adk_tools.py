@@ -2312,17 +2312,21 @@ internal_write_file instead. To inspect files, use internal_read_file or interna
                             from src.services.mcp.mcp_client import REQUEST_MCP_CLIENTS_KEY
 
                             _agent_uuid = _UUID(agent_id)
+                            _user_key = (_shared_state or {}).get("mcp_user_key")
                             # The reply's owner shares one connection across its tool calls and closes it at the
                             # end. Without that owner, open one connection for this call alone.
                             _shared = (_shared_state or {}).get(REQUEST_MCP_CLIENTS_KEY)
                             if _shared is not None:
-                                _per_req_client = await _shared.get(_agent_uuid, _user_token, _gsf())
+                                _per_req_client = await _shared.get(
+                                    _agent_uuid, _user_token, _gsf(), user_key=_user_key
+                                )
                             else:
                                 async with _gsf()() as _db:
                                     _per_req_client = await mcp_client_manager.get_agent_client_with_user_token(
                                         agent_id=_agent_uuid,
                                         db=_db,
                                         user_token=_user_token,
+                                        user_key=_user_key,
                                     )
                             if not _per_req_client:
                                 return {

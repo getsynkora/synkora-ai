@@ -32,6 +32,22 @@ logger = logging.getLogger(__name__)
 _TOOL_ERROR_MAX_CHARS = 1000
 
 
+class UserBearer(httpx.Auth):
+    """Signs every request on a connection with the token of the reply that is using it right now.
+
+    A connection kept for a user's next reply would otherwise go on sending the earlier reply's token. With this
+    the connection carries no identity of its own: each request names whoever the current reply verified, and the
+    MCP server checks that token on every call.
+    """
+
+    def __init__(self, token: str) -> None:
+        self.token = token
+
+    def auth_flow(self, request):
+        request.headers["Authorization"] = f"Bearer {self.token}"
+        yield request
+
+
 def _describe_bearer_token(token: str) -> str:
     """Describe authentication without decoding or logging identity claims."""
     return "bearer token present" if token else "none"
@@ -100,6 +116,7 @@ class MCPClient:
         self._retired = False
         # Set on connections opened with one user's token, so the same user's next reply can reuse it.
         self.pool_key: tuple | None = None
+        self.user_bearer: UserBearer | None = None
 
     async def connect(self) -> None:
         async with self._connect_lock:
@@ -244,9 +261,15 @@ class MCPClient:
                 if auth_header.startswith("Bearer "):
                     auth = auth_header[7:]  # Remove "Bearer " prefix
 
+            user_bearer = getattr(server, "user_bearer", None)
+            if user_bearer is not None:
+                auth, described = user_bearer, _describe_bearer_token(user_bearer.token)
+            else:
+                described = _describe_bearer_token(auth) if auth else "none"
+
             logger.info(f"Creating HTTP transport for {server.name}")
             logger.info(f"URL: {server.url}")
-            logger.info(f"Auth: {_describe_bearer_token(auth) if auth else 'none'}")
+            logger.info(f"Auth: {described}")
 
             from src.services.mcp.http_transport import mcp_http_client_factory
 
@@ -556,7 +579,7 @@ class MCPClientManager:
             logger.info(f"Cleared MCP tools cache for agent {agent_id}")
 
     async def get_agent_client_with_user_token(
-        self, agent_id: UUID, db: AsyncSession, user_token: str
+        self, agent_id: UUID, db: AsyncSession, user_token: str, user_key: str | None = None
     ) -> MCPClient | None:
         """
         Create a fresh, non-cached MCP client for a single request, injecting a
@@ -572,6 +595,9 @@ class MCPClientManager:
             agent_id: Agent ID
             db: Async database session
             user_token: Short-lived JWT to use as Bearer token (overrides static config)
+            user_key: Names the verified user the token is for (widget_identity.mcp_user_key). A connection the
+                user's earlier reply left open is reused for it, sending this reply's token. Without it, only a
+                connection opened with this same token is reused.
 
         Returns:
             Connected MCP client or None if no servers configured
@@ -593,6 +619,7 @@ class MCPClientManager:
         # corrupting shared _sa_instance_state.
         import types
 
+        user_bearer = UserBearer(user_token)
         patched_servers: list[Any] = []
         for assoc in associations:
             server = assoc.mcp_server
@@ -610,16 +637,17 @@ class MCPClientManager:
                     auth_config={**(server.auth_config or {}), "token": user_token},
                     headers=server.headers,
                     transport_type="http",
+                    user_bearer=user_bearer,
                 )
             )
 
         pool_key = (
             agent_id,
-            hashlib.sha256(user_token.encode()).hexdigest(),
+            hashlib.sha256((user_key or user_token).encode()).hexdigest(),
             _config_revision(associations),
             id(asyncio.get_running_loop()),
         )
-        reused = await idle_user_connections.take(pool_key)
+        reused = await idle_user_connections.take(pool_key, user_token)
         if reused is not None:
             return reused
 
@@ -627,6 +655,7 @@ class MCPClientManager:
             client = MCPClient(servers=patched_servers, timeout=30, max_retries=3)
             await client.connect()
             client.pool_key = pool_key
+            client.user_bearer = user_bearer
             return client
         except Exception as e:
             logger.error(f"Failed to create per-request MCP client for agent {agent_id}: {e}")
@@ -644,7 +673,8 @@ class RequestMCPClients:
 
     Opening a connection costs the MCP handshake (initialize, then ping), which over the internet is often 1-3
     seconds. A reply that calls three tools would otherwise pay it three times. The owner of the reply calls close()
-    when the reply ends; a connection is never kept past that, because the token belongs to that reply alone.
+    when the reply ends; the token belongs to that reply alone, so a connection kept for the user's next reply
+    signs with that reply's token instead (UserBearer).
     """
 
     def __init__(self) -> None:
@@ -652,7 +682,7 @@ class RequestMCPClients:
         self._lock = asyncio.Lock()
         self._closed = False
 
-    async def get(self, agent_id: UUID, user_token: str, db_factory) -> MCPClient | None:
+    async def get(self, agent_id: UUID, user_token: str, db_factory, user_key: str | None = None) -> MCPClient | None:
         """The open connection for this agent and token, opening it on first use (None when it cannot be opened)."""
         key = (agent_id, user_token)
         async with self._lock:
@@ -662,7 +692,7 @@ class RequestMCPClients:
             if client is None:
                 async with db_factory() as db:
                     client = await mcp_client_manager.get_agent_client_with_user_token(
-                        agent_id=agent_id, db=db, user_token=user_token
+                        agent_id=agent_id, db=db, user_token=user_token, user_key=user_key
                     )
                 if client is not None:
                     self._clients[key] = client
@@ -729,9 +759,10 @@ class IdleUserConnections:
     """Connections a finished reply opened with a user's token, kept briefly for that user's next reply.
 
     Opening one costs the MCP handshake (1-3 seconds over the internet); a chat user usually writes again within
-    a minute. A connection is only ever reused for the same agent, the same token, the same server settings and
-    the same event loop, only within MCP_USER_CLIENT_IDLE_SECONDS (0 turns reuse off), and only after it answers
-    a ping. The server still checks the token on every call. Anything else is closed, as before.
+    a minute. A connection is only ever reused for the same agent, the same verified user, the same server
+    settings and the same event loop, only within MCP_USER_CLIENT_IDLE_SECONDS (0 turns reuse off), and only after
+    it answers a ping. It never sends the earlier reply's token: every request is signed with the token of the reply
+    using it (UserBearer), and the server still checks that token on every call. Anything else is closed, as before.
     """
 
     def __init__(self) -> None:
@@ -745,12 +776,17 @@ class IdleUserConnections:
     def max_idle(self) -> int:
         return max(0, int(os.getenv("MCP_MAX_IDLE_USER_CLIENTS", "64")))
 
-    async def take(self, key: tuple) -> MCPClient | None:
+    async def take(self, key: tuple, user_token: str) -> MCPClient | None:
         await self._expire()
         entry = self._idle.pop(key, None)
         if entry is None:
             return None
         client = entry[0]
+        if client.user_bearer is None:
+            await _disconnect_quietly(client)
+            return None
+        # From here on, the ping included, the connection signs with this reply's token, never the earlier one.
+        client.user_bearer.token = user_token
         if await client.is_alive():
             logger.info("Reusing an open MCP connection for this user")
             return client

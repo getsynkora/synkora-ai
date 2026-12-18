@@ -948,7 +948,10 @@ class TestWidgetChatIdentifiedUser:
         assert args[1] == "hi"
         assert args[2] == [{"role": "user", "content": "earlier"}]
         assert args[3] == conversation_id
-        assert kwargs["shared_state"] == {"mcp_user_token": "mcp-jwt"}
+        assert kwargs["shared_state"] == {
+            "mcp_user_token": "mcp-jwt",
+            "mcp_user_key": f"{widget.id}:org-1:u1",
+        }
         assert kwargs["tenant_id"] == widget.tenant_id
         assert kwargs["language"] == "de"
 

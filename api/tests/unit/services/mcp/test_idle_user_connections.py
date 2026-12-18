@@ -66,10 +66,10 @@ async def tool_server():
     await idle_user_connections.close_all()
 
 
-async def _reply(agent_id, token, server):
+async def _reply(agent_id, token, server, user_key=None):
     """One reply: open (or reuse) the user's connection, call a tool, end the reply."""
     connections = RequestMCPClients()
-    client = await connections.get(agent_id, token, _db_factory(server))
+    client = await connections.get(agent_id, token, _db_factory(server), user_key=user_key)
     result = await client.execute_tool("whoami", {})
     await connections.close()
     assert result.content[0].text == "ok"
@@ -174,3 +174,48 @@ async def test_a_connection_without_a_user_key_is_closed_as_before():
     await idle_user_connections.put(client)
 
     client.disconnect.assert_awaited_once()
+
+
+async def test_a_users_next_reply_reuses_the_connection_with_its_own_new_token(tool_server):
+    """Each reply gets a new token, so the connection is kept by who the user is and signs with the current token."""
+    agent_id, server = uuid.uuid4(), _server()
+
+    first = await _reply(agent_id, "token-of-reply-1", server, user_key="widget:org:rider-a")
+    assert first.user_bearer.token == "token-of-reply-1"
+    second = await _reply(agent_id, "token-of-reply-2", server, user_key="widget:org:rider-a")
+
+    assert second is first
+    assert len(tool_server.opened) == 1
+    assert second.user_bearer.token == "token-of-reply-2"
+
+
+async def test_another_user_never_gets_the_connection_whatever_the_token(tool_server):
+    agent_id, server = uuid.uuid4(), _server()
+
+    first = await _reply(agent_id, "token-1", server, user_key="widget:org:rider-a")
+    other_user = await _reply(agent_id, "token-1", server, user_key="widget:org:rider-b")
+    other_org = await _reply(agent_id, "token-1", server, user_key="widget:org-2:rider-a")
+    other_agent = await _reply(uuid.uuid4(), "token-1", server, user_key="widget:org:rider-a")
+
+    assert len({id(first), id(other_user), id(other_org), id(other_agent)}) == 4
+    assert len(tool_server.opened) == 4
+
+
+async def test_every_request_is_signed_with_the_token_in_use_now():
+    import httpx
+
+    from src.services.mcp.mcp_client import UserBearer
+
+    seen = []
+
+    def handler(request):
+        seen.append(request.headers.get("Authorization"))
+        return httpx.Response(200)
+
+    bearer = UserBearer("token-of-reply-1")
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler), auth=bearer) as http:
+        await http.get("https://tools.example/mcp", headers={"Authorization": "Bearer stale"})
+        bearer.token = "token-of-reply-2"
+        await http.get("https://tools.example/mcp")
+
+    assert seen == ["Bearer token-of-reply-1", "Bearer token-of-reply-2"]

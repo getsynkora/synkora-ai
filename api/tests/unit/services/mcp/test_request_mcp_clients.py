@@ -27,7 +27,7 @@ def opened(monkeypatch):
     """Every connection the manager opens, in order."""
     clients = []
 
-    async def open_client(agent_id, db, user_token):
+    async def open_client(agent_id, db, user_token, user_key=None):
         await asyncio.sleep(0)  # let parallel callers interleave
         client = MagicMock()
         client.disconnect = AsyncMock()

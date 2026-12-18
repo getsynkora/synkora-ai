@@ -29,7 +29,7 @@ from ...models.agent_widget import AgentWidget
 from ...models.whatsapp_bot import WhatsAppBot
 from ..agents.security import decrypt_value, encrypt_value
 from ..mcp.http_transport import mcp_http_client_factory
-from ..security.widget_identity import mint_mcp_user_token, verify_user
+from ..security.widget_identity import mcp_user_key, mint_mcp_user_token, verify_user
 
 logger = logging.getLogger(__name__)
 
@@ -48,6 +48,8 @@ class SenderIdentity:
     user_id: str | None = None
     organization_id: str | None = None
     mcp_user_token: str | None = None
+    # Names the user the token is for (see widget_identity.mcp_user_key)
+    mcp_user_key: str | None = None
     # No account yet, but the business vouched for the number itself: tools may act for the number (sign-up).
     provisional: bool = False
 
@@ -207,4 +209,5 @@ async def resolve_sender(
         user_id=user_id,
         organization_id=organization_id,
         mcp_user_token=mint_mcp_user_token(widget, user_id, organization_id),
+        mcp_user_key=mcp_user_key(widget, user_id, organization_id),
     )

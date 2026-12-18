@@ -591,7 +591,9 @@ class WhatsAppWebhookService:
             await self.db_session.commit()
 
     async def _agent_reply(self, bot, agent, conversation, from_number, message_id, text, meta, identity) -> str:
-        shared_state = {"mcp_user_token": identity.mcp_user_token} if identity.mcp_user_token else None
+        shared_state = None
+        if identity.mcp_user_token:
+            shared_state = {"mcp_user_token": identity.mcp_user_token, "mcp_user_key": identity.mcp_user_key}
         # Tell the agent whether the sender has an account, as host-app context (not something they wrote).
         page_context = None
         if identity.configured:

@@ -97,7 +97,12 @@ def world():
     service._post = post
     redis = FakeRedis()
     identity = SenderIdentity(
-        configured=True, registered=True, user_id="user-1", organization_id="org-1", mcp_user_token="mcp-jwt"
+        configured=True,
+        registered=True,
+        user_id="user-1",
+        organization_id="org-1",
+        mcp_user_token="mcp-jwt",
+        mcp_user_key="w1:org-1:user-1",
     )
     resolve = AsyncMock(return_value=identity)
     with patch.object(svc, "_redis", return_value=redis), patch.object(svc, "resolve_sender", resolve):
@@ -123,7 +128,7 @@ async def test_signed_in_rider_turn_passes_the_mcp_token_and_shows_buttons(world
         await world.service._process_message(world.bot, _message("hi", "wamid.1"), {})
 
     call = agent.calls[0]
-    assert call["shared_state"] == {"mcp_user_token": "mcp-jwt"}
+    assert call["shared_state"] == {"mcp_user_token": "mcp-jwt", "mcp_user_key": "w1:org-1:user-1"}
     assert call["page_context"] == {"channel": "whatsapp", "signed_in": True}
     assert call["db"] is None  # the stream service saves the turn itself: no second copy
     assert call["conversation_id"] == str(world.conversation.id)
@@ -537,12 +542,19 @@ async def test_photo_reaches_the_agent_as_a_link_to_pass_to_tools(world):
 
 async def test_provisional_sender_gets_a_token_and_is_not_signed_in(world):
     world.resolve.return_value = SenderIdentity(
-        configured=True, provisional=True, user_id="phone:+15551234567", mcp_user_token="provisional-jwt"
+        configured=True,
+        provisional=True,
+        user_id="phone:+15551234567",
+        mcp_user_token="provisional-jwt",
+        mcp_user_key="w1:None:phone:+15551234567",
     )
     agent = FakeStream("Welcome!")
     with patch.object(svc, "_get_whatsapp_chat_service", return_value=agent):
         await world.service._process_message(world.bot, _message("hi"), {})
-    assert agent.calls[0]["shared_state"] == {"mcp_user_token": "provisional-jwt"}
+    assert agent.calls[0]["shared_state"] == {
+        "mcp_user_token": "provisional-jwt",
+        "mcp_user_key": "w1:None:phone:+15551234567",
+    }
     assert agent.calls[0]["page_context"] == {"channel": "whatsapp", "signed_in": False, "verified_number": True}
     assert world.conversation.external_user_id is None
 

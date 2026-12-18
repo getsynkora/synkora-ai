@@ -1761,7 +1761,7 @@ async def widget_chat(request: WidgetChatRequest, http_request: Request, db: Asy
         _mcp_user_token: str | None = None
         if verified_claims is not None:
             try:
-                from src.services.security.widget_identity import mint_mcp_user_token
+                from src.services.security.widget_identity import mcp_user_key, mint_mcp_user_token
 
                 if request.user.org_id is None:
                     # Send as a standalone Sentry event (not just a breadcrumb) so it's
@@ -2052,6 +2052,7 @@ async def widget_chat(request: WidgetChatRequest, http_request: Request, db: Asy
         _widget_shared_state: dict[str, Any] = {}
         if _mcp_user_token:
             _widget_shared_state["mcp_user_token"] = _mcp_user_token
+            _widget_shared_state["mcp_user_key"] = mcp_user_key(widget, request.user.id, request.user.org_id)
         raw_stream = chat_stream_service.stream_agent_response(
             agent_slug,
             request.message,
