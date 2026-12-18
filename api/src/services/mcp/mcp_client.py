@@ -344,12 +344,22 @@ class MCPClient:
             await self.connect()  # opened on first use; raises MCPConnectionError when it cannot be
 
         try:
-            logger.info("Discovering tools from MCP servers")
+            # One listing covers every server behind this client. Asking per server (an agent with several servers
+            # asks once for each) reuses it; listing again each time cost a full round of requests per server.
+            listing_is_fresh = (
+                "all" in self._tools_cache and not force_refresh and now - self._tools_cache_times.get("all", 0) < 300
+            )
+            if listing_is_fresh:
+                tools = self._tools_cache["all"]
+            else:
+                logger.info("Discovering tools from MCP servers")
 
-            # FastMCP Client handles tool discovery automatically
-            async with self._operation():
-                tools = await self._client.list_tools()
-            logger.debug(f"MCP tools discovered: {tools}")
+                # FastMCP Client handles tool discovery automatically
+                async with self._operation():
+                    tools = await self._client.list_tools()
+                logger.debug(f"MCP tools discovered: {tools}")
+                self._tools_cache["all"] = tools
+                self._tools_cache_times["all"] = now
             # Note: When multiple servers are configured, tool filtering by server
             # should be handled at a higher level (e.g., in adk_tools.py) using
             # the enabled_tools configuration rather than name prefixes

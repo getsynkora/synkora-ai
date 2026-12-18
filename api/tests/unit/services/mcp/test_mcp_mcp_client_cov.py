@@ -210,6 +210,8 @@ class TestToolsApi:
         client._client.list_tools = AsyncMock(return_value=tools)
         assert await client.discover_tools(server_name="git") == [tools[0]]
         assert await client.discover_tools(server_name="git_hub") == [tools[1]]
+        # One listing serves every server: asking per server must not list them all again each time.
+        assert client._client.list_tools.await_count == 1
 
     async def test_discover_tools_failure_wrapped(self):
         client = MCPClient([_server()])
