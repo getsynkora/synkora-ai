@@ -224,3 +224,71 @@ class TestToWhatsapp:
         messages, options = fmt.plan_reply("Pick **one**:<options>**Trips**|`Wallet`</options>")
         assert options == ["Trips", "Wallet"]
         assert messages[0]["interactive"]["body"]["text"] == "Pick *one*:"
+
+
+class TestCards:
+    REPLY = (
+        "Scooters near you:\n"
+        "<cards>\n"
+        '<card image="https://cdn.example.com/s1.jpg" button="Start AB12">**Scooter AB12**\n🔋 82% · 120 m</card>\n'
+        '<card button="Start CD34">Scooter CD34\n🔋 64% · 300 m</card>\n'
+        "</cards>\n"
+        "<options>Menu</options>"
+    )
+
+    def test_each_card_is_one_message_with_its_picture_text_and_button(self):
+        messages, options = fmt.plan_reply(self.REPLY)
+
+        assert options == ["Start AB12", "Start CD34", "Menu"]
+        assert messages[0] == {"type": "text", "text": "Scooters near you:"}
+        first, second, menu = (m["interactive"] for m in messages[1:])
+        assert first == {
+            "type": "button",
+            "header": {"type": "image", "image": {"link": "https://cdn.example.com/s1.jpg"}},
+            "body": {"text": "*Scooter AB12*\n🔋 82% · 120 m"},
+            "action": {"buttons": [{"type": "reply", "reply": {"id": "opt_0", "title": "Start AB12"}}]},
+        }
+        assert "header" not in second
+        assert second["action"]["buttons"][0]["reply"] == {"id": "opt_1", "title": "Start CD34"}
+        # The other options carry on after the cards, so a tap or a typed number means the same option
+        assert menu["action"]["buttons"][0]["reply"] == {"id": "opt_2", "title": "Menu"}
+        assert fmt.option_from_reply_id("opt_1", options) == "Start CD34"
+        assert fmt.choice_index("2", options) == 1
+
+    def test_a_refused_card_is_sent_as_numbered_text(self):
+        messages, _ = fmt.plan_reply(self.REPLY)
+        assert messages[2]["fallback"].startswith("Scooter CD34\n🔋 64% · 300 m\n\n2. Start CD34")
+        assert messages[3]["fallback"].startswith(f"{fmt.CHOOSE_PROMPT}\n\n3. Menu")
+
+    def test_only_https_pictures_are_passed_on(self):
+        for link in ("http://cdn.example.com/a.jpg", "javascript:alert(1)", "https://cdn.example.com/a b.jpg", ""):
+            messages, _ = fmt.plan_reply(f'<cards><card image="{link}" button="Pick">One</card></cards>')
+            assert "header" not in messages[0]["interactive"]
+
+    def test_a_card_without_a_button_stays_in_the_text(self):
+        messages, options = fmt.plan_reply("Nearby:<cards><card>**Scooter AB12** is 20 m away</card></cards>")
+        assert options == []
+        assert messages == [{"type": "text", "text": "Nearby:\n\n*Scooter AB12* is 20 m away"}]
+
+    def test_no_more_than_five_cards_and_no_repeated_buttons(self):
+        cards = "".join(f'<card button="Start {n}">Scooter {n}</card>' for n in (1, 2, 2, 3, 4, 5, 6))
+        messages, options = fmt.plan_reply(f"<cards>{cards}</cards>")
+        assert options == ["Start 1", "Start 2", "Start 3", "Start 4", "Start 5"]
+        assert [m["type"] for m in messages] == ["text"] + ["interactive"] * 5  # the left-out cards' text is kept
+
+    def test_a_long_button_is_shortened_but_the_agent_gets_it_whole(self):
+        messages, options = fmt.plan_reply('<cards><card button="Start the scooter AB12 now">One</card></cards>')
+        title = messages[0]["interactive"]["action"]["buttons"][0]["reply"]["title"]
+        assert len(title) <= fmt.BUTTON_TITLE
+        assert options == ["Start the scooter AB12 now"]
+
+    def test_with_a_location_request_the_cards_are_text(self):
+        messages, options = fmt.plan_reply('Pick:<cards><card button="A">One</card></cards><request_location/>')
+        assert options == []
+        assert messages[-1]["interactive"]["type"] == "location_request_message"
+        assert "One" in messages[-1]["interactive"]["body"]["text"]
+
+    def test_replies_without_cards_are_unchanged(self):
+        messages, options = fmt.plan_reply("Order placed.<options>Track Order|Cancel Order</options>")
+        assert options == ["Track Order", "Cancel Order"]
+        assert [b["reply"]["id"] for b in messages[0]["interactive"]["action"]["buttons"]] == ["opt_0", "opt_1"]

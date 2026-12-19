@@ -180,3 +180,11 @@ def mint_mcp_user_token(widget, user_id, organization_id, claims=None):
         "org_name": claims.get("org_name"),
     }
     return jwt.encode(payload, _key(widget), algorithm="HS256")
+
+
+def mcp_user_key(widget, user_id, organization_id) -> str:
+    """Names the verified user an MCP token was minted for, from values this server checked itself.
+
+    An open MCP connection is kept for the same user's next reply by this key (the token is new on every reply).
+    """
+    return f"{widget.id}:{organization_id}:{user_id}"

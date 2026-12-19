@@ -14,6 +14,19 @@ An agent that needs the user's location ends its reply with <request_location/>:
 "Send location" button, and the location the user shares reaches the agent as text (see inbound_text). Where the
 button can't be shown, the user is told how to share a location instead.
 
+An agent that shows things to pick from (vehicles, products, orders) writes them as cards:
+
+    Scooters near you:
+    <cards>
+    <card image="https://cdn.example.com/s1.jpg" button="Start AB12">*Scooter AB12*
+    🔋 82% · 120 m away · 5.00 + 1.50/min</card>
+    <card button="Start CD34">*Scooter CD34*
+    🔋 64% · 300 m away · 5.00 + 1.50/min</card>
+    </cards>
+
+Each card is sent as its own message: the picture (optional, an https link) on top, the text, and one button.
+Tapping the button, or typing its number, gives the agent the button's text, exactly as for options.
+
 Agents write Markdown, which WhatsApp does not render: replies are rewritten into WhatsApp's own formatting first
 (see to_whatsapp)."""
 
@@ -33,6 +46,8 @@ CHOOSE_PROMPT = "Choose an option:"
 NUMBER_HINT = "(Reply with the number to select an option)"
 OPTION_ID_PREFIX = "opt_"
 MAX_OPTIONS = 20
+MAX_CARDS = 5
+IMAGE_LINK_LIMIT = 2000
 MAX_OPTION_LENGTH = 100
 
 LOCATION_PROMPT = "Please share your location."
@@ -41,6 +56,9 @@ LOCATION_HINT = "To share it: tap 📎 (or +) → Location → Send your current
 UNSUPPORTED_TEXT = "Sorry, I can only read text, photos and locations. Please type your message."
 
 _OPTIONS_RE = re.compile(r"<options>(.*?)</options>", re.IGNORECASE | re.DOTALL)
+_CARDS_RE = re.compile(r"<cards>(.*?)</cards>", re.IGNORECASE | re.DOTALL)
+_CARD_RE = re.compile(r"<card\b([^>]*)>(.*?)</card>", re.IGNORECASE | re.DOTALL)
+_CARD_ATTR_RE = re.compile(r"(\w+)\s*=\s*\"([^\"]*)\"")
 _LOCATION_RE = re.compile(r"<\s*request_location\s*/?\s*>(?:\s*<\s*/\s*request_location\s*>)?", re.IGNORECASE)
 _ARABIC_DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹", "01234567890123456789")
 
@@ -188,11 +206,13 @@ def split_options(reply: str) -> tuple[str, list[str]]:
     return text, options[:MAX_OPTIONS]
 
 
-def numbered_text(body: str, options: list[str]) -> str:
-    """The options as the numbered list users reply to with a number (when buttons or a list can't be used)."""
+def numbered_text(body: str, options: list[str], first: int = 0) -> str:
+    """The options as the numbered list users reply to with a number (when buttons or a list can't be used).
+
+    first: how many options were already shown before these (cards), so the numbers carry on from there."""
     if not options:
         return body or ""
-    lines = "\n".join(f"{n}. {option}" for n, option in enumerate(options, 1))
+    lines = "\n".join(f"{n}. {option}" for n, option in enumerate(options, first + 1))
     return f"{body or ''}\n\n{lines}\n\n{NUMBER_HINT}".lstrip()
 
 
@@ -200,15 +220,17 @@ def _short(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
 
 
-def interactive_payload(body: str, options: list[str]) -> dict[str, Any] | None:
+def interactive_payload(body: str, options: list[str], first: int = 0) -> dict[str, Any] | None:
     """The `interactive` object showing these options as reply buttons (up to 3 short ones) or a list (up to 10),
-    or None when they can't be shown that way. The body must already fit BODY_LIMIT."""
+    or None when they can't be shown that way. The body must already fit BODY_LIMIT.
+
+    first: how many options were already shown before these (cards); ids carry on from there."""
     if not options or len(options) > MAX_ROWS:
         return None
     body = (body or "").strip() or CHOOSE_PROMPT
     if len(body) > BODY_LIMIT:
         return None
-    ids = [f"{OPTION_ID_PREFIX}{i}" for i in range(len(options))]
+    ids = [f"{OPTION_ID_PREFIX}{first + i}" for i in range(len(options))]
     if len(options) <= MAX_BUTTONS and all(len(o) <= BUTTON_TITLE for o in options):
         return {
             "type": "button",
@@ -251,6 +273,53 @@ def chunk_text(text: str, limit: int = TEXT_LIMIT) -> list[str]:
     return chunks
 
 
+def split_cards(reply: str) -> tuple[str, list[dict[str, str]]]:
+    """Take the cards out of an agent reply: (text without them, cards as {"body", "button", "image"}).
+
+    A card needs text and a button; one without is left out of the cards and its text stays in the reply, so
+    nothing the agent wrote is lost. Only https pictures are passed on (Meta fetches them, this server never does).
+    """
+    reply = reply or ""
+    cards: list[dict[str, str]] = []
+    kept: list[str] = []
+    seen: set[str] = set()
+    for block in _CARDS_RE.findall(reply):
+        for attrs, inner in _CARD_RE.findall(block):
+            given = {name.lower(): value.strip() for name, value in _CARD_ATTR_RE.findall(attrs)}
+            body = to_whatsapp(inner.strip())
+            button = _plain_option(given.get("button", ""))[:MAX_OPTION_LENGTH]
+            if not body or not button or button.casefold() in seen or len(cards) >= MAX_CARDS:
+                if body:
+                    kept.append(inner.strip())  # as written: the reply's text is converted once, later
+                continue
+            seen.add(button.casefold())
+            image = given.get("image", "")
+            if not image.lower().startswith("https://") or len(image) > IMAGE_LINK_LIMIT or re.search(r"\s", image):
+                image = ""
+            cards.append({"body": _short(body, BODY_LIMIT), "button": button, "image": image})
+    text = "\n\n".join([_CARDS_RE.sub("", reply).strip(), *kept]).strip()
+    return text, cards
+
+
+def card_payload(card: dict[str, str], index: int) -> dict[str, Any]:
+    """The `interactive` object for one card: its picture on top, its text and its one button."""
+    payload: dict[str, Any] = {
+        "type": "button",
+        "body": {"text": card["body"]},
+        "action": {
+            "buttons": [
+                {
+                    "type": "reply",
+                    "reply": {"id": f"{OPTION_ID_PREFIX}{index}", "title": _short(card["button"], BUTTON_TITLE)},
+                }
+            ]
+        },
+    }
+    if card["image"]:
+        payload["header"] = {"type": "image", "image": {"link": card["image"]}}
+    return payload
+
+
 def location_request_payload(body: str) -> dict[str, Any]:
     """The `interactive` object asking the user to share their location, with WhatsApp's "Send location" button."""
     return {"type": "location_request_message", "body": {"text": body}, "action": {"name": "send_location"}}
@@ -276,8 +345,13 @@ def plan_reply(reply: str) -> tuple[list[dict[str, Any]], list[str]]:
     """
     reply = reply or ""
     wants_location = bool(_LOCATION_RE.search(reply))
-    text, options = split_options(_LOCATION_RE.sub("", reply))
+    reply, cards = split_cards(_LOCATION_RE.sub("", reply))
+    text, options = split_options(reply)
     text = to_whatsapp(text)
+    if cards and not wants_location:
+        return _card_messages(text, cards, options)
+    if cards:  # with a location request the cards are shown as text: one thing to tap at a time
+        text = "\n\n".join([text, *(card["body"] for card in cards)]).strip()
     if wants_location:
         messages, _ = _location_request(text)
         if options:  # choices offered as well (e.g. "Cancel"): sent after the location button
@@ -300,6 +374,28 @@ def plan_reply(reply: str) -> tuple[list[dict[str, Any]], list[str]]:
     fallback = numbered_text("" if lead_chunks else body, options)
     messages.append({"type": "interactive", "interactive": payload, "fallback": fallback})
     return messages, options
+
+
+def _card_messages(
+    text: str, cards: list[dict[str, str]], options: list[str]
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """The reply's text, then one message per card, then its other options. The cards' buttons come first in the
+    options the user can answer, so "1" is the first card."""
+    buttons = [card["button"] for card in cards]
+    taken = {button.casefold() for button in buttons}
+    others = [option for option in options if option.casefold() not in taken]
+    messages: list[dict[str, Any]] = [{"type": "text", "text": chunk} for chunk in chunk_text(text)] if text else []
+    for index, card in enumerate(cards):
+        fallback = numbered_text(card["body"], [card["button"]], first=index)
+        messages.append({"type": "interactive", "interactive": card_payload(card, index), "fallback": fallback})
+    if others:
+        payload = interactive_payload(CHOOSE_PROMPT, others, first=len(cards))
+        numbered = numbered_text(CHOOSE_PROMPT, others, first=len(cards))
+        if payload is None:
+            messages.append({"type": "text", "text": numbered})
+        else:
+            messages.append({"type": "interactive", "interactive": payload, "fallback": numbered})
+    return messages, [*buttons, *others]
 
 
 def choice_index(message: str, options: list[str]) -> int | None:
