@@ -60,9 +60,10 @@ spec:
         - secretRef:
             name: synkora-secrets
         resources:
+          # Request = measured steady use plus headroom, so the scheduler does not overpack a node (evictions on rollout).
           requests:
             # Agent tasks spawn sub-processes, load models, and hold large context windows.
-            memory: "1Gi"
+            memory: "1536Mi"
             cpu: "500m"
           limits:
             memory: "4Gi"
