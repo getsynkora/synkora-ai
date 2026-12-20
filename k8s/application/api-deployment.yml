@@ -64,8 +64,9 @@ spec:
         - secretRef:
             name: synkora-secrets
         resources:
+          # Request = measured steady use plus headroom, so the scheduler does not overpack a node (evictions on rollout).
           requests:
-            memory: "1Gi"
+            memory: "1792Mi"
             cpu: "500m"
             ephemeral-storage: "1Gi"
           limits:
