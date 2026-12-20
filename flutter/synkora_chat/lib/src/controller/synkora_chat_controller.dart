@@ -15,6 +15,10 @@ import '../l10n/synkora_chat_strings.dart';
 /// How long before an inactive session is automatically closed.
 const _kInactivityDuration = Duration(hours: 1);
 
+// After a dropped connection: how often and how long to look for the saved reply.
+const _kRecoverAttempts = 3;
+const _kRecoverInterval = Duration(seconds: 2);
+
 /// Public state API for the chat. Extend ChangeNotifier so any Flutter
 /// widget can listen with ListenableBuilder or AnimatedBuilder.
 class SynkoraChatController extends ChangeNotifier {
@@ -30,6 +34,10 @@ class SynkoraChatController extends ChangeNotifier {
 
   String? userId;
   final String? sessionId;
+
+  /// Open on the start screen instead of the last conversation. The last
+  /// conversation is still in the list of past chats.
+  final bool startWithNewChat;
   WidgetUser? user;
   String? userHash;
 
@@ -40,6 +48,7 @@ class SynkoraChatController extends ChangeNotifier {
     this.user,
     this.userHash,
     String? identityToken,
+    this.startWithNewChat = false,
     CacheDatabase? cacheDatabase,
   }) : _client = client {
     _cache = LocalCache(cacheDatabase ?? CacheDatabase());
@@ -143,8 +152,12 @@ class SynkoraChatController extends ChangeNotifier {
   /// Send a message programmatically — e.g. from a button outside the widget.
   /// When [SynkoraChatWidget] is used, it also switches the view to the chat screen.
   /// No-ops if [text] is blank or if already streaming.
-  void triggerMessage(String text) {
+  ///
+  /// With [newSession] the message opens its own conversation instead of being
+  /// added to the one on screen (e.g. a refund request sent from another page).
+  Future<void> triggerMessage(String text, {bool newSession = false}) async {
     if (text.trim().isEmpty || _isStreaming) return;
+    if (newSession) await startNewSession();
     _messageTriggerController.add(text);
   }
 
@@ -348,6 +361,7 @@ class SynkoraChatController extends ChangeNotifier {
     _isLoading = true;
     _error = null;
     _notify();
+    if (startWithNewChat) return _initOnStartScreen();
 
     try {
       // Clean up messages stuck mid-stream from a previous session
@@ -369,26 +383,14 @@ class SynkoraChatController extends ChangeNotifier {
 
       _config = results[0] as WidgetConfig;
 
-      // Merge server history: server wins by id
+      // The server's history replaces the cached copy. Merging the two by id kept
+      // every message twice: a message sent from this device is cached under a
+      // local id ('local_…', 'streaming_…') and comes back under its server id.
       final history = results[1] as WidgetChatHistory;
       _conversationId = history.conversationId ?? _conversationId;
       final serverMessages = history.messages;
       if (serverMessages.isNotEmpty) {
-        final byId = <String, ChatMessage>{};
-        for (final m in _messages) {
-          byId[m.id] = m;
-        }
-        for (final m in serverMessages) {
-          byId[m.id] = m;
-        }
-        _messages = byId.values.toList()
-          ..sort((a, b) => a.timestamp.compareTo(b.timestamp));
-        await _cache.upsertMessages(
-          _client.widgetKey,
-          _identityKey,
-          _messages,
-          convId: _conversationId,
-        );
+        await _showServerMessages(serverMessages);
       }
 
       // Populate sessions list
@@ -403,6 +405,28 @@ class SynkoraChatController extends ChangeNotifier {
           }
         }
       }
+    } catch (e) {
+      _error = e.toString();
+    } finally {
+      _isLoading = false;
+      _notify();
+    }
+  }
+
+  /// Opening on the start screen: nothing of the last conversation is loaded
+  /// (it stays in the list of past chats) and the first message opens a new one.
+  Future<void> _initOnStartScreen() async {
+    _messages = [];
+    _conversationId = null;
+    _forceNewOnNextSend = true;
+    try {
+      final historyUserId = user?.id ?? userId;
+      final results = await Future.wait<dynamic>([
+        _client.loadConfig(),
+        if (historyUserId != null) _client.listSessions(userId: historyUserId),
+      ]);
+      _config = results[0] as WidgetConfig;
+      if (results.length > 1) _sessions = results[1] as List<WidgetSession>;
     } catch (e) {
       _error = e.toString();
     } finally {
@@ -497,6 +521,7 @@ class SynkoraChatController extends ChangeNotifier {
             _updateStreamingMessage(streamingId, buffer.toString());
           });
         } else if (event is DoneEvent) {
+          _countSavedUserText(text);
           // Cancel any pending throttled render — finalizeStreamingMessage
           // will render the complete content immediately below.
           _renderFlushTimer?.cancel();
@@ -524,6 +549,7 @@ class SynkoraChatController extends ChangeNotifier {
         } else if (event is ErrorEvent) {
           _renderFlushTimer?.cancel();
           _renderFlushTimer = null;
+          if (await _recoverReplyFromServer(text)) return;
           _removeMessage(streamingId);
           _error = event.message;
           _appendAssistantErrorMessage(event.message);
@@ -548,11 +574,11 @@ class SynkoraChatController extends ChangeNotifier {
           } else {
             _removeMessage(streamingId);
           }
+          // event.summary is the note written for the support agent; the user
+          // reads the standard line instead.
           _appendSystemMessage(
             'handoff_${DateTime.now().millisecondsSinceEpoch}',
-            event.summary.isNotEmpty
-                ? event.summary
-                : strings.headerConnectedToSupport,
+            strings.headerConnectedToSupport,
             MessageRole.operator,
           );
           _isStreaming = false;
@@ -599,9 +625,11 @@ class SynkoraChatController extends ChangeNotifier {
     } catch (e) {
       _renderFlushTimer?.cancel();
       _renderFlushTimer = null;
-      _removeMessage(streamingId);
-      _error = e.toString();
-      _appendAssistantErrorMessage(_error!);
+      if (!await _recoverReplyFromServer(text)) {
+        _removeMessage(streamingId);
+        _error = e.toString();
+        _appendAssistantErrorMessage(_error!);
+      }
     } finally {
       _isStreaming = false;
       // a confirmed plan only follows the run that carries it out
@@ -773,6 +801,7 @@ class SynkoraChatController extends ChangeNotifier {
 
   Future<void> clearSession() async {
     if (_isStreaming) return;
+    _leaveHandoff();
     _messages = [];
     _conversationId = null;
     _error = null;
@@ -930,6 +959,7 @@ class SynkoraChatController extends ChangeNotifier {
   /// Resume an existing session: sets conversation ID and loads its messages.
   Future<void> resumeSession(String conversationId) async {
     if (_isStreaming) return;
+    _leaveHandoff();
     _conversationId = conversationId;
     // A "new chat" pressed earlier must not split the resumed conversation.
     _forceNewOnNextSend = false;
@@ -946,13 +976,7 @@ class SynkoraChatController extends ChangeNotifier {
       if (bundle.conversationId != null) {
         _conversationId = bundle.conversationId;
       }
-      _messages = bundle.messages;
-      await _cache.upsertMessages(
-        _client.widgetKey,
-        _identityKey,
-        _messages,
-        convId: _conversationId,
-      );
+      await _showServerMessages(bundle.messages);
     } catch (_) {
       // Non-fatal — show empty chat, user can still send messages
     } finally {
@@ -965,6 +989,7 @@ class SynkoraChatController extends ChangeNotifier {
   /// Start a fresh session (clears current messages and conversation ID).
   Future<void> startNewSession() async {
     if (_isStreaming) return;
+    _leaveHandoff();
     _inactivityTimer?.cancel();
     _inactivityTimer = null;
     _messages = [];
@@ -974,6 +999,80 @@ class SynkoraChatController extends ChangeNotifier {
     _forceNewOnNextSend = true;
     await _cache.clearMessages(_client.widgetKey, _identityKey);
     _notify();
+  }
+
+  /// The handoff belongs to one conversation. Leaving it (new chat, another
+  /// chat opened, chat cleared) must not keep the "connected to support"
+  /// banner and the hidden input on the next one.
+  void _leaveHandoff() {
+    _userTextsOnServer.clear(); // another conversation follows
+    _isHandoffActive = false;
+    _pendingApproval = null;
+    _stopHandoffPolling();
+  }
+
+  /// How many times each text is known to be saved on the server as a user
+  /// message of this conversation.
+  final _userTextsOnServer = <String, int>{};
+
+  bool Function(ChatMessage) _sameUserText(String text) =>
+      (m) => m.role == MessageRole.user && m.content.trim() == text.trim();
+
+  void _countSavedUserText(String text) => _userTextsOnServer.update(
+        text.trim(),
+        (count) => count + 1,
+        ifAbsent: () => 1,
+      );
+
+  /// Show [serverMessages] as the conversation and make them the cached copy.
+  Future<void> _showServerMessages(List<ChatMessage> serverMessages) async {
+    _messages = List.of(serverMessages)
+      ..sort((a, b) => a.timestamp.compareTo(b.timestamp));
+    _userTextsOnServer.clear();
+    for (final m in _messages) {
+      if (m.role == MessageRole.user) _countSavedUserText(m.content);
+    }
+    await _cache.clearMessages(_client.widgetKey, _identityKey);
+    await _cache.upsertMessages(
+      _client.widgetKey,
+      _identityKey,
+      _messages,
+      convId: _conversationId,
+    );
+  }
+
+  /// The connection can drop while the reply is being written (the app went to
+  /// the background). The server still finishes and saves the reply, so read
+  /// the conversation back instead of showing an error. Returns true when the
+  /// reply to [sentText] was found and is now on screen.
+  Future<bool> _recoverReplyFromServer(String sentText) async {
+    final conversationId = _conversationId;
+    if (conversationId == null) return false;
+    for (var attempt = 0; attempt < _kRecoverAttempts; attempt++) {
+      if (attempt > 0) await Future<void>.delayed(_kRecoverInterval);
+      try {
+        final bundle = await _client.loadHistoryBundle(
+          conversationId: conversationId,
+        );
+        final messages = bundle.messages;
+        // The same text may have been sent and answered before (a second "yes").
+        // The reply counts only when the server holds one more copy than it did.
+        final sentAt = messages.lastIndexWhere(_sameUserText(sentText));
+        final answered = messages.where(_sameUserText(sentText)).length >
+                (_userTextsOnServer[sentText.trim()] ?? 0) &&
+            messages.skip(sentAt + 1).any((m) => m.role != MessageRole.user);
+        if (answered) {
+          await _showServerMessages(messages);
+          _error = null;
+          _isStreaming = false;
+          _notify();
+          return true;
+        }
+      } catch (_) {
+        // still offline: try again, then fall back to the error message
+      }
+    }
+    return false;
   }
 
   void _resetInactivityTimer() {

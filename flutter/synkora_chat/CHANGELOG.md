@@ -1,3 +1,26 @@
+## 1.18.1
+
+- **Fix:** each message is shown once. Reopening the chat no longer repeats the
+  last question and answer (the cached copy was merged with the server's copy
+  of the same messages).
+- **Fix:** leaving the app while a reply is being written no longer ends in
+  "Something went wrong": the saved reply is read back from the server.
+- **Fix:** "New chat" starts a new conversation straight away. The "Clear
+  current chat" dialog is gone; the previous conversation stays in the list.
+- **Fix:** a new or reopened conversation no longer shows the "connected to
+  support" banner of the previous one.
+- **Fix:** the note written for the support agent at a handoff is not shown in
+  the chat.
+- **New:** `triggerMessage(text, newSession: true)` sends a message in its own
+  conversation.
+- **New:** `SynkoraChatController(startWithNewChat: true)` opens on the start
+  screen instead of the last conversation, which stays in the list of chats.
+- **Assistant layout:** the user's message is a light grey bubble; follow-up
+  questions are chips as wide as their text; the input is one pill with the
+  send button inside, and a soft glow sits behind it while an answer is on its
+  way; the chats drawer and its "New chat" button stay white under any host
+  app theme.
+
 ## 1.18.0
 
 The assistant layout gets the new Ask AI design.

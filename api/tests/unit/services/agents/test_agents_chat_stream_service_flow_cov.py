@@ -364,7 +364,9 @@ class TestHappyPath:
         }
         events = await h.run(shared_state=shared_state)
         assert _types(events) == ["start", "chunk", "chunk", "handoff_initiated", "approval_required", "done"]
-        assert events[3]["summary"] == "needs a human"
+        # the internal note for the support agent never reaches the end user's chat
+        assert events[3]["summary"] == ""
+        assert "needs a human" not in str(events)
         assert events[4]["approval_id"] == "ap-1"
         approval = shared_state["approval_config"]
         assert approval["require_approval"] is True

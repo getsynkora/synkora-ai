@@ -305,49 +305,11 @@ class _SynkoraChatWidgetState extends State<SynkoraChatWidget> {
     await _controller.send(prompt);
   }
 
-  Future<void> _clearSession() async {
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        backgroundColor: _kPanel,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        title: Text(
-          _s.clearChatTitle,
-          style: ChatTextStyles.txtStyleSemiB16.copyWith(color: _kInk),
-        ),
-        content: Text(
-          _s.clearChatBody,
-          style: ChatTextStyles.txtStyleRegular14.copyWith(color: _kMuted),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: Text(
-              _s.cancel,
-              style: ChatTextStyles.txtStyleSemiB14.copyWith(color: _kMuted),
-            ),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(context, true),
-            style: FilledButton.styleFrom(
-              backgroundColor: _kTeal,
-              foregroundColor: Colors.white,
-              shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(10)),
-            ),
-            child: Text(
-              _s.clear,
-              style:
-                  ChatTextStyles.txtStyleSemiB14.copyWith(color: Colors.white),
-            ),
-          ),
-        ],
-      ),
-    );
-    if (confirmed == true) {
-      await _controller.clearSession();
-      if (mounted) setState(() => _overlay = _OverlayView.none);
-    }
+  /// "New chat": the conversation on screen is kept under "Your conversations";
+  /// the next message opens a new one. Nothing is deleted, so nothing to confirm.
+  Future<void> _newChat() async {
+    await _controller.startNewSession();
+    if (mounted) setState(() => _overlay = _OverlayView.chatMessages);
   }
 
   Color get _primary =>
@@ -519,7 +481,7 @@ class _SynkoraChatWidgetState extends State<SynkoraChatWidget> {
           IconButton(
             icon: Icon(Icons.add_comment_outlined, color: fg),
             tooltip: _s.newChat,
-            onPressed: _clearSession,
+            onPressed: _newChat,
           ),
         if (widget.onClose != null)
           IconButton(
