@@ -22,6 +22,7 @@ const _aSubtle = Color(0xFFA4A7AE);
 const _aBorder = Color(0xFFE9EAEB);
 const _aBorderStrong = Color(0xFFD5D7DA);
 const _aHover = Color(0xFFFAFAFA);
+const _aUserBubble = Color(0xFFF5F5F5);
 const _aStepBg = Color(0xFFEFEDFD);
 const _aStepFg = Color(0xFF5B4FD6);
 const _aChipBg = Color(0xFFF4F3FF);
@@ -601,103 +602,104 @@ class _AssistantLayoutState extends State<_AssistantLayout> {
     }
     final canSend = canType && _input.text.trim().isNotEmpty && !_busy;
     final focused = _focus.hasFocus;
-    return Container(
-      decoration:
-          const BoxDecoration(border: Border(top: BorderSide(color: _aBorder))),
-      padding: EdgeInsets.fromLTRB(16, 10, 16, 12 + bottomInset),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          // the composer: its edge turns into the gradient while typing
-          AnimatedContainer(
-            duration: const Duration(milliseconds: 120),
-            padding: EdgeInsets.all(focused ? 1.5 : 1),
-            decoration: BoxDecoration(
-              gradient: focused ? _gradient : null,
-              color: focused ? null : _aBorderStrong,
-              borderRadius: BorderRadius.circular(12),
-              boxShadow: focused
-                  ? [
-                      BoxShadow(
-                          color: _accents[1].withValues(alpha: 0.16),
-                          blurRadius: 12,
-                          spreadRadius: 2)
-                    ]
-                  : const [
-                      BoxShadow(
-                          color: Color(0x0D0A0D12),
-                          blurRadius: 2,
-                          offset: Offset(0, 1))
-                    ],
-            ),
-            child: Container(
-              padding: const EdgeInsets.fromLTRB(12, 8, 8, 8),
+    return DecoratedBox(
+      // a soft glow in the accent colours rises behind the input while the
+      // assistant is working on an answer
+      decoration: BoxDecoration(
+        gradient: _busy
+            ? LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: [
+                  Colors.white,
+                  Color.lerp(Colors.white, _accents.first, 0.16)!,
+                  Color.lerp(Colors.white, _accents.last, 0.22)!,
+                ],
+              )
+            : null,
+      ),
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(16, 10, 16, 12 + bottomInset),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            // one pill: the text, and the send button at its end
+            AnimatedContainer(
+              duration: const Duration(milliseconds: 120),
+              padding: const EdgeInsets.fromLTRB(18, 5, 6, 5),
               decoration: BoxDecoration(
-                  color: Colors.white,
-                  borderRadius: BorderRadius.circular(focused ? 10.5 : 11)),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(24),
+                border: Border.all(
+                    color: focused ? _accents[1] : _aBorderStrong,
+                    width: focused ? 1.5 : 1),
+                boxShadow: const [
+                  BoxShadow(
+                      color: Color(0x0D0A0D12),
+                      blurRadius: 2,
+                      offset: Offset(0, 1))
+                ],
+              ),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.end,
                 children: [
-                  TextField(
-                    controller: _input,
-                    focusNode: _focus,
-                    enabled: canType,
-                    minLines: 1,
-                    maxLines: 5,
-                    textInputAction: TextInputAction.send,
-                    onSubmitted: (_) => _ask(_input.text),
-                    style: _aText(15, color: _aInk, height: 1.4),
-                    cursorColor: _accents[1],
-                    decoration: InputDecoration(
-                      isCollapsed: true,
-                      border: InputBorder.none,
-                      hintText: _placeholder(s),
-                      hintStyle: _aText(15, color: _aMuted, height: 1.4),
-                      contentPadding: const EdgeInsets.symmetric(vertical: 6),
+                  Expanded(
+                    child: TextField(
+                      controller: _input,
+                      focusNode: _focus,
+                      enabled: canType,
+                      minLines: 1,
+                      maxLines: 5,
+                      textInputAction: TextInputAction.send,
+                      onSubmitted: (_) => _ask(_input.text),
+                      style: _aText(15, color: _aInk, height: 1.4),
+                      cursorColor: _accents[1],
+                      decoration: InputDecoration(
+                        isCollapsed: true,
+                        border: InputBorder.none,
+                        hintText: _placeholder(s),
+                        hintStyle: _aText(15, color: _aMuted, height: 1.4),
+                        contentPadding: const EdgeInsets.symmetric(vertical: 8),
+                      ),
                     ),
                   ),
-                  const SizedBox(height: 4),
-                  Row(
-                    children: [
-                      const Spacer(),
-                      Semantics(
-                        button: true,
-                        label: s.send,
-                        child: GestureDetector(
-                          onTap: canSend ? () => _ask(_input.text) : null,
-                          child: AnimatedContainer(
-                            duration: const Duration(milliseconds: 120),
-                            width: 34,
-                            height: 34,
-                            decoration: BoxDecoration(
-                              shape: BoxShape.circle,
-                              gradient: canSend
-                                  ? LinearGradient(
-                                      colors: _accents,
-                                      begin: Alignment.topLeft,
-                                      end: Alignment.bottomRight)
-                                  : null,
-                              color: canSend ? null : _aBorderStrong,
-                            ),
-                            child: const Icon(Icons.send_rounded,
-                                size: 17, color: Colors.white),
-                          ),
+                  const SizedBox(width: 8),
+                  Semantics(
+                    button: true,
+                    label: s.send,
+                    child: GestureDetector(
+                      onTap: canSend ? () => _ask(_input.text) : null,
+                      child: AnimatedContainer(
+                        duration: const Duration(milliseconds: 120),
+                        width: 34,
+                        height: 34,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          gradient: canSend
+                              ? LinearGradient(
+                                  colors: _accents,
+                                  begin: Alignment.topLeft,
+                                  end: Alignment.bottomRight)
+                              : null,
+                          color: canSend ? null : _aBorderStrong,
                         ),
+                        child: const Icon(Icons.arrow_upward_rounded,
+                            size: 18, color: Colors.white),
                       ),
-                    ],
+                    ),
                   ),
                 ],
               ),
             ),
-          ),
-          if (_theme.disclaimer.isNotEmpty) ...[
-            const SizedBox(height: 8),
-            Text(_theme.disclaimer,
-                textAlign: TextAlign.center,
-                style: _aText(11, color: _aSubtle, height: 1.45)),
+            if (_theme.disclaimer.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Text(_theme.disclaimer,
+                  textAlign: TextAlign.center,
+                  style: _aText(11, color: _aSubtle, height: 1.45)),
+            ],
           ],
-        ],
+        ),
       ),
     );
   }
@@ -761,6 +763,7 @@ class _HistoryDrawer extends StatelessWidget {
           width: width < 360 ? width * 0.86 : 300,
           height: double.infinity,
           decoration: const BoxDecoration(
+            color: Colors.white,
             border: Border(right: BorderSide(color: _aBorder)),
             boxShadow: [
               BoxShadow(
@@ -812,6 +815,9 @@ class _HistoryDrawer extends StatelessWidget {
                           style: _aText(13,
                               weight: FontWeight.w500, color: _aInk)),
                       style: OutlinedButton.styleFrom(
+                        backgroundColor: Colors.white,
+                        foregroundColor: _aInk,
+                        disabledForegroundColor: _aSubtle,
                         minimumSize: const Size.fromHeight(38),
                         side: const BorderSide(color: _aBorderStrong),
                         shape: RoundedRectangleBorder(
@@ -1209,9 +1215,10 @@ class _UserRow extends StatelessWidget {
               BoxConstraints(maxWidth: MediaQuery.of(context).size.width * 0.8),
           child: Container(
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-            decoration: const BoxDecoration(
-              color: _aInk,
-              borderRadius: BorderRadius.only(
+            decoration: BoxDecoration(
+              color: _aUserBubble,
+              border: Border.all(color: _aBorder),
+              borderRadius: const BorderRadius.only(
                 topLeft: Radius.circular(14),
                 topRight: Radius.circular(4),
                 bottomLeft: Radius.circular(14),
@@ -1219,7 +1226,7 @@ class _UserRow extends StatelessWidget {
               ),
             ),
             child: SelectableText(text,
-                style: _aText(15, color: Colors.white, height: 1.4)),
+                style: _aText(15, color: _aInk, height: 1.4)),
           ),
         ),
       ),
@@ -1524,28 +1531,29 @@ class _AnswerBubbleState extends State<_AnswerBubble>
                         if (parts.questions.isNotEmpty) ...[
                           const SizedBox(height: 12),
                           for (final question in parts.questions) ...[
-                            Material(
-                              color: Colors.white,
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(8),
-                                side: const BorderSide(color: _aBorder),
-                              ),
-                              clipBehavior: Clip.antiAlias,
-                              child: InkWell(
-                                onTap: widget.busy
-                                    ? null
-                                    : () => widget.onAsk(question),
-                                child: Padding(
-                                  padding: const EdgeInsets.symmetric(
-                                      horizontal: 12, vertical: 10),
-                                  child: Text(question,
-                                      style: _aText(14,
-                                          weight: FontWeight.w600,
-                                          color: const Color(0xFF2B5BD7))),
+                            Align(
+                              alignment: AlignmentDirectional.centerStart,
+                              child: Material(
+                                color: Colors.white,
+                                shape: const StadiumBorder(
+                                    side: BorderSide(color: _aBorderStrong)),
+                                clipBehavior: Clip.antiAlias,
+                                child: InkWell(
+                                  onTap: widget.busy
+                                      ? null
+                                      : () => widget.onAsk(question),
+                                  child: Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                        horizontal: 14, vertical: 9),
+                                    child: Text(question,
+                                        style: _aText(14,
+                                            weight: FontWeight.w600,
+                                            color: _aInk)),
+                                  ),
                                 ),
                               ),
                             ),
-                            const SizedBox(height: 6),
+                            const SizedBox(height: 8),
                           ],
                         ],
                       ],

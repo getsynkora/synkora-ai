@@ -1428,12 +1428,11 @@ class ChatStreamService:
             # Emit handoff_initiated SSE if the agent called handoff_to_human this turn
             if shared_state and shared_state.get("handoff_initiated"):
                 _handoff_data = shared_state["handoff_initiated"]
+                # The reason is an internal note for the support agent (it stays on the conversation
+                # for the inbox). It is not sent to the end user's chat, which showed it as a message.
                 yield await generate_sse_event(
                     "handoff_initiated",
-                    {
-                        "summary": _handoff_data.get("reason", ""),
-                        "conversation_id": _handoff_data.get("conversation_id"),
-                    },
+                    {"summary": "", "conversation_id": _handoff_data.get("conversation_id")},
                 )
 
             # Emit confirmation_required SSE if the agent asked the user to confirm a change this turn

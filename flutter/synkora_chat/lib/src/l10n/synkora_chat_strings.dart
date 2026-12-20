@@ -95,8 +95,6 @@ class SynkoraChatStrings {
   String get endSession => _t('end_session');
 
   // Clear-chat dialog
-  String get clearChatTitle => _t('clear_chat_title');
-  String get clearChatBody => _t('clear_chat_body');
   String get cancel => _t('cancel');
   String get clear => _t('clear');
 
@@ -209,9 +207,6 @@ class SynkoraChatStrings {
     'session_active': 'Active',
     'session_closed': 'Closed',
     'end_session': 'End',
-    'clear_chat_title': 'Clear current chat',
-    'clear_chat_body':
-        'This starts a fresh local chat. Server-side history is kept.',
     'cancel': 'Cancel',
     'clear': 'Clear',
     'pre_chat_intro':
@@ -313,9 +308,6 @@ class SynkoraChatStrings {
     'session_active': 'Aktiv',
     'session_closed': 'Geschlossen',
     'end_session': 'Beenden',
-    'clear_chat_title': 'Aktuellen Chat leeren',
-    'clear_chat_body':
-        'Dadurch wird ein neuer lokaler Chat gestartet. Der Verlauf auf dem Server bleibt erhalten.',
     'cancel': 'Abbrechen',
     'clear': 'Leeren',
     'pre_chat_intro':
