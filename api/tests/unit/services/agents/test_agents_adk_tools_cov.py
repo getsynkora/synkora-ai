@@ -677,10 +677,11 @@ class TestApprovalGate:
         assert ctx.shared_state["approval_triggered"] is True
         assert ctx.shared_state["chat_approval_pending"] == {
             "approval_id": "ap-1",
-            "tool_name": "lookup",
+            # The card names what the call does, never the tool
+            "tool_name": "Looking up",
             "tool_args": self.ARGS,
             "expires_at": "soon",
-            "message": "Please approve",
+            "message": "Looking up: this needs your approval before it runs.",
         }
 
     async def test_task_approval_is_requested(self):

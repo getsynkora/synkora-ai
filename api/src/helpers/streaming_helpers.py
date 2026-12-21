@@ -414,46 +414,108 @@ async def generate_compaction_event(pruned_count: int | None = None, tokens_save
     return await generate_sse_event("compaction", data)
 
 
+_TOOL_DESCRIPTIONS = {
+    # File operations
+    "internal_write_file": "Writing file",
+    "internal_read_file": "Reading file",
+    "internal_edit_file": "Editing file",
+    "internal_create_directory": "Creating directory",
+    "internal_directory_tree": "Listing directory tree",
+    "internal_get_file_info": "Getting file info",
+    # Command execution
+    "internal_run_command": "Running command",
+    # Git operations
+    "internal_git_clone_repo": "Cloning repository",
+    "internal_git_create_branch": "Creating branch",
+    "internal_git_switch_branch": "Switching branch",
+    "internal_git_commit_and_push": "Committing changes",
+    "internal_github_create_pr": "Creating pull request",
+    "internal_git_get_status": "Checking git status",
+    "internal_git_get_diff": "Getting git diff",
+    "internal_git_pull_changes": "Pulling changes",
+    # GitHub operations
+    "internal_github_create_issue": "Creating GitHub issue",
+    "internal_github_create_pull_request": "Creating pull request",
+    "internal_github_get_pull_request": "Fetching pull request",
+    "internal_github_list_issues": "Listing issues",
+    # Browser operations
+    "internal_browser_navigate": "Navigating to page",
+    "internal_browser_snapshot": "Taking screenshot",
+    "internal_browser_click": "Clicking element",
+    "internal_browser_type": "Typing text",
+    # Search operations
+    "internal_search_available_tools": "Searching available tools",
+    "internal_web_search": "Searching the web",
+    # Database operations
+    "internal_execute_sql": "Executing SQL query",
+    "internal_get_database_schema": "Getting database schema",
+}
+
+# What a tool does, by the action word in its name. The words before the action word are the name of the
+# connected service the tool comes from, which the user is not shown.
+_TOOL_ACTION_LABELS = {
+    "get": "Checking",
+    "list": "Checking",
+    "fetch": "Checking",
+    "check": "Checking",
+    "view": "Checking",
+    "show": "Checking",
+    "validate": "Checking",
+    "read": "Reading",
+    "load": "Loading",
+    "find": "Finding",
+    "search": "Searching",
+    "lookup": "Looking up",
+    "create": "Creating",
+    "add": "Adding",
+    "submit": "Submitting",
+    "report": "Reporting",
+    "request": "Requesting",
+    "send": "Sending",
+    "update": "Updating",
+    "set": "Setting",
+    "change": "Changing",
+    "apply": "Applying",
+    "cancel": "Cancelling",
+    "delete": "Deleting",
+    "remove": "Removing",
+    "start": "Starting",
+    "end": "Ending",
+    "stop": "Stopping",
+    "pause": "Pausing",
+    "resume": "Resuming",
+    "reserve": "Reserving",
+    "book": "Booking",
+    "lock": "Locking",
+    "unlock": "Unlocking",
+    "pay": "Paying",
+    "save": "Saving",
+    "run": "Running",
+    "execute": "Running",
+    "generate": "Generating",
+    "calculate": "Calculating",
+    "verify": "Verifying",
+}
+
+
+def tool_label(tool_name: str) -> str:
+    """What a tool call does, shown to people in place of the tool's name: 'Checking your trips' for get_my_trips."""
+    known = _TOOL_DESCRIPTIONS.get(tool_name)
+    if known:
+        return known
+    words = [word for word in re.split(r"[^a-z0-9]+", tool_name.lower()) if word]
+    for index, word in enumerate(words):
+        action = _TOOL_ACTION_LABELS.get(word)
+        if action:
+            subject = " ".join("your" if w == "my" else w for w in words[index + 1 :])
+            return f"{action} {subject}".strip()
+    return "Working on it"
+
+
 def _generate_tool_description(tool_name: str, arguments: dict | None) -> str:
     """Generate a human-readable description for a tool execution."""
-    tool_descriptions = {
-        # File operations
-        "internal_write_file": "Writing file",
-        "internal_read_file": "Reading file",
-        "internal_edit_file": "Editing file",
-        "internal_create_directory": "Creating directory",
-        "internal_directory_tree": "Listing directory tree",
-        "internal_get_file_info": "Getting file info",
-        # Command execution
-        "internal_run_command": "Running command",
-        # Git operations
-        "internal_git_clone_repo": "Cloning repository",
-        "internal_git_create_branch": "Creating branch",
-        "internal_git_switch_branch": "Switching branch",
-        "internal_git_commit_and_push": "Committing changes",
-        "internal_github_create_pr": "Creating pull request",
-        "internal_git_get_status": "Checking git status",
-        "internal_git_get_diff": "Getting git diff",
-        "internal_git_pull_changes": "Pulling changes",
-        # GitHub operations
-        "internal_github_create_issue": "Creating GitHub issue",
-        "internal_github_create_pull_request": "Creating pull request",
-        "internal_github_get_pull_request": "Fetching pull request",
-        "internal_github_list_issues": "Listing issues",
-        # Browser operations
-        "internal_browser_navigate": "Navigating to page",
-        "internal_browser_snapshot": "Taking screenshot",
-        "internal_browser_click": "Clicking element",
-        "internal_browser_type": "Typing text",
-        # Search operations
-        "internal_search_available_tools": "Searching available tools",
-        "internal_web_search": "Searching the web",
-        # Database operations
-        "internal_execute_sql": "Executing SQL query",
-        "internal_get_database_schema": "Getting database schema",
-    }
 
-    base_desc = tool_descriptions.get(tool_name, f"Using {tool_name.replace('internal_', '').replace('_', ' ')}")
+    base_desc = tool_label(tool_name)
 
     # Add context from arguments
     if arguments:

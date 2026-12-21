@@ -118,7 +118,7 @@ class TestEmbeddingScores:
 
 class TestFilterToolsByMessage:
     def test_embedding_score_can_promote_tool_without_keyword_signal(self, tables, monkeypatch):
-        tools = _tools(40) + [{"name": "semantic_tool", "description": "zzz"}]
+        tools = _tools(50) + [{"name": "semantic_tool", "description": "zzz"}]
         monkeypatch.setattr(tool_filter, "_get_embedding_scores", lambda *a, **k: {"semantic_tool": 0.9})
         config = ToolFilterConfig(min_tools=1, max_tools=5)
 
@@ -128,7 +128,7 @@ class TestFilterToolsByMessage:
         assert result == [tools[-1]]
 
     def test_falls_back_to_all_tools_when_too_few_match_and_fallback_enabled(self, tables, monkeypatch):
-        tools = _tools(40)
+        tools = _tools(50)
         monkeypatch.setattr(tool_filter, "_get_embedding_scores", lambda *a, **k: {})
 
         result = filter_tools_by_message("qqq", tools, ToolFilterConfig(min_tools=3, fallback_to_all=True))
@@ -136,14 +136,32 @@ class TestFilterToolsByMessage:
         assert result is tools
 
     def test_takes_top_n_when_too_few_match_and_fallback_disabled(self, tables, monkeypatch, caplog):
-        tools = _tools(40)
-        monkeypatch.setattr(tool_filter, "_get_embedding_scores", lambda *a, **k: {})
+        weak = {"name": "weak_tool", "description": "zzz"}
+        tools = [*_tools(50), weak]
+        # one tool with a signal below the threshold: there is a ranking, so the shortlist is the top N
+        monkeypatch.setattr(tool_filter, "_get_embedding_scores", lambda *a, **k: {"weak_tool": 0.1})
 
         with caplog.at_level(logging.DEBUG, logger=tool_filter.logger.name):
             result = filter_tools_by_message("qqq", tools, ToolFilterConfig(min_tools=3, fallback_to_all=False))
 
-        assert result == tools[:3]
+        assert result == [weak, *tools[:2]]
         assert any("Tool filter top scores" in r.getMessage() for r in caplog.records)
+
+    def test_a_message_that_matches_nothing_keeps_as_many_tools_as_the_cap_allows(self, tables, monkeypatch):
+        tools = _tools(50)
+        monkeypatch.setattr(tool_filter, "_get_embedding_scores", lambda *a, **k: {})
+
+        # e.g. a message in a language the tool descriptions are not written in
+        result = filter_tools_by_message("স্কুটারের মিনিমাম ভাড়া কত", tools, ToolFilterConfig(min_tools=3))
+
+        assert result == tools[:20]
+
+    @pytest.mark.parametrize("message", ["check again", "স্কুটারের মিনিমাম ভাড়া কত", "headlight is broken"])
+    def test_a_tool_set_under_the_largest_cap_is_sent_whole(self, tables, monkeypatch, message):
+        tools = _tools(38)
+        monkeypatch.setattr(tool_filter, "_get_embedding_scores", lambda *a, **k: {})
+
+        assert filter_tools_by_message(message, tools, ToolFilterConfig(min_tools=10, max_tools=20)) is tools
 
     def test_category_expansion_adds_tools_then_respects_cap_and_always_include(self, tables, monkeypatch):
         monkeypatch.setattr(tool_filter, "_get_embedding_scores", lambda *a, **k: {})
@@ -155,7 +173,7 @@ class TestFilterToolsByMessage:
         scored = {"name": "billing_create", "description": "zzz"}
         category_tools = _tools(30, prefix="cat")
         discovery = {"name": "internal_search_available_tools", "description": "zzz"}
-        tools = [scored, *category_tools, *_tools(10), discovery]
+        tools = [scored, *category_tools, *_tools(20), discovery]
         config = ToolFilterConfig(min_tools=1, max_tools=5)
 
         result = filter_tools_by_message("create an invoice", tools, config)

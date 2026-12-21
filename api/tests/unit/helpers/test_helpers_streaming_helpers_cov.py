@@ -213,8 +213,14 @@ class TestToolDescriptions:
             ("internal_browser_navigate", {"url": "https://x.io"}, "Navigating to page"),
             ("internal_web_search", {"query": "short"}, "Searching the web: short"),
             ("internal_web_search", {"query": "q" * 40}, "Searching the web: " + "q" * 30 + "..."),
-            ("internal_custom_thing", {"other": 1}, "Using custom thing"),
-            ("internal_custom_thing", None, "Using custom thing"),
+            # A tool is named to the user by what it does, never by its own name or its service's
+            ("otoride_rider_get_my_trips", None, "Checking your trips"),
+            ("otoride_rider_get_trip_detail", {"trip_id": "7"}, "Checking trip detail"),
+            ("otoride_rider_report_vehicle_issue", None, "Reporting vehicle issue"),
+            ("otoride-rider.find_vehicle_to_report", None, "Finding vehicle to report"),
+            ("internal_load_context_file", None, "Loading context file"),
+            ("internal_custom_thing", {"other": 1}, "Working on it"),
+            ("otoride_rider_handoff", None, "Working on it"),
         ],
     )
     def test_generate_tool_description(self, tool, arguments, expected):

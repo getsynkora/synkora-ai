@@ -153,6 +153,9 @@ class _AssistantLayoutState extends State<_AssistantLayout> {
     _c.addListener(_onUpdate);
     _input.addListener(() => setState(() {}));
     _focus.addListener(() => setState(() {}));
+    // Opened on a conversation that is already loaded (back from another screen): the controller
+    // has nothing new to announce, so nothing else would move the list off its first message.
+    if (_c.messages.isNotEmpty) _jumpToLatest();
   }
 
   @override
@@ -170,13 +173,30 @@ class _AssistantLayoutState extends State<_AssistantLayout> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _scrollPending = false;
       if (!mounted || !_scroll.hasClients) return;
-      final max = _scroll.position.maxScrollExtent;
+      final position = _scroll.position;
+      final max = position.maxScrollExtent;
       if (_c.isStreaming) {
         _scroll.jumpTo(max);
+      } else if (max - position.pixels > position.viewportDimension) {
+        // a whole conversation just arrived (history, a chat picked from the list): go straight
+        // to its latest message instead of sliding over all of it
+        _jumpToLatest();
       } else {
         _scroll.animateTo(max,
             duration: const Duration(milliseconds: 200), curve: Curves.easeOut);
       }
+    });
+  }
+
+  /// Puts the latest message in view. The list builds its rows lazily, so the end it reports
+  /// moves as rows near it are laid out: repeat for a few frames until it stops moving.
+  void _jumpToLatest([int framesLeft = 6]) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_scroll.hasClients) return;
+      final max = _scroll.position.maxScrollExtent;
+      if (_scroll.position.pixels >= max) return;
+      _scroll.jumpTo(max);
+      if (framesLeft > 1) _jumpToLatest(framesLeft - 1);
     });
   }
 

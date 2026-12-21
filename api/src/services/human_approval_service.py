@@ -15,6 +15,7 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from src.helpers.streaming_helpers import tool_label
 from src.models.agent_approval import AgentApprovalRequest, ApprovalStatus
 
 logger = logging.getLogger(__name__)
@@ -513,7 +514,7 @@ class HumanApprovalService:
 
         text = (
             f"*Action pending your approval*\n"
-            f"Agent *{approval.agent_name}* wants to call `{approval.tool_name}`:\n"
+            f"Agent *{approval.agent_name}* wants approval for: *{tool_label(approval.tool_name)}*\n"
             f"```{args_preview}```"
         )
         blocks = self._build_approval_blocks(approval, args_preview)
@@ -529,7 +530,7 @@ class HumanApprovalService:
 
         card_block = build_card_block(
             title="Action pending approval",
-            body=f"`{approval.tool_name}`\n{args_preview}",
+            body=f"{tool_label(approval.tool_name)}\n{args_preview}",
             actions=[
                 {
                     "type": "button",
@@ -605,7 +606,7 @@ class HumanApprovalService:
         if len(args_preview) > 300:
             args_preview = args_preview[:297] + "..."
 
-        summary_text = f"Agent *{approval.agent_name}* wanted to call `{approval.tool_name}`:\n```{args_preview}```"
+        summary_text = f"Agent *{approval.agent_name}* wanted approval for: *{tool_label(approval.tool_name)}*\n```{args_preview}```"
         if approval.status == ApprovalStatus.APPROVED:
             outcome_text = f"✅ Approved by <@{approval.responded_by}>" if approval.responded_by else "✅ Approved"
         else:
@@ -654,7 +655,7 @@ class HumanApprovalService:
 
         message = (
             f"Action pending your approval.\n"
-            f"Agent *{approval.agent_name}* wants to call `{approval.tool_name}`:\n"
+            f"Agent *{approval.agent_name}* wants approval for: *{tool_label(approval.tool_name)}*\n"
             f"{args_preview}\n\n"
             f"Reply YES to proceed or NO to cancel."
         )
@@ -693,7 +694,7 @@ class HumanApprovalService:
 
         message = (
             f"Action pending your approval.\n"
-            f"Agent {approval.agent_name} wants to call {approval.tool_name}:\n"
+            f"Agent {approval.agent_name} wants approval for: {tool_label(approval.tool_name)}\n"
             f"{args_preview}\n\n"
             f"Reply YES to proceed or NO to cancel."
         )
@@ -739,7 +740,7 @@ class HumanApprovalService:
             args_preview = args_preview[:297] + "..."
 
         content = (
-            f"I'm about to call `{approval.tool_name}`:\n"
+            f"I'm about to do this: {tool_label(approval.tool_name)}\n"
             f"```{args_preview}```\n"
             f"Should I proceed? Reply *yes*, *no*, or describe changes you want."
         )
