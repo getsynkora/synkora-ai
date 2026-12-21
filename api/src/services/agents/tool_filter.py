@@ -53,6 +53,12 @@ COMPLEXITY_TOOL_LIMITS = {
     TaskComplexity.COMPLEX: 45,
 }
 
+# A tool set up to this size is sent whole, whatever the message says. An assistant built on a
+# few MCP servers has some dozens of purpose-built tools and needs all of them: a shortlist
+# picked by the words of one message drops the tool that holds the answer, and the assistant
+# then answers from the wrong tool or from none. Shortlisting is for agents with hundreds.
+SEND_WHOLE_UP_TO = 80
+
 # Tools that should ALWAYS be included regardless of filtering
 # These meta-tools allow LLM to discover additional tools on-demand
 ALWAYS_INCLUDE_TOOLS = [
@@ -324,12 +330,9 @@ def filter_tools_by_message(
     dynamic_max = COMPLEXITY_TOOL_LIMITS[complexity]
     effective_max_tools = max(config.max_tools, dynamic_max)
 
-    # A set that fits under the largest cap is sent whole. How a message is worded says little
-    # about which tools it needs: a short follow-up ("check again"), or a message in a language
-    # the tool descriptions are not written in, matches no keyword, and a shortlist then drops
-    # the very tool that holds the answer. The agent answers from memory instead of from data,
-    # and differently from one chat to the next. A stable tool list also keeps the prompt cacheable.
-    send_whole_up_to = max(effective_max_tools, max(COMPLEXITY_TOOL_LIMITS.values()))
+    # A set that fits is sent whole (see SEND_WHOLE_UP_TO). A stable tool list also keeps the
+    # prompt cacheable.
+    send_whole_up_to = max(effective_max_tools, SEND_WHOLE_UP_TO)
     if len(available_tools) <= send_whole_up_to:
         logger.debug(f"Tool filter: {len(available_tools)} tools fit under cap {send_whole_up_to}, skipping filter")
         return available_tools

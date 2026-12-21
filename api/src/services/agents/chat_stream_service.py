@@ -1276,7 +1276,16 @@ class ChatStreamService:
                 _jev_filtered = True
 
             final_tool_names, all_configured_tool_names = self._select_tools(
-                agent, agent_tools, message, mcp_tool_names, allowed_names=_jev_allowed_names
+                agent,
+                agent_tools,
+                message,
+                mcp_tool_names,
+                allowed_names=_jev_allowed_names,
+                earlier_user_messages=[
+                    str(entry.get("content") or "")
+                    for entry in (conversation_history or [])
+                    if entry.get("role") == "user" and entry.get("content") != message
+                ][-2:],
             )
             if shared_state.get("can_confirm") and not user_confirmed(message):
                 # Offered to the model and allowed to run (the registry only runs the run's assigned tools).
@@ -2952,9 +2961,13 @@ class ChatStreamService:
         message: str = "",
         mcp_tool_names: list[str] | None = None,
         allowed_names: set[str] | None = None,
+        earlier_user_messages: list[str] | None = None,
     ) -> tuple[list[str], list[str]]:
         """
         Select tools for the current request.
+
+        ``earlier_user_messages`` are the user's previous turns: a follow-up ("why is that?")
+        names nothing by itself, so a shortlist is picked from it together with what came before.
 
         Uses context-aware filtering to only send relevant tools to the LLM,
         reducing token usage and improving response time.
@@ -3006,7 +3019,7 @@ class ChatStreamService:
         candidate_names = tool_names if allowed_names is None else [n for n in tool_names if n in allowed_names]
 
         filtered_tools = filter_tool_names_by_message(
-            message=message,
+            message="\n".join([*(earlier_user_messages or []), message]) if message else message,
             available_tool_names=candidate_names,
             tool_registry=self.tool_registry,
             config=filter_config,
