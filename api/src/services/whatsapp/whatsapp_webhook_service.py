@@ -18,6 +18,7 @@ from ...models.agent import Agent
 from ...models.conversation import Conversation, ConversationStatus
 from ...models.whatsapp_bot import WhatsAppBot, WhatsAppConversation
 from ...services.agents.security import decrypt_value
+from ...services.security import chat_protection
 from . import whatsapp_format as fmt
 from .whatsapp_identity import SenderIdentity, resolve_sender
 from .whatsapp_media import photo_link, photo_text
@@ -427,6 +428,17 @@ class WhatsAppWebhookService:
             and (datetime.now(UTC).replace(tzinfo=None) - last_message_at).total_seconds() > FRESH_AFTER_SECONDS
         )
         if in_handoff and not (back_to_assistant or meta.get("reply_id") or stale):
+            # A blocked person does not reach the operator either (their messages to the assistant are refused
+            # in the chat stream)
+            who = chat_protection.subjects_of(conversation, "whatsapp", from_number)
+            if await chat_protection.is_blocked(bot.agent_id, who):
+                if await chat_protection.notice_due(bot.agent_id, who):
+                    agent = await self.db_session.get(Agent, bot.agent_id)
+                    protection = chat_protection.Protection.of(agent.agent_metadata if agent else None)
+                    await self._send_message(
+                        bot, from_number, protection.blocked_message or chat_protection.DEFAULT_BLOCKED_MESSAGE
+                    )
+                return
             await self._pass_to_operator(bot, conversation, from_number, text, redis)
             return
         # (a conversation with nothing in it yet is already fresh)

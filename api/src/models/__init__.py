@@ -41,6 +41,7 @@ from .app_store_source import AppStoreSource, SourceStatus, StoreType, SyncFrequ
 from .base import BaseModel, SoftDeleteMixin, StatusMixin, TenantMixin, TimestampMixin
 from .brain_domain import BrainDomain
 from .chart import Chart
+from .chat_user_block import ChatUserBlock
 from .conversation import Conversation, ConversationStatus
 from .conversation_share import ConversationShare
 from .creator_profile import CreatorProfile
@@ -211,6 +212,7 @@ __all__ = [
     "AppStatus",
     "ConversationStatus",
     "ConversationShare",
+    "ChatUserBlock",
     "MessageRole",
     "MessageStatus",
     # Document models

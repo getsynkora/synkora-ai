@@ -47,6 +47,7 @@ from src.services.agents.tool_facts import extract_tool_fact, join_turn_facts, r
 from src.services.billing.credit_hold_service import HOLD_REFRESH_SECONDS
 from src.services.billing.quota_service import QuotaService, ReserveResult, TenantPlans
 from src.services.cache.conversation_cache_service import get_conversation_cache
+from src.services.security import chat_protection
 from src.services.security.output_sanitizer import output_sanitizer as default_output_sanitizer
 from src.services.security.secret_scanner import scan as _scan_secrets
 from src.tasks.billing_tasks import deduct_credits_async
@@ -723,6 +724,7 @@ class ChatStreamService:
                 except Exception:
                     pass
 
+        end_user: list[chat_protection.Subject] = []  # how the chat knows the person, when they are an end user
         try:
             # SECURITY: Verify conversation access before saving messages
             if conversation_uuid:
@@ -768,6 +770,9 @@ class ChatStreamService:
                         yield await generate_error_event(_CONVERSATION_DENIED)
                         return
                     conversation_agent_id = conversation.agent_id
+                    end_user = chat_protection.subjects_of(
+                        conversation, trigger_source, trigger_detail, user_message_metadata, shared_state
+                    )
 
             # Load conversation history from cache/DB when a conversation_id is present.
             # This is the authoritative source — do not rely on the frontend to send it back.
@@ -875,6 +880,27 @@ class ChatStreamService:
                 if user_message_saved:
                     await self.chat_service.mark_message_failed(message=user_message_saved, error="chat_paused", db=db)
                 yield await generate_error_event(CHAT_PAUSED_MESSAGE, error_code="CHAT_PAUSED")
+                return
+
+            # A blocked person, or one over the assistant's message limits, gets no reply and uses no quota.
+            refusal = await chat_protection.check_message(
+                tenant_id=tenant_id or db_agent.tenant_id,
+                agent_id=db_agent.id,
+                agent_metadata=db_agent.agent_metadata,
+                subjects=end_user,
+                conversation_id=conversation_uuid,
+                trigger_source=trigger_source,
+            )
+            if refusal:
+                logger.info("chat refused: reason=%s agent=%s source=%s", refusal.code, agent_name, trigger_source)
+                if user_message_saved:
+                    await self.chat_service.mark_message_failed(message=user_message_saved, error=refusal.code, db=db)
+                if trigger_source == "chat":
+                    yield await generate_error_event(refusal.message, error_code=refusal.code)
+                # A messaging channel sends what the assistant says, so the reason goes out as its reply; not to
+                # every message, or the channel would answer a flood with a flood.
+                elif await chat_protection.notice_due(db_agent.id, end_user):
+                    yield await generate_chunk_event(refusal.message)
                 return
 
             # BILLING: channels whose caller ran no pre-check get the dashboard's one here, before any work. It runs
@@ -2745,6 +2771,8 @@ class ChatStreamService:
                 prompt_parts.append(SHOW_STEPS_PROMPT)
         if language_prompt := language_instruction(language):
             prompt_parts.append(language_prompt)
+        if chat_protection.Protection.of(db_agent.agent_metadata).handle_abuse:
+            prompt_parts.append(chat_protection.ABUSE_PROMPT)
 
         # Inject available database connection names so the agent knows the exact names to pass to database tools
         allowed_db_ids = (db_agent.agent_metadata or {}).get("allowed_database_connections")

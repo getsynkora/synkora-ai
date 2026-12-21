@@ -1,7 +1,7 @@
 'use client'
 
 import { useEffect, useState, useCallback, use } from 'react'
-import { MessageCircle, CheckCircle, RefreshCw, User, Clock, ArrowRightLeft, Send } from 'lucide-react'
+import { MessageCircle, CheckCircle, RefreshCw, User, Clock, ArrowRightLeft, Send, Ban, ShieldAlert } from 'lucide-react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import AgentPageShell, { AgentPagePanel } from '@/components/agents/AgentPageShell'
@@ -19,7 +19,28 @@ interface Handoff {
   external_user_email: string | null
   message_count: number
   last_activity_at: string | null
+  user_blocked?: boolean
+  flagged_abuse?: boolean
 }
+
+interface Block {
+  id: string
+  kind: string
+  user: string
+  display_name: string | null
+  reason: string
+  note: string | null
+  created_at: string | null
+  expires_at: string | null
+}
+
+// How long a block lasts; '' is until someone lifts it
+const BLOCK_DURATIONS = [
+  { hours: '1', label: '1 hour' },
+  { hours: '24', label: '24 hours' },
+  { hours: '168', label: '7 days' },
+  { hours: '', label: 'Until unblocked' },
+]
 
 interface Message {
   id: string
@@ -52,6 +73,8 @@ function HandoffCard({
   const [reply, setReply] = useState('')
   const [sending, setSending] = useState(false)
   const [resolving, setResolving] = useState(false)
+  const [blocking, setBlocking] = useState(false)
+  const [blockHours, setBlockHours] = useState('24')
   const [expanded, setExpanded] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -105,6 +128,24 @@ function HandoffCard({
     }
   }
 
+  async function setBlocked(blocked: boolean) {
+    setBlocking(true)
+    setError(null)
+    try {
+      const { apiClient } = await import('@/lib/api/client')
+      if (blocked) {
+        await apiClient.request('POST', `/api/v1/conversations/${handoff.id}/block`, blockHours ? { hours: Number(blockHours) } : {})
+      } else {
+        await apiClient.request('POST', `/api/v1/conversations/${handoff.id}/unblock`)
+      }
+      onResolved()
+    } catch {
+      setError(blocked ? 'Failed to block this user' : 'Failed to unblock this user')
+    } finally {
+      setBlocking(false)
+    }
+  }
+
   const roleBubble = (role: string) => {
     const r = role.toLowerCase()
     if (r === 'user') return 'bg-ink text-white self-end'
@@ -151,6 +192,18 @@ function HandoffCard({
                   {handoff.message_count} messages
                 </span>
                 {handoff.source && <span>via {handoff.source}</span>}
+                {handoff.flagged_abuse && (
+                  <span className="flex items-center gap-1 text-danger font-medium">
+                    <ShieldAlert className="w-3 h-3" />
+                    Abusive language
+                  </span>
+                )}
+                {handoff.user_blocked && (
+                  <span className="flex items-center gap-1 text-danger font-medium">
+                    <Ban className="w-3 h-3" />
+                    Blocked
+                  </span>
+                )}
                 {handoff.handoff_at && (
                   <span className="flex items-center gap-1">
                     <Clock className="w-3 h-3" />
@@ -168,6 +221,38 @@ function HandoffCard({
             >
               {expanded ? 'Hide' : 'Open'}
             </button>
+            {handoff.user_blocked ? (
+              <button
+                onClick={() => setBlocked(false)}
+                disabled={blocking}
+                className="px-3 py-1.5 text-xs font-medium rounded-[0.35rem] border border-line bg-white hover:bg-paper text-ink-soft disabled:opacity-50 transition-colors"
+              >
+                {blocking ? 'Unblocking…' : 'Unblock user'}
+              </button>
+            ) : (
+              <>
+                <select
+                  aria-label="Block for"
+                  value={blockHours}
+                  onChange={e => setBlockHours(e.target.value)}
+                  className="px-2 py-1.5 text-xs rounded-[0.35rem] border border-line bg-white text-ink-soft"
+                >
+                  {BLOCK_DURATIONS.map(d => (
+                    <option key={d.label} value={d.hours}>
+                      {d.label}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  onClick={() => setBlocked(true)}
+                  disabled={blocking}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-[0.35rem] border border-blush bg-white hover:bg-blush-wash text-danger disabled:opacity-50 transition-colors"
+                >
+                  <Ban className="w-3.5 h-3.5" />
+                  {blocking ? 'Blocking…' : 'Block user'}
+                </button>
+              </>
+            )}
             <button
               onClick={resolve}
               disabled={resolving}
@@ -250,18 +335,39 @@ export default function HandoffsPage({ params }: { params: Promise<{ agentName: 
   const { agentName } = use(params)
   const [handoffs, setHandoffs] = useState<Handoff[]>([])
   const [loading, setLoading] = useState(true)
+  const [blocks, setBlocks] = useState<Block[]>([])
 
   const fetchHandoffs = useCallback(async () => {
+    const { apiClient } = await import('@/lib/api/client')
     try {
-      const { apiClient } = await import('@/lib/api/client')
+      // The API answers with a page: { items, total, ... }
       const data = await apiClient.request('GET', '/api/v1/conversations/handoffs')
-      if (Array.isArray(data)) setHandoffs(data)
+      const items = Array.isArray(data) ? data : data?.items
+      if (Array.isArray(items)) setHandoffs(items)
     } catch {
       setHandoffs([])
     } finally {
       setLoading(false)
     }
+    try {
+      const blocked = await apiClient.request('GET', '/api/v1/chat-blocks')
+      if (Array.isArray(blocked?.items)) setBlocks(blocked.items)
+    } catch {
+      setBlocks([])
+    }
   }, [])
+
+  const unblock = useCallback(
+    async (id: string) => {
+      const { apiClient } = await import('@/lib/api/client')
+      try {
+        await apiClient.request('POST', `/api/v1/chat-blocks/${id}/lift`)
+      } finally {
+        fetchHandoffs()
+      }
+    },
+    [fetchHandoffs],
+  )
 
   useEffect(() => {
     fetchHandoffs()
@@ -321,6 +427,37 @@ export default function HandoffsPage({ params }: { params: Promise<{ agentName: 
             />
           ))}
         </div>
+      )}
+
+      {blocks.length > 0 && (
+        <AgentPagePanel className="mt-6 p-5">
+          <h2 className="text-sm font-semibold text-ink flex items-center gap-2">
+            <Ban className="w-4 h-4 text-danger" />
+            Blocked users
+          </h2>
+          <p className="text-xs text-ash mt-1">These people cannot message the assistant until the block ends.</p>
+          <ul className="mt-3 divide-y divide-line">
+            {blocks.map(b => (
+              <li key={b.id} className="flex items-center justify-between gap-3 py-2.5 text-xs">
+                <div className="min-w-0">
+                  <p className="font-medium text-ink truncate">{b.display_name || b.user}</p>
+                  <p className="text-ash mt-0.5">
+                    {b.reason === 'rate_limit' ? 'Blocked automatically: too many messages' : 'Blocked by staff'}
+                    {b.note ? ` · ${b.note}` : ''}
+                    {' · '}
+                    {b.expires_at ? `until ${new Date(b.expires_at).toLocaleString()}` : 'until unblocked'}
+                  </p>
+                </div>
+                <button
+                  onClick={() => unblock(b.id)}
+                  className="px-3 py-1.5 font-medium rounded-[0.35rem] border border-line bg-white hover:bg-paper text-ink-soft transition-colors flex-shrink-0"
+                >
+                  Unblock
+                </button>
+              </li>
+            ))}
+          </ul>
+        </AgentPagePanel>
       )}
     </AgentPageShell>
   )

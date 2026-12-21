@@ -8,10 +8,15 @@ Endpoints:
     POST /conversations/{id}/handoff/reopen              reopen a resolved handoff
     POST /conversations/{id}/handoff/assign              assign to operator (sets metadata)
     GET  /conversations/{id}/messages                    full message history for a conversation
+    POST /conversations/{id}/block                       block the conversation's user from the assistant
+    POST /conversations/{id}/unblock                     lift that block
+    GET  /chat-blocks                                    people blocked now
+    POST /chat-blocks/{id}/lift                          lift one block
 """
 
 import logging
 import uuid
+from datetime import UTC, datetime, timedelta
 from typing import Literal
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
@@ -25,9 +30,11 @@ from src.middleware.agent_api_auth import HandoffAccess, require_handoff_read, r
 from src.middleware.auth_middleware import authenticate_tenant_token, extract_token
 from src.models import AccountRole
 from src.models.agent import Agent
+from src.models.chat_user_block import ChatUserBlock
 from src.models.conversation import Conversation
 from src.models.message import Message, MessageRole, MessageStatus
 from src.services.auth_service import AuthService
+from src.services.security import chat_protection
 
 logger = logging.getLogger(__name__)
 
@@ -45,6 +52,11 @@ class HandoffReplyBody(BaseModel):
 class HandoffAssignBody(BaseModel):
     operator_id: str = Field(..., min_length=1, max_length=255)
     operator_name: str | None = Field(None, max_length=255)
+
+
+class BlockUserBody(BaseModel):
+    hours: int | None = Field(None, ge=1, le=8760, description="How long; omit to block until lifted")
+    note: str | None = Field(None, max_length=500)
 
 
 # ---------------------------------------------------------------------------
@@ -136,6 +148,8 @@ def _serialize_conversation(c: Conversation, messages: list[Message] | None = No
         "handoff_status": c.handoff_status,
         "handoff_at": c.handoff_at.isoformat() if c.handoff_at else None,
         "handoff_summary": c.handoff_summary,
+        # Handed over by the assistant because the user stayed abusive after a warning
+        "flagged_abuse": (c.handoff_summary or "").lower().startswith("abusive language"),
         "source": c.source,
         "external_user_id": c.external_user_id,
         "external_user_name": c.external_user_name,
@@ -213,11 +227,32 @@ async def list_handoffs(
     )
     convs = result.scalars().all()
 
+    from src.models.whatsapp_bot import WhatsAppConversation
+
+    # A WhatsApp user is known by the phone number of the chat (one lookup for the page, none when it is empty)
+    phones: dict = {}
+    if convs:
+        phones = dict(
+            (
+                await db.execute(
+                    select(WhatsAppConversation.conversation_id, WhatsAppConversation.whatsapp_user_id).where(
+                        WhatsAppConversation.conversation_id.in_([c.id for c in convs])
+                    )
+                )
+            ).all()
+        )
     items = []
     for c in convs:
         # Include last 10 messages inline so callers can preview the conversation
         sorted_msgs = sorted(c.messages or [], key=lambda m: m.created_at or 0)
-        items.append(_serialize_conversation(c, messages=sorted_msgs[-10:]))
+        item = _serialize_conversation(c, messages=sorted_msgs[-10:])
+        item["user_blocked"] = await chat_protection.is_blocked(
+            c.agent_id,
+            chat_protection.subjects_of(c, "whatsapp", phones[c.id])
+            if c.id in phones
+            else chat_protection.subjects_of(c),
+        )
+        items.append(item)
 
     return {
         "items": items,
@@ -247,7 +282,9 @@ async def get_handoff_detail(
         )
 
     sorted_msgs = sorted(conv.messages or [], key=lambda m: m.created_at or 0)
-    return _serialize_conversation(conv, messages=sorted_msgs)
+    data = _serialize_conversation(conv, messages=sorted_msgs)
+    data["user_blocked"] = await chat_protection.is_blocked(conv.agent_id, await _conversation_subjects(db, conv))
+    return data
 
 
 @router.get("/conversations/{conversation_id}/messages", status_code=status.HTTP_200_OK)
@@ -488,3 +525,189 @@ async def handoff_assign(
         "assigned_operator_id": body.operator_id,
         "assigned_operator_name": body.operator_name,
     }
+
+
+# ---------------------------------------------------------------------------
+# Blocking a conversation's user
+# ---------------------------------------------------------------------------
+
+
+async def _conversation_subjects(db: AsyncSession, conv: Conversation) -> list[chat_protection.Subject]:
+    """How the conversation's channel knows its user. A WhatsApp user is known by the phone number of the chat."""
+    from src.models.whatsapp_bot import WhatsAppConversation
+
+    phone = await db.scalar(
+        select(WhatsAppConversation.whatsapp_user_id).where(WhatsAppConversation.conversation_id == conv.id).limit(1)
+    )
+    if phone:
+        return chat_protection.subjects_of(conv, "whatsapp", phone)
+    return chat_protection.subjects_of(conv)
+
+
+async def _actor(access: HandoffAccess, authorization: str | None, db: AsyncSession) -> tuple[str, uuid.UUID | None]:
+    """Who is acting, for the record: an account's id, or 'api_key'."""
+    if access.permissions is not None:
+        return "api_key", None
+    account, _ = await authenticate_tenant_token(extract_token(authorization), db)
+    return str(account.id), account.id
+
+
+def _record(tenant_id: uuid.UUID, account_id: uuid.UUID | None, action: str, conv: Conversation, details: dict) -> None:
+    """Activity log entry for a block or its lifting (accounts only: the log is kept per account)."""
+    if account_id is None:
+        return
+    try:
+        from src.services.activity.activity_log_service import ActivityLogService
+
+        ActivityLogService.queue_activity(
+            tenant_id=tenant_id,
+            account_id=account_id,
+            action=action,
+            resource_type="conversation",
+            resource_id=conv.id,
+            details=details,
+        )
+    except Exception as exc:  # noqa: BLE001 - the block itself is the record
+        logger.warning("Could not log %s: %s", action, exc)
+
+
+def _serialize_block(b: ChatUserBlock) -> dict:
+    return {
+        "id": str(b.id),
+        "agent_id": str(b.agent_id),
+        "conversation_id": str(b.conversation_id) if b.conversation_id else None,
+        "kind": b.subject_kind,
+        "user": b.subject_value,
+        "display_name": b.display_name,
+        "reason": b.reason,
+        "note": b.note,
+        "blocked_by": b.blocked_by,
+        "created_at": b.created_at.isoformat() if b.created_at else None,
+        "expires_at": b.expires_at.isoformat() if b.expires_at else None,
+    }
+
+
+@router.post("/conversations/{conversation_id}/block", status_code=status.HTTP_200_OK)
+async def block_conversation_user(
+    conversation_id: uuid.UUID,
+    body: BlockUserBody,
+    access: HandoffAccess = Depends(require_handoff_write),
+    authorization: str | None = Header(None),
+    db: AsyncSession = Depends(get_async_db),
+    account_id: uuid.UUID | None = Depends(_write_account_limit),
+):
+    """Block the conversation's user from chatting with its assistant, for ``hours`` or until lifted."""
+    conv = await _get_conversation_for_access(conversation_id, access, db, account_id=account_id, write=True)
+    subjects = await _conversation_subjects(db, conv)
+    if not subjects:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "This conversation has no user that can be blocked")
+    actor, actor_account = await _actor(access, authorization, db)
+    tenant_id, agent_id = access.tenant_id, conv.agent_id
+    blocks = await chat_protection.block(
+        db,
+        tenant_id=tenant_id,
+        agent_id=agent_id,
+        subjects=subjects,
+        reason=chat_protection.REASON_OPERATOR,
+        duration=timedelta(hours=body.hours) if body.hours else None,
+        conversation_id=conversation_id,
+        display_name=conv.external_user_name,
+        note=body.note,
+        blocked_by=actor,
+    )
+    _record(tenant_id, actor_account, "chat_user_blocked", conv, {"hours": body.hours, "agent_id": str(agent_id)})
+    return {"status": "blocked", "blocks": [_serialize_block(b) for b in blocks]}
+
+
+@router.post("/conversations/{conversation_id}/unblock", status_code=status.HTTP_200_OK)
+async def unblock_conversation_user(
+    conversation_id: uuid.UUID,
+    access: HandoffAccess = Depends(require_handoff_write),
+    authorization: str | None = Header(None),
+    db: AsyncSession = Depends(get_async_db),
+    account_id: uuid.UUID | None = Depends(_write_account_limit),
+):
+    """Lift every block in force for the conversation's user on its assistant."""
+    conv = await _get_conversation_for_access(conversation_id, access, db, account_id=account_id, write=True)
+    subjects = await _conversation_subjects(db, conv)
+    actor, actor_account = await _actor(access, authorization, db)
+    tenant_id, agent_id = access.tenant_id, conv.agent_id
+    lifted = await chat_protection.unblock(
+        db, agent_id=agent_id, subject_keys=[s.key for s in subjects], lifted_by=actor
+    )
+    if lifted:
+        _record(tenant_id, actor_account, "chat_user_unblocked", conv, {"agent_id": str(agent_id)})
+    return {"status": "unblocked", "lifted": lifted}
+
+
+def _scoped_blocks(access: HandoffAccess, account_id: uuid.UUID | None):
+    """Blocks in force on the assistants the caller manages (the same reach as handing a conversation back)."""
+    now = datetime.now(UTC)
+    query = (
+        select(ChatUserBlock)
+        .join(Agent, Agent.id == ChatUserBlock.agent_id)
+        .where(
+            Agent.tenant_id == access.tenant_id,
+            ChatUserBlock.lifted_at.is_(None),
+            or_(ChatUserBlock.expires_at.is_(None), ChatUserBlock.expires_at > now),
+        )
+    )
+    if access.agent_id is not None:
+        query = query.where(Agent.id == access.agent_id)
+    if account_id is not None:
+        query = query.where(Agent.created_by == account_id)
+    return query
+
+
+@router.get("/chat-blocks", status_code=status.HTTP_200_OK)
+async def list_chat_blocks(
+    agent_id: uuid.UUID | None = Query(None),
+    page: int = Query(1, ge=1),
+    page_size: int = Query(50, ge=1, le=100),
+    access: HandoffAccess = Depends(require_handoff_read),
+    db: AsyncSession = Depends(get_async_db),
+    account_id: uuid.UUID | None = Depends(_read_account_limit),
+):
+    """People blocked now, newest first."""
+    query = _scoped_blocks(access, account_id)
+    if agent_id is not None:
+        query = query.where(ChatUserBlock.agent_id == agent_id)
+    total = (await db.execute(select(func.count()).select_from(query.subquery()))).scalar_one()
+    rows = (
+        await db.scalars(
+            query.order_by(ChatUserBlock.created_at.desc()).offset((page - 1) * page_size).limit(page_size)
+        )
+    ).all()
+    return {"items": [_serialize_block(b) for b in rows], "total": total, "page": page, "page_size": page_size}
+
+
+@router.post("/chat-blocks/{block_id}/lift", status_code=status.HTTP_200_OK)
+async def lift_chat_block(
+    block_id: uuid.UUID,
+    access: HandoffAccess = Depends(require_handoff_write),
+    authorization: str | None = Header(None),
+    db: AsyncSession = Depends(get_async_db),
+    account_id: uuid.UUID | None = Depends(_write_account_limit),
+):
+    """Lift one block."""
+    found = await db.scalar(_scoped_blocks(access, account_id).where(ChatUserBlock.id == block_id))
+    if found is None:
+        raise HTTPException(404, "Block not found")
+    actor, actor_account = await _actor(access, authorization, db)
+    tenant_id, agent_id, subject_key = access.tenant_id, found.agent_id, found.subject_key
+    await chat_protection.unblock(db, agent_id=agent_id, subject_keys=[subject_key], lifted_by=actor)
+    if actor_account is not None:
+        try:
+            from src.services.activity.activity_log_service import ActivityLogService
+
+            ActivityLogService.queue_activity(
+                tenant_id=tenant_id,
+                account_id=actor_account,
+                action="chat_user_unblocked",
+                resource_type="chat_user_block",
+                resource_id=block_id,
+                details={"agent_id": str(agent_id)},
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Could not log chat_user_unblocked: %s", exc)
+    return {"status": "unblocked"}
