@@ -548,6 +548,8 @@ class WhatsAppWebhookService:
             name=(message_text.strip()[:60] or f"WhatsApp conversation with {user_phone}"),
             status=ConversationStatus.ACTIVE,
             source="whatsapp",
+            # the mapping row follows the number to its newest conversation; this stays with each one
+            external_user_phone=user_phone[:50],
         )
         self.db_session.add(conversation)
         await self.db_session.flush()
@@ -709,6 +711,8 @@ class WhatsAppWebhookService:
             name=conv_name,
             status=ConversationStatus.ACTIVE,
             source="whatsapp",
+            # the mapping row follows the number to its newest conversation; this stays with each one
+            external_user_phone=user_phone[:50],
         )
         self.db_session.add(conversation)
         await self.db_session.commit()
