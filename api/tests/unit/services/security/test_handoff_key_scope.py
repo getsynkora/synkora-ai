@@ -121,7 +121,10 @@ def test_scoped_key_can_perform_explicitly_allowed_operation(monkeypatch, method
         entity = stmt.column_descriptions[0].get("entity")
         rows = [] if entity is handoff.Message else [conv]
         return SimpleNamespace(
-            scalar_one_or_none=lambda: conv, scalar_one=lambda: 1, scalars=lambda: SimpleNamespace(all=lambda: rows)
+            scalar_one_or_none=lambda: conv,
+            scalar_one=lambda: 1,
+            scalars=lambda: SimpleNamespace(all=lambda: rows),
+            all=lambda: [],  # the page's WhatsApp phone numbers: none of these are WhatsApp chats
         )
 
     db.execute.side_effect = execute

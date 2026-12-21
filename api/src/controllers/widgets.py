@@ -1986,6 +1986,23 @@ async def widget_chat(request: WidgetChatRequest, http_request: Request, db: Asy
                     )
                     _hc = _hc_result.scalar_one_or_none()
                 if _hc and _hc.handoff_status == "active":
+                    # A blocked person does not reach the operator either (their messages to the assistant are
+                    # refused in the chat stream)
+                    from src.services.security import chat_protection
+
+                    if await chat_protection.is_blocked(agent.id, chat_protection.subjects_of(_hc)):
+                        _blocked = {
+                            "type": "error",
+                            "error": chat_protection.Protection.of(agent.agent_metadata).blocked_message
+                            or chat_protection.DEFAULT_BLOCKED_MESSAGE,
+                            "error_code": chat_protection.USER_BLOCKED,
+                        }
+                        await db.close()
+
+                        async def _blocked_stream():
+                            yield f"data: {json.dumps(_blocked)}\n\n"
+
+                        return StreamingResponse(_blocked_stream(), media_type="text/event-stream")
                     # Save the user message so the operator can see it in the thread
                     from src.models.message import Message as _Msg
                     from src.models.message import MessageRole as _MR

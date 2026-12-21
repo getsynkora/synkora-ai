@@ -151,3 +151,66 @@ async def update_agent_chat_config(
     except Exception as e:
         await db.rollback()
         logger.error(f"Error updating agent chat config: {e}")
+
+
+class ChatProtectionUpdate(BaseModel):
+    """Message limits and abuse handling for an assistant's end users. A limit of 0 is no limit."""
+
+    enabled: bool = False
+    per_minute: int = Field(10, ge=0, le=1000)
+    per_hour: int = Field(60, ge=0, le=10000)
+    per_day: int = Field(200, ge=0, le=100000)
+    per_conversation: int = Field(100, ge=0, le=10000)
+    block_after: int = Field(3, ge=0, le=100, description="Limit run-ins in a day before a temporary block; 0: never")
+    handle_abuse: bool = False
+    limit_message: str = Field("", max_length=500)
+    conversation_message: str = Field("", max_length=500)
+    blocked_message: str = Field("", max_length=500)
+
+
+def _protection_data(agent: Agent) -> dict:
+    from dataclasses import asdict
+
+    from src.services.security.chat_protection import Protection
+
+    return asdict(Protection.of(agent.agent_metadata))
+
+
+@router.get("/agents/{agent_id}/chat-protection", dependencies=[Depends(require_role(AccountRole.ADMIN))])
+async def get_agent_chat_protection(
+    agent_id: uuid.UUID,
+    db: AsyncSession = Depends(get_async_db),
+    tenant_id: uuid.UUID = Depends(get_current_tenant_id),
+):
+    """The assistant's message limits and abuse handling."""
+    agent = await db.scalar(select(Agent).filter(Agent.id == agent_id, Agent.tenant_id == tenant_id))
+    if not agent:
+        raise HTTPException(status_code=404, detail="Agent not found")
+    return {"success": True, "data": _protection_data(agent)}
+
+
+@router.put("/agents/{agent_id}/chat-protection", dependencies=[Depends(require_role(AccountRole.ADMIN))])
+async def update_agent_chat_protection(
+    agent_id: uuid.UUID,
+    body: ChatProtectionUpdate,
+    db: AsyncSession = Depends(get_async_db),
+    tenant_id: uuid.UUID = Depends(get_current_tenant_id),
+):
+    """Set the assistant's message limits and abuse handling. They apply from the next message."""
+    from src.services.cache.agent_cache_service import get_agent_cache
+    from src.services.security.chat_protection import CONFIG_KEY
+
+    agent = await db.scalar(select(Agent).filter(Agent.id == agent_id, Agent.tenant_id == tenant_id))
+    if not agent:
+        raise HTTPException(status_code=404, detail="Agent not found")
+    metadata = dict(agent.agent_metadata or {})
+    metadata[CONFIG_KEY] = body.model_dump()
+    agent.agent_metadata = metadata
+    flag_modified(agent, "agent_metadata")
+    await db.commit()
+    await db.refresh(agent)
+    try:
+        await get_agent_cache().invalidate_agent(slug=agent.slug, agent_id=str(agent.id), tenant_id=str(tenant_id))
+    except Exception as e:  # noqa: BLE001 - saved; the cached copy expires on its own
+        logger.warning("Could not clear the cached agent after a chat protection change: %s", type(e).__name__)
+    return {"success": True, "data": _protection_data(agent)}

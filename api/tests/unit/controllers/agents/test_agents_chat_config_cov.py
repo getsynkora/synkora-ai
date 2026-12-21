@@ -144,3 +144,48 @@ class TestUpdateChatConfig:
         # without re-raising (suspected src bug, see chat_config.py:151-153).
         db.rollback.assert_awaited_once()
         db.refresh.assert_not_awaited()
+
+
+PROTECTION_URL = f"/agents/{uuid.uuid4()}/chat-protection"
+
+
+class TestChatProtectionSettings:
+    def test_an_assistant_without_settings_has_limits_off(self, ctx):
+        client, db = ctx
+        db.scalar.return_value = MagicMock(agent_metadata=None)
+
+        data = client.get(PROTECTION_URL).json()["data"]
+
+        assert data["enabled"] is False and data["handle_abuse"] is False
+        assert (data["per_minute"], data["per_hour"], data["per_day"], data["per_conversation"]) == (10, 60, 200, 100)
+
+    def test_saving_keeps_the_assistants_other_settings_and_clears_its_cache(self, ctx):
+        client, db = ctx
+        agent = MagicMock(agent_metadata={"chat_config": {"chat_title": "Help"}}, slug="help")
+        db.scalar.return_value = agent
+        with (
+            patch("src.controllers.agents.chat_config.flag_modified"),
+            patch("src.services.cache.agent_cache_service.get_agent_cache") as cache,
+        ):
+            cache.return_value.invalidate_agent = AsyncMock()
+            response = client.put(
+                PROTECTION_URL, json={"enabled": True, "per_minute": 5, "blocked_message": " Call 16000. "}
+            )
+
+        assert response.status_code == 200
+        assert agent.agent_metadata["chat_config"] == {"chat_title": "Help"}
+        assert agent.agent_metadata["chat_protection"]["per_minute"] == 5
+        assert response.json()["data"]["blocked_message"] == "Call 16000."
+        cache.return_value.invalidate_agent.assert_awaited_once()
+
+    def test_another_workspaces_assistant_is_not_found(self, ctx):
+        client, db = ctx
+        db.scalar.return_value = None
+
+        assert client.get(PROTECTION_URL).status_code == 404
+        assert client.put(PROTECTION_URL, json={"enabled": True}).status_code == 404
+
+    @pytest.mark.parametrize("body", [{"per_minute": -1}, {"per_day": 10**7}, {"blocked_message": "x" * 501}])
+    def test_values_out_of_range_are_rejected(self, ctx, body):
+        client, _ = ctx
+        assert client.put(PROTECTION_URL, json=body).status_code == 422

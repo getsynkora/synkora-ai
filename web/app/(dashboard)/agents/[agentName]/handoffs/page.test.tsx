@@ -71,3 +71,75 @@ describe('handoff inbox does not load outside images from customer messages', ()
     expect(container.querySelector(`img[src="${OWN}"]`)).not.toBeNull()
   })
 })
+
+describe('blocking a user from the inbox', () => {
+  const calls: [string, string, unknown][] = []
+  let blocked = false
+
+  beforeEach(() => {
+    calls.length = 0
+    blocked = false
+    request.mockReset()
+    request.mockImplementation(async (method: string, url: string, body?: unknown) => {
+      calls.push([method, url, body])
+      // The API answers with a page of handoffs, not a bare list
+      if (url === '/api/v1/conversations/handoffs') {
+        return { items: [{ ...handoff, flagged_abuse: true, user_blocked: blocked }], total: 1 }
+      }
+      if (url === '/api/v1/chat-blocks') {
+        return {
+          items: blocked
+            ? [{ id: 'b1', kind: 'user', user: ':u1', display_name: 'Visitor', reason: 'operator', note: null, created_at: null, expires_at: null }]
+            : [],
+        }
+      }
+      if (url.endsWith('/block')) blocked = true
+      if (url.endsWith('/lift')) blocked = false
+      return {}
+    })
+  })
+
+  async function open() {
+    const params = Promise.resolve({ agentName: 'support' })
+    await act(async () => {
+      render(
+        <Suspense fallback={null}>
+          <HandoffsPage params={params} />
+        </Suspense>,
+      )
+    })
+    await screen.findByRole('button', { name: 'Open' })
+  }
+
+  it('blocks for the chosen time, shows the user as blocked, and unblocks from the list', async () => {
+    await open()
+    expect(screen.getByText('Abusive language')).toBeInTheDocument()
+
+    fireEvent.change(screen.getByLabelText('Block for'), { target: { value: '1' } })
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Block user' }))
+    })
+
+    expect(calls).toContainEqual(['POST', '/api/v1/conversations/conv-1/block', { hours: 1 }])
+    expect(await screen.findByRole('button', { name: 'Unblock user' })).toBeInTheDocument()
+    expect(screen.getByText('Blocked users')).toBeInTheDocument()
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Unblock' }))
+    })
+
+    expect(calls).toContainEqual(['POST', '/api/v1/chat-blocks/b1/lift', undefined])
+    expect(await screen.findByRole('button', { name: 'Block user' })).toBeInTheDocument()
+    expect(screen.queryByText('Blocked users')).toBeNull()
+  })
+
+  it('blocks until unblocked when no time is chosen', async () => {
+    await open()
+    fireEvent.change(screen.getByLabelText('Block for'), { target: { value: '' } })
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Block user' }))
+    })
+
+    expect(calls).toContainEqual(['POST', '/api/v1/conversations/conv-1/block', {}])
+  })
+})
