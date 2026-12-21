@@ -718,6 +718,11 @@ class _AssistantLayoutState extends State<_AssistantLayout> {
                   textAlign: TextAlign.center,
                   style: _aText(11, color: _aSubtle, height: 1.45)),
             ],
+            // which version of the chat this build has
+            const SizedBox(height: 4),
+            Text('v$synkoraChatVersion',
+                textAlign: TextAlign.center,
+                style: _aText(10, color: _aSubtle, height: 1.2)),
           ],
         ),
       ),

@@ -1,3 +1,9 @@
+## 1.18.3
+
+- Assistant layout: the package version is shown in small type at the bottom of
+  the chat (for example "v1.18.3"), so it is clear which version a build uses.
+  Also available in code as `synkoraChatVersion`.
+
 ## 1.18.2
 
 - Assistant layout: a conversation opens at its latest message. Coming back to a loaded
