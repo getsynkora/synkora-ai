@@ -451,7 +451,8 @@ class TestSendSlack:
         kwargs = client.chat_postMessage.call_args.kwargs
         assert kwargs["channel"] == "C1"
         assert "TestAgent" in kwargs["text"]
-        assert "`send_email`" in kwargs["text"]
+        assert "Sending email" in kwargs["text"]
+        assert "send_email" not in kwargs["text"]
         assert "..." in kwargs["text"]  # long args are truncated
         assert len(kwargs["text"]) < 500
         assert kwargs["blocks"][0]["type"] == "card"
@@ -572,7 +573,7 @@ class TestSendWhatsappWeb:
 
         args = svc_cls.return_value.send_text_message.call_args.args
         assert args[:2] == ("s1", "+1555")
-        assert "Agent TestAgent wants to call send_email" in args[2]
+        assert "Agent TestAgent wants approval for: Sending email" in args[2]
         assert "..." in args[2]
         assert "w" * 300 not in args[2]
 
@@ -593,7 +594,8 @@ class TestSendChat:
         message = db.add.call_args.args[0]
         assert message.conversation_id == conversation_id
         assert message.role == MessageRole.ASSISTANT
-        assert "`send_email`" in message.content
+        assert "Sending email" in message.content
+        assert "send_email" not in message.content
         assert "Should I proceed?" in message.content
         assert "v" * 400 not in message.content
         assert message.message_metadata == {"approval_id": str(approval.id), "source": "hitl"}

@@ -48,13 +48,16 @@ def make_approval(**overrides) -> AgentApprovalRequest:
 
 
 class TestBuildApprovalBlocks:
-    def test_card_block_has_fixed_title_and_body_with_tool_name_and_args(self, service):
+    def test_card_block_has_fixed_title_and_body_with_what_the_call_does_and_args(self, service):
         approval = make_approval()
         blocks = HumanApprovalService._build_approval_blocks(approval, '{"to": "a@example.com"}')
 
         card_block = next(b for b in blocks if b["type"] == "card")
         assert card_block["title"]["text"] == "Action pending approval"
-        assert approval.tool_name in card_block["body"]["text"]
+        from src.helpers.streaming_helpers import tool_label
+
+        assert tool_label(approval.tool_name) in card_block["body"]["text"]
+        assert approval.tool_name not in card_block["body"]["text"]
         assert '{"to": "a@example.com"}' in card_block["body"]["text"]
 
     def test_card_block_actions_contain_approve_and_reject_buttons(self, service):

@@ -14,7 +14,7 @@ import re
 import secrets
 
 from fastapi import status
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 logger = logging.getLogger(__name__)
@@ -246,13 +246,28 @@ class InputSanitizationMiddleware:
                     client = scope.get("client")
                     client_ip = client[0] if client else "unknown"
                     logger.warning(f"XSS attempt detected from {client_ip}")
-                    response = JSONResponse(
-                        status_code=status.HTTP_400_BAD_REQUEST,
-                        content={
-                            "error": "Input validation failed",
-                            "detail": "Content contains script injection attempts",
-                        },
-                    )
+                    if self._is_chat_stream(scope, headers):
+                        # A chat client reads its answer from an event stream. A bare 400 reaches
+                        # the person as "Something went wrong"; say what happened, in the same
+                        # words the prompt-injection scanner uses for a blocked message.
+                        blocked = {
+                            "type": "error",
+                            "content": "Your message has been blocked due to security policy violations.",
+                            "error_type": "security_violation",
+                        }
+                        response = Response(
+                            content=f"data: {json.dumps(blocked)}\n\n",
+                            media_type="text/event-stream",
+                            headers={"X-Security-Status": "blocked"},
+                        )
+                    else:
+                        response = JSONResponse(
+                            status_code=status.HTTP_400_BAD_REQUEST,
+                            content={
+                                "error": "Input validation failed",
+                                "detail": "Content contains script injection attempts",
+                            },
+                        )
                     await response(scope, receive, send)
                     return
             except Exception as e:
@@ -316,6 +331,12 @@ class InputSanitizationMiddleware:
             pass
         # Non-JSON or root-level array: fall back to scanning the raw body.
         return [body_str]
+
+    @staticmethod
+    def _is_chat_stream(scope: Scope, headers: dict) -> bool:
+        """The widget chat endpoint, or any request whose client asked for an event stream."""
+        accepts = headers.get(b"accept", b"").decode().lower()
+        return "text/event-stream" in accepts or scope.get("path", "").rstrip("/").endswith("/widgets/chat")
 
     def _contains_xss(self, content: str) -> bool:
         """Check content against the compiled XSS pattern."""

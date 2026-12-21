@@ -375,14 +375,14 @@ async def handoff_to_human(reason: str, config: dict[str, Any] | None = None) ->
         return (
             f"I've connected you with a support agent. "
             f"Your request has been logged as {refs_text}. "
-            f"They'll review your conversation and respond shortly. "
-            f"You can continue typing if you have additional details to share."
+            f"They'll review your conversation and respond here shortly. "
+            f"Do not ask the user to send more details: some chat channels pause the text box during a handover."
         )
 
     return (
         "I've connected you with a support agent. "
-        "They'll review your conversation and respond shortly. "
-        "You can continue typing if you have additional details to share."
+        "They'll review your conversation and respond here shortly. "
+        "Do not ask the user to send more details: some chat channels pause the text box during a handover."
     )
 
 

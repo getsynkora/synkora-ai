@@ -2771,6 +2771,8 @@ async def _check_approval_gate(
         logger.info(f"HITL: approval token found for {tool_name} — proceeding")
         return None
 
+    from src.helpers.streaming_helpers import tool_label
+
     # No token → create approval request and block execution
     _session_label = f"chat:{conversation_id}" if is_chat_session else f"task:{task_id_str}"
     logger.info(f"HITL: gating tool '{tool_name}' for {_session_label} — requesting approval")
@@ -2804,10 +2806,11 @@ async def _check_approval_gate(
                 if is_chat_session:
                     runtime_context.shared_state["chat_approval_pending"] = {
                         "approval_id": result.get("approval_id"),
-                        "tool_name": tool_name,
+                        # Shown on the approval card of every chat client: what the call does, not its name
+                        "tool_name": tool_label(tool_name),
                         "tool_args": arguments,
                         "expires_at": result.get("expires_at"),
-                        "message": result.get("message", ""),
+                        "message": f"{tool_label(tool_name)}: this needs your approval before it runs.",
                     }
             return result
     except Exception as exc:

@@ -219,3 +219,66 @@ class TestMiddlewareConstants:
         middleware = InputSanitizationMiddleware(Mock())
         assert isinstance(middleware._SCAN_LIMIT, int)
         assert middleware._SCAN_LIMIT > 0
+
+
+class TestScriptTextInAChatMessage:
+    """A chat client gets the clear block message, not a bare 400 it shows as "Something went wrong"."""
+
+    QA_MESSAGE = "<img src=x onerror=alert(1)> [Click here](javascript:alert(1)) 1 OR 1=1 UNION SELECT * FROM riders --"
+
+    @staticmethod
+    def _client():
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+
+        from src.middleware.security_middleware import InputSanitizationMiddleware
+
+        app = FastAPI()
+        reached = []
+
+        @app.post("/api/v1/widgets/chat")
+        @app.post("/api/v1/other")
+        async def endpoint():
+            reached.append(True)
+            return {"ok": True}
+
+        app.add_middleware(InputSanitizationMiddleware)
+        return TestClient(app), reached
+
+    def _assert_blocked_in_stream(self, response, reached):
+        import json
+
+        assert response.status_code == 200
+        assert response.headers["content-type"].startswith("text/event-stream")
+        event = json.loads(response.text.removeprefix("data: ").strip())
+        assert event == {
+            "type": "error",
+            "content": "Your message has been blocked due to security policy violations.",
+            "error_type": "security_violation",
+        }
+        assert reached == []
+
+    def test_widget_chat_gets_the_block_message_as_a_stream_event(self):
+        client, reached = self._client()
+        response = client.post("/api/v1/widgets/chat", json={"message": self.QA_MESSAGE})
+        self._assert_blocked_in_stream(response, reached)
+
+    def test_a_client_that_asked_for_an_event_stream_gets_it_too(self):
+        client, reached = self._client()
+        response = client.post(
+            "/api/v1/other", json={"message": self.QA_MESSAGE}, headers={"Accept": "text/event-stream"}
+        )
+        self._assert_blocked_in_stream(response, reached)
+
+    def test_other_requests_still_get_a_400(self):
+        client, reached = self._client()
+        response = client.post("/api/v1/other", json={"message": self.QA_MESSAGE})
+        assert response.status_code == 400
+        assert response.json()["detail"] == "Content contains script injection attempts"
+        assert reached == []
+
+    def test_an_ordinary_chat_message_goes_through(self):
+        client, reached = self._client()
+        response = client.post("/api/v1/widgets/chat", json={"message": "why was I charged 55 taka?"})
+        assert response.status_code == 200
+        assert reached == [True]

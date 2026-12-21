@@ -1,3 +1,8 @@
+## 1.18.2
+
+- Assistant layout: a conversation opens at its latest message. Coming back to a loaded
+  conversation, or opening a long one, used to show it from its first message.
+
 ## 1.18.1
 
 - **Fix:** each message is shown once. Reopening the chat no longer repeats the

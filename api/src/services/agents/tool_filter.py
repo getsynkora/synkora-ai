@@ -324,10 +324,14 @@ def filter_tools_by_message(
     dynamic_max = COMPLEXITY_TOOL_LIMITS[complexity]
     effective_max_tools = max(config.max_tools, dynamic_max)
 
-    # If the available set already fits under the effective cap, filtering only
-    # adds regression risk without meaningfully reducing prompt cost.
-    if len(available_tools) <= effective_max_tools:
-        logger.debug(f"Tool filter: {len(available_tools)} tools fit under cap {effective_max_tools}, skipping filter")
+    # A set that fits under the largest cap is sent whole. How a message is worded says little
+    # about which tools it needs: a short follow-up ("check again"), or a message in a language
+    # the tool descriptions are not written in, matches no keyword, and a shortlist then drops
+    # the very tool that holds the answer. The agent answers from memory instead of from data,
+    # and differently from one chat to the next. A stable tool list also keeps the prompt cacheable.
+    send_whole_up_to = max(effective_max_tools, max(COMPLEXITY_TOOL_LIMITS.values()))
+    if len(available_tools) <= send_whole_up_to:
+        logger.debug(f"Tool filter: {len(available_tools)} tools fit under cap {send_whole_up_to}, skipping filter")
         return available_tools
 
     message_lower = _normalize_text(message)
@@ -377,6 +381,10 @@ def filter_tools_by_message(
                 f"falling back to all {len(available_tools)} tools"
             )
             return available_tools
+        elif tool_scores[0][1] <= 0:
+            # Nothing in the message matched any tool, so there is no ranking to shortlist by:
+            # keep as many as the cap allows instead of an arbitrary first few.
+            matched_tools = [tool for tool, _ in tool_scores[:effective_max_tools]]
         else:
             # Take top N even if below threshold
             matched_tools = [tool for tool, _ in tool_scores[: config.min_tools]]
