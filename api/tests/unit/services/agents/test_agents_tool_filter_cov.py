@@ -34,6 +34,8 @@ def tables(monkeypatch):
     monkeypatch.setattr(tool_filter, "TOOL_CATEGORIES", {"billing": ["billing_*"], "everything": ["*"]})
     monkeypatch.setattr(tool_filter, "SERVICE_INDICATORS", [])
     monkeypatch.setattr(tool_filter, "MULTI_STEP_INDICATORS", [])
+    # these tests are about the shortlist: no set is small enough to be sent whole by its size
+    monkeypatch.setattr(tool_filter, "SEND_WHOLE_TOKEN_BUDGET", 0)
 
 
 def _tools(n, prefix="filler"):
@@ -118,7 +120,7 @@ class TestEmbeddingScores:
 
 class TestFilterToolsByMessage:
     def test_embedding_score_can_promote_tool_without_keyword_signal(self, tables, monkeypatch):
-        tools = _tools(90) + [{"name": "semantic_tool", "description": "zzz"}]
+        tools = _tools(50) + [{"name": "semantic_tool", "description": "zzz"}]
         monkeypatch.setattr(tool_filter, "_get_embedding_scores", lambda *a, **k: {"semantic_tool": 0.9})
         config = ToolFilterConfig(min_tools=1, max_tools=5)
 
@@ -128,7 +130,7 @@ class TestFilterToolsByMessage:
         assert result == [tools[-1]]
 
     def test_falls_back_to_all_tools_when_too_few_match_and_fallback_enabled(self, tables, monkeypatch):
-        tools = _tools(90)
+        tools = _tools(50)
         monkeypatch.setattr(tool_filter, "_get_embedding_scores", lambda *a, **k: {})
 
         result = filter_tools_by_message("qqq", tools, ToolFilterConfig(min_tools=3, fallback_to_all=True))
@@ -137,7 +139,7 @@ class TestFilterToolsByMessage:
 
     def test_takes_top_n_when_too_few_match_and_fallback_disabled(self, tables, monkeypatch, caplog):
         weak = {"name": "weak_tool", "description": "zzz"}
-        tools = [*_tools(90), weak]
+        tools = [*_tools(50), weak]
         # one tool with a signal below the threshold: there is a ranking, so the shortlist is the top N
         monkeypatch.setattr(tool_filter, "_get_embedding_scores", lambda *a, **k: {"weak_tool": 0.1})
 
@@ -148,7 +150,7 @@ class TestFilterToolsByMessage:
         assert any("Tool filter top scores" in r.getMessage() for r in caplog.records)
 
     def test_a_message_that_matches_nothing_keeps_as_many_tools_as_the_cap_allows(self, tables, monkeypatch):
-        tools = _tools(90)
+        tools = _tools(50)
         monkeypatch.setattr(tool_filter, "_get_embedding_scores", lambda *a, **k: {})
 
         # e.g. a message in a language the tool descriptions are not written in
@@ -157,9 +159,8 @@ class TestFilterToolsByMessage:
         assert result == tools[:20]
 
     @pytest.mark.parametrize("message", ["check again", "স্কুটারের মিনিমাম ভাড়া কত", "headlight is broken"])
-    def test_a_tool_set_of_some_dozens_is_sent_whole(self, tables, monkeypatch, message):
-        # e.g. an assistant on two MCP servers: 57 tools
-        tools = _tools(57)
+    def test_a_tool_set_under_the_largest_cap_is_sent_whole(self, tables, monkeypatch, message):
+        tools = _tools(38)
         monkeypatch.setattr(tool_filter, "_get_embedding_scores", lambda *a, **k: {})
 
         assert filter_tools_by_message(message, tools, ToolFilterConfig(min_tools=10, max_tools=20)) is tools
@@ -174,7 +175,7 @@ class TestFilterToolsByMessage:
         scored = {"name": "billing_create", "description": "zzz"}
         category_tools = _tools(30, prefix="cat")
         discovery = {"name": "internal_search_available_tools", "description": "zzz"}
-        tools = [scored, *category_tools, *_tools(60), discovery]
+        tools = [scored, *category_tools, *_tools(20), discovery]
         config = ToolFilterConfig(min_tools=1, max_tools=5)
 
         result = filter_tools_by_message("create an invoice", tools, config)
@@ -204,26 +205,105 @@ class TestFilterToolNames:
         assert filter_tool_names_by_message("anything", ["a", "c"], registry) == ["a", "c"]
 
 
-class TestShortlistUsesEarlierMessages:
-    """A follow-up names nothing by itself: the shortlist is picked from the user's previous turns too."""
+def _sized_tools(n, tokens_each):
+    """Tools whose definitions take about ``tokens_each`` tokens each."""
+    return [{"name": f"filler_{i}", "description": "z" * (tokens_each * 4)} for i in range(n)]
 
-    def _selected(self, message, earlier):
+
+class TestSentWholeBySize:
+    """Past the largest cap, a set is sent whole when its definitions fit the token budget."""
+
+    @pytest.mark.parametrize("message", ["check again", "স্কুটারের মিনিমাম ভাড়া কত", "show the latest rent"])
+    def test_some_dozens_of_ordinary_tools_are_sent_whole(self, monkeypatch, message):
+        monkeypatch.setattr(tool_filter, "_get_embedding_scores", lambda *a, **k: {})
+        # e.g. an assistant on two MCP servers: 57 tools of about 150 tokens each
+        tools = _sized_tools(57, 150)
+
+        assert filter_tools_by_message(message, tools, ToolFilterConfig(min_tools=10, max_tools=20)) is tools
+
+    def test_the_same_number_of_large_tools_is_shortlisted(self, monkeypatch):
+        monkeypatch.setattr(tool_filter, "_get_embedding_scores", lambda *a, **k: {})
+        tools = _sized_tools(57, 500)  # 28,500 tokens: over the budget
+
+        result = filter_tools_by_message("check again", tools, ToolFilterConfig(min_tools=10, max_tools=20))
+
+        assert len(result) == 20
+
+    def test_hundreds_of_small_tools_are_shortlisted(self, monkeypatch):
+        monkeypatch.setattr(tool_filter, "_get_embedding_scores", lambda *a, **k: {})
+        tools = _sized_tools(400, 60)  # 24,000 tokens
+
+        assert len(filter_tools_by_message("check again", tools, ToolFilterConfig(min_tools=10, max_tools=20))) == 20
+
+    def test_a_set_under_the_largest_cap_is_sent_whole_whatever_its_size(self, monkeypatch):
+        monkeypatch.setattr(tool_filter, "_get_embedding_scores", lambda *a, **k: {})
+        tools = _sized_tools(45, 2000)
+
+        assert filter_tools_by_message("check again", tools, ToolFilterConfig(min_tools=10, max_tools=20)) is tools
+
+    def test_the_size_counts_the_whole_definition(self):
+        tool = {"name": "a", "description": "b", "parameters": {"properties": {"x": {"description": "y" * 400}}}}
+
+        assert tool_filter._definition_tokens([tool]) >= 100
+
+
+class TestEarlierMessages:
+    """A follow-up names nothing by itself: the user's previous turns count towards the shortlist."""
+
+    def _tools(self):
+        return [
+            *_tools(60),
+            {"name": "get_trip_detail", "description": "trip detail"},
+            {"name": "get_rider_wallet", "description": "rider wallet"},
+        ]
+
+    def _names(self, message, earlier, **config):
+        result = filter_tools_by_message(
+            message, self._tools(), ToolFilterConfig(**{"min_tools": 1, "max_tools": 1, **config}), None, earlier
+        )
+        return [t["name"] for t in result]
+
+    def test_a_follow_up_keeps_the_tool_the_conversation_is_about(self, tables, monkeypatch):
+        monkeypatch.setattr(tool_filter, "_get_embedding_scores", lambda *a, **k: {})
+        monkeypatch.setattr(tool_filter, "COMPLEXITY_TOOL_LIMITS", dict.fromkeys(tool_filter.TaskComplexity, 1))
+
+        assert self._names("okay but why?", [])[0] != "get_trip_detail"
+        assert self._names("okay but why?", ["show me the trip detail"])[0] == "get_trip_detail"
+
+    def test_the_current_message_outranks_an_earlier_one(self, tables, monkeypatch):
+        monkeypatch.setattr(tool_filter, "_get_embedding_scores", lambda *a, **k: {})
+        monkeypatch.setattr(tool_filter, "COMPLEXITY_TOOL_LIMITS", dict.fromkeys(tool_filter.TaskComplexity, 1))
+
+        # the subject changed: the one place on the shortlist goes to what is asked now
+        assert self._names("what is the rider wallet?", ["show me the trip detail"])[0] == "get_rider_wallet"
+
+    def test_earlier_messages_do_not_decide_the_complexity(self, tables, monkeypatch):
+        monkeypatch.setattr(tool_filter, "_get_embedding_scores", lambda *a, **k: {})
+        seen = []
+        real = tool_filter._detect_task_complexity
+        monkeypatch.setattr(tool_filter, "_detect_task_complexity", lambda m: seen.append(m) or real(m))
+
+        self._names("okay but why?", ["first do this and then do that and after that send it"])
+
+        assert seen == ["okay but why?"]
+
+
+class TestSelectToolsPassesEarlierMessages:
+    def test_the_chat_service_hands_the_earlier_messages_to_the_filter(self, monkeypatch):
         from src.services.agents.chat_stream_service import ChatStreamService
 
-        names = [f"filler_{i}" for i in range(90)] + ["get_trip_detail"]
-        registry = MagicMock()
-        registry.list_tools.return_value = [
-            {"name": n, "description": "trip detail" if n == "get_trip_detail" else "zzz"} for n in names
-        ]
+        seen = {}
+
+        def fake(message, available_tool_names, tool_registry, config=None, earlier_messages=None):
+            seen.update(message=message, earlier=earlier_messages)
+            return available_tool_names
+
+        monkeypatch.setattr(tool_filter, "filter_tool_names_by_message", fake)
         service = ChatStreamService.__new__(ChatStreamService)
-        service.tool_registry = registry
+        service.tool_registry = MagicMock()
         agent = MagicMock()
         agent.config.tools = []
-        selected, _ = service._select_tools(agent, [], message, names, earlier_user_messages=earlier)
-        return selected
 
-    def test_a_follow_up_keeps_the_tool_the_conversation_is_about(self, monkeypatch):
-        monkeypatch.setattr(tool_filter, "_get_embedding_scores", lambda *a, **k: {})
+        service._select_tools(agent, [], "okay but why?", ["a"], earlier_user_messages=["show the trip"])
 
-        assert "get_trip_detail" not in self._selected("okay but why?", [])
-        assert "get_trip_detail" in self._selected("okay but why?", ["show me the trip detail"])
+        assert seen == {"message": "okay but why?", "earlier": ["show the trip"]}
