@@ -452,6 +452,22 @@ class TestChatHistory:
         assert data["messages"][1]["created_at"] == NOW.isoformat()
         public.guard.assert_awaited_once()
 
+    def test_an_answer_the_user_rated_comes_back_with_its_rating(self, client, db, public, widget):
+        conversation = SimpleNamespace(id=uuid.uuid4())
+        rated = SimpleNamespace(
+            id=uuid.uuid4(), role="assistant", content="done", created_at=NOW, message_metadata={"user_rating": 1}
+        )
+        unrated = SimpleNamespace(id=uuid.uuid4(), role="assistant", content="hi", created_at=NOW, message_metadata={})
+        db.execute.side_effect = [
+            res(items=[]),
+            res(rows=[(widget.agent_id,)]),
+            res(one=conversation),
+            res(items=[rated, unrated]),
+        ]
+        response = client.get(f"/widgets/chat/history?conversation_id={conversation.id}", headers=KEY)
+
+        assert [m["rating"] for m in response.json()["data"]["messages"]] == [None, 1]
+
     def test_by_external_user_without_conversation(self, client, db, public, widget):
         db.execute.side_effect = [res(items=[]), res(rows=[(widget.agent_id,)]), res(one=None)]
         response = client.get("/widgets/chat/history?external_user_id=u1", headers=KEY)
@@ -1242,3 +1258,86 @@ class TestReadGuard:
 
         assert exc.value.status_code == 429
         within.assert_awaited_once_with(widget, request, "read", widgets_mod._VISITOR_READS_PER_HOUR)
+
+
+class TestRateAnswerAndSession:
+    @pytest.fixture
+    def recorded(self, monkeypatch):
+        feedback, outcome = MagicMock(), MagicMock()
+        monkeypatch.setattr("src.services.eval.feedback_service.record_feedback", feedback)
+        monkeypatch.setattr("src.services.eval.outcome_service.record_explicit_outcome", outcome)
+        return SimpleNamespace(feedback=feedback, outcome=outcome)
+
+    def test_a_user_rates_an_answer_of_their_own_conversation(self, client, db, public, widget, recorded):
+        conversation = SimpleNamespace(id=uuid.uuid4(), agent_id=uuid.uuid4())
+        answer = SimpleNamespace(id=uuid.uuid4(), message_metadata={"sources": []})
+        db.execute.side_effect = [res(one=conversation), res(one=answer)]
+
+        response = client.post(
+            f"/widgets/sessions/{conversation.id}/answer-rating",
+            headers={**KEY, "X-Widget-User-Id": "u1"},
+            json={"message_id": str(answer.id), "rating": -1},
+        )
+
+        assert response.status_code == 200
+        assert answer.message_metadata == {"sources": [], "user_rating": -1}
+        db.commit.assert_awaited_once()
+        public.scope.assert_called_once()
+        assert recorded.feedback.call_args.kwargs["rating"] == -1
+        assert recorded.feedback.call_args.kwargs["channel"] == "widget"
+        assert recorded.feedback.call_args.kwargs["tenant_id"] == widget.tenant_id
+
+    def test_an_answer_of_another_conversation_is_not_found(self, client, db, public, recorded):
+        db.execute.side_effect = [res(one=SimpleNamespace(id=uuid.uuid4(), agent_id=uuid.uuid4())), res(one=None)]
+
+        response = client.post(
+            f"/widgets/sessions/{uuid.uuid4()}/answer-rating",
+            headers=KEY,
+            json={"message_id": str(uuid.uuid4()), "rating": 1},
+        )
+
+        assert response.status_code == 404
+        db.commit.assert_not_awaited()
+        recorded.feedback.assert_not_called()
+
+    def test_a_conversation_that_is_not_the_users_is_not_found(self, client, db, public, recorded):
+        db.execute.return_value = res(one=None)
+
+        response = client.post(f"/widgets/sessions/{uuid.uuid4()}/satisfaction", headers=KEY, json={"score": 5})
+
+        assert response.status_code == 404
+        recorded.outcome.assert_not_called()
+
+    @pytest.mark.parametrize(("score", "helpful"), [(1, False), (3, False), (4, True), (5, True)])
+    def test_a_user_rates_their_conversation(self, client, db, public, recorded, score, helpful):
+        conversation = SimpleNamespace(id=uuid.uuid4(), agent_id=uuid.uuid4())
+        db.execute.return_value = res(one=conversation)
+
+        response = client.post(f"/widgets/sessions/{conversation.id}/satisfaction", headers=KEY, json={"score": score})
+
+        assert response.status_code == 200
+        assert recorded.outcome.call_args.kwargs["helpful"] is helpful
+        assert recorded.outcome.call_args.kwargs["score"] == score
+        assert recorded.outcome.call_args.kwargs["conversation_id"] == conversation.id
+
+    @pytest.mark.parametrize("body", [{"score": 0}, {"score": 6}, {"score": "x"}, {}])
+    def test_a_score_outside_one_to_five_is_refused(self, client, public, recorded, body):
+        response = client.post(f"/widgets/sessions/{uuid.uuid4()}/satisfaction", headers=KEY, json=body)
+
+        assert response.status_code == 422
+        recorded.outcome.assert_not_called()
+
+    @pytest.mark.parametrize("rating", [0, 2, "up"])
+    def test_a_rating_other_than_up_or_down_is_refused(self, client, public, recorded, rating):
+        response = client.post(
+            f"/widgets/sessions/{uuid.uuid4()}/answer-rating",
+            headers=KEY,
+            json={"message_id": str(uuid.uuid4()), "rating": rating},
+        )
+
+        assert response.status_code == 422
+
+    def test_no_key_is_refused(self, client, recorded):
+        response = client.post(f"/widgets/sessions/{uuid.uuid4()}/satisfaction", json={"score": 5})
+
+        assert response.status_code == 401

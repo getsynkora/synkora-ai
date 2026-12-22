@@ -1520,6 +1520,8 @@ class ChatStreamService:
 
                 if assistant_message is None:
                     raise RuntimeError("The answer could not be saved. Please reload the conversation before retrying.")
+                # The client names this answer by its id when the user rates it
+                metadata["message_id"] = str(assistant_message.id)
 
                 # The reply is saved, so the message counts from here on. This must happen before the stream
                 # ends: a client that disconnects once it has the text must not get the message for free.

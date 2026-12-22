@@ -170,6 +170,22 @@ class SynkoraChatStrings {
       : _t('assistant_guides', {'n': '$count'});
   String assistantRows(int count) =>
       count == 1 ? _t('assistant_row') : _t('assistant_rows', {'n': '$count'});
+  String get assistantRateAnswer => _t('assistant_rate_answer');
+  String get assistantRateUp => _t('assistant_rate_up');
+  String get assistantRateDown => _t('assistant_rate_down');
+  String get surveyTitle => _t('survey_title');
+  String get surveyQuestion => _t('survey_question');
+  String get surveyVeryUnhappy => _t('survey_very_unhappy');
+  String get surveyVeryHappy => _t('survey_very_happy');
+  String get surveyNotNow => _t('survey_not_now');
+  String homeWelcome(String name) => name.isEmpty
+      ? _t('home_welcome')
+      : _t('home_welcome_named', {'name': name});
+  String get homeTitle => _t('home_title');
+  String get homeSearch => _t('home_search');
+  String get homeTabHome => _t('home_tab_home');
+  String get homeTabMessages => _t('home_tab_messages');
+  String homeAsk(String text) => _t('home_ask', {'text': text});
   String get assistantMessage => _t('assistant_message');
   String get assistantDraftHint => _t('assistant_draft_hint');
   String get assistantDraftSent => _t('assistant_draft_sent');
@@ -270,6 +286,21 @@ class SynkoraChatStrings {
     'assistant_guide': '1 guide',
     'assistant_rows': '{n} rows',
     'assistant_row': '1 row',
+    'assistant_rate_answer': 'Rate this answer',
+    'assistant_rate_up': 'Helpful',
+    'assistant_rate_down': 'Not helpful',
+    'survey_title': 'Thank you',
+    'survey_question': 'How satisfied are you with the support you received?',
+    'survey_very_unhappy': 'Very unhappy',
+    'survey_very_happy': 'Very happy',
+    'survey_not_now': 'Not now',
+    'home_welcome': 'Welcome 👋',
+    'home_welcome_named': 'Welcome back, {name} 👋',
+    'home_title': 'How can I help you today?',
+    'home_search': 'Search for help',
+    'home_tab_home': 'Home',
+    'home_tab_messages': 'Messages',
+    'home_ask': 'Ask "{text}"',
     'assistant_message': 'Message',
     'assistant_draft_hint': 'Change the text here before you send it.',
     'assistant_draft_sent': 'Sent as written above.',
@@ -372,6 +403,21 @@ class SynkoraChatStrings {
     'assistant_guide': '1 Anleitung',
     'assistant_rows': '{n} Zeilen',
     'assistant_row': '1 Zeile',
+    'assistant_rate_answer': 'Antwort bewerten',
+    'assistant_rate_up': 'Hilfreich',
+    'assistant_rate_down': 'Nicht hilfreich',
+    'survey_title': 'Vielen Dank',
+    'survey_question': 'Wie zufrieden sind Sie mit der Hilfe, die Sie erhalten haben?',
+    'survey_very_unhappy': 'Sehr unzufrieden',
+    'survey_very_happy': 'Sehr zufrieden',
+    'survey_not_now': 'Nicht jetzt',
+    'home_welcome': 'Willkommen 👋',
+    'home_welcome_named': 'Willkommen zurück, {name} 👋',
+    'home_title': 'Wie kann ich Ihnen heute helfen?',
+    'home_search': 'Hilfe durchsuchen',
+    'home_tab_home': 'Start',
+    'home_tab_messages': 'Nachrichten',
+    'home_ask': '„{text}“ fragen',
     'assistant_message': 'Nachricht',
     'assistant_draft_hint': 'Ändern Sie den Text hier, bevor Sie ihn senden.',
     'assistant_draft_sent': 'So gesendet, wie oben geschrieben.',

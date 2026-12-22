@@ -12,6 +12,7 @@ import '../controller/synkora_chat_controller.dart';
 import '../l10n/synkora_chat_strings.dart';
 import '../theme/chat_text_styles.dart';
 import '../version.dart';
+import 'chat_home.dart';
 import 'markdown_segments.dart';
 import 'message_bubble.dart';
 // suggestion_chips.dart intentionally kept for custom emptyStateWidget use
@@ -79,6 +80,11 @@ class SynkoraChatWidget extends StatefulWidget {
   /// `/trip_details/2f6c…` then opens with that id in the path.
   final List<SitePage>? pages;
 
+  /// A home screen for the assistant layout, shown before a chat starts: a
+  /// greeting, starter questions as tiles, the user's recent items, a help
+  /// search and Home / Messages tabs. Leave null for the usual start screen.
+  final SynkoraChatHome? home;
+
   const SynkoraChatWidget({
     super.key,
     required this.widgetKey,
@@ -97,6 +103,7 @@ class SynkoraChatWidget extends StatefulWidget {
     this.strings,
     this.layout,
     this.pages,
+    this.home,
   });
 
   @override
@@ -373,6 +380,7 @@ class _SynkoraChatWidgetState extends State<SynkoraChatWidget> {
               onClose: widget.onClose,
               onLinkTap: widget.onLinkTap,
               pages: _controller.pages,
+              home: widget.home,
             ),
           );
         }

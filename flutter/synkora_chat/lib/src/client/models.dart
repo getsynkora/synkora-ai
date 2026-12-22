@@ -234,22 +234,37 @@ class ChatMessage {
   final DateTime timestamp;
   final bool isStreaming;
 
+  /// The id the server saved this message under; null until it is known (a
+  /// message that was only written on this device has none). An answer can be
+  /// rated once it has one.
+  final String? serverId;
+
+  /// The user's own rating of this answer: 1 (thumbs up), -1 (thumbs down) or
+  /// null.
+  final int? rating;
+
   const ChatMessage({
     required this.id,
     required this.role,
     required this.content,
     required this.timestamp,
     this.isStreaming = false,
+    this.serverId,
+    this.rating,
   });
 
   bool get isOperator => role == MessageRole.operator;
 
-  ChatMessage copyWith({String? content, bool? isStreaming}) => ChatMessage(
+  ChatMessage copyWith(
+          {String? content, bool? isStreaming, String? serverId, int? rating}) =>
+      ChatMessage(
         id: id,
         role: role,
         content: content ?? this.content,
         timestamp: timestamp,
         isStreaming: isStreaming ?? this.isStreaming,
+        serverId: serverId ?? this.serverId,
+        rating: rating ?? this.rating,
       );
 }
 
@@ -449,7 +464,10 @@ class ToolStatusEvent extends SseEvent {
 
 class DoneEvent extends SseEvent {
   final String? conversationId;
-  DoneEvent(this.conversationId);
+
+  /// The id the server saved the answer under, when it sent one.
+  final String? messageId;
+  DoneEvent(this.conversationId, {this.messageId});
 }
 
 class ErrorEvent extends SseEvent {
