@@ -1,5 +1,17 @@
 ## 1.19.0
 
+- **New:** a home screen for the assistant layout. Pass
+  `SynkoraChatWidget(home: SynkoraChatHome(...))` to open on a greeting, the
+  starter questions as tiles, the user's recent items (rides, orders…, given
+  by your app), a help search over the topics, and Home / Messages tabs.
+  Without `home` the usual start screen opens.
+- **New:** "Rate this answer". A thumbs up and a thumbs down under the latest
+  answer; the rating is saved with the answer and counted in Agent Lens.
+- **New:** closing a chat that has an answer asks once "How satisfied are you
+  with the support you received?" with five faces and "Not now".
+- **Changed:** while the assistant is working, the three grey dots are replaced
+  by an animated square, triangle and circle, with a soft glow rising behind
+  the message box.
 - **New:** answers can link to one record of your app, not only to list pages.
   Give a page whose path names the record's id in braces, for example
   `SitePage(path: '/trip_details/{id}', title: 'Trip details')`. A link such as

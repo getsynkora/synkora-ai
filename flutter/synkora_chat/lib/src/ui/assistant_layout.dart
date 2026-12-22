@@ -115,6 +115,7 @@ class _AssistantLayout extends StatefulWidget {
   final VoidCallback? onClose;
   final void Function(String href)? onLinkTap;
   final List<SitePage> pages;
+  final SynkoraChatHome? home;
 
   const _AssistantLayout({
     required this.controller,
@@ -123,6 +124,7 @@ class _AssistantLayout extends StatefulWidget {
     this.onClose,
     this.onLinkTap,
     this.pages = const [],
+    this.home,
   });
 
   @override
@@ -308,6 +310,29 @@ class _AssistantLayoutState extends State<_AssistantLayout> {
         !_c.isHandoffActive &&
         _c.pendingApproval == null;
 
+    // the home screen stands in for the start screen until a chat starts
+    final home = widget.home;
+    if (home != null &&
+        config != null &&
+        !hasInitError &&
+        _pendingText == null &&
+        _c.messages.isEmpty) {
+      final prompts = config.suggestionPrompts;
+      return _AssistantHome(
+        home: home,
+        welcome: s.homeWelcome(_firstName()),
+        tiles: prompts.where((p) => p.category.isEmpty).take(6).toList(),
+        categories: _theme.categories,
+        prompts: prompts,
+        accent: _accents[1],
+        tint:
+            home.headerColor ?? Color.lerp(Colors.white, _accents.first, 0.35)!,
+        onAsk: _ask,
+        onClose: widget.onClose,
+        onMessages: _openHistory,
+      );
+    }
+
     return Scaffold(
       backgroundColor: Colors.white,
       resizeToAvoidBottomInset: true,
@@ -389,7 +414,7 @@ class _AssistantLayoutState extends State<_AssistantLayout> {
               _HeaderButton(
                   icon: Icons.close_rounded,
                   tooltip: s.close,
-                  onTap: widget.onClose),
+                  onTap: _closeChat),
           ],
         ),
       ),
@@ -431,6 +456,17 @@ class _AssistantLayoutState extends State<_AssistantLayout> {
         }
         final msg = messages[i];
         final plan = _c.planFor(msg.id);
+        // the latest answer can be rated, and one already rated shows its mark
+        final rateable = msg.role == MessageRole.assistant &&
+            !msg.isStreaming &&
+            msg.serverId != null &&
+            plan == null &&
+            (msg.rating != null ||
+                msg.id ==
+                    messages
+                        .lastWhere((m) => m.role != MessageRole.user,
+                            orElse: () => msg)
+                        .id);
         if (msg.content.isEmpty && !msg.isStreaming && plan == null)
           return const SizedBox.shrink();
         return RepaintBoundary(
@@ -450,6 +486,9 @@ class _AssistantLayoutState extends State<_AssistantLayout> {
                   onCancelPlan: () => _c.cancelPlan(msg.id),
                   onEditMessage: (text) => _c.editPlanMessage(msg.id, text),
                   canConfirmPlan: plan == null || _c.canConfirmPlan(plan),
+                  onRate: rateable
+                      ? (rating) => _c.rateAnswer(msg.id, rating)
+                      : null,
                 ),
         );
       },
@@ -613,6 +652,25 @@ class _AssistantLayoutState extends State<_AssistantLayout> {
     );
   }
 
+  // Closing the chat: ask once how it went, then hand over to the host app
+  Future<void> _closeChat() async {
+    if (_c.canRateConversation) {
+      _c.markConversationSurveyed();
+      _focus.unfocus();
+      final score = await showModalBottomSheet<int>(
+        context: context,
+        backgroundColor: Colors.white,
+        shape: const RoundedRectangleBorder(
+            borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
+        builder: (sheet) => SynkoraChatStringsScope(
+            strings: SynkoraChatStrings.of(context),
+            child: _SatisfactionSheet(accent: _accents[1])),
+      );
+      if (score != null) unawaited(_c.rateConversation(score));
+    }
+    widget.onClose?.call();
+  }
+
   Widget _footer(SynkoraChatStrings s, {required bool canType}) {
     final bottomInset = MediaQuery.of(context).viewPadding.bottom;
     if (_c.isHandoffActive) {
@@ -622,22 +680,10 @@ class _AssistantLayoutState extends State<_AssistantLayout> {
     }
     final canSend = canType && _input.text.trim().isNotEmpty && !_busy;
     final focused = _focus.hasFocus;
-    return DecoratedBox(
-      // a soft glow in the accent colours rises behind the input while the
+    return _TypingGlow(
+      // a soft glow rises behind the input, and a little above it, while the
       // assistant is working on an answer
-      decoration: BoxDecoration(
-        gradient: _busy
-            ? LinearGradient(
-                begin: Alignment.topCenter,
-                end: Alignment.bottomCenter,
-                colors: [
-                  Colors.white,
-                  Color.lerp(Colors.white, _accents.first, 0.16)!,
-                  Color.lerp(Colors.white, _accents.last, 0.22)!,
-                ],
-              )
-            : null,
-      ),
+      on: _busy,
       child: Padding(
         padding: EdgeInsets.fromLTRB(16, 10, 16, 12 + bottomInset),
         child: Column(
@@ -1322,6 +1368,9 @@ class _AnswerRow extends StatelessWidget {
   final void Function(String text)? onEditMessage;
   final bool canConfirmPlan;
 
+  /// Rates this answer (1 up, -1 down); null when it cannot be rated.
+  final void Function(int rating)? onRate;
+
   const _AnswerRow({
     required this.message,
     this.activity = const [],
@@ -1335,6 +1384,7 @@ class _AnswerRow extends StatelessWidget {
     this.onCancelPlan,
     this.onEditMessage,
     this.canConfirmPlan = true,
+    this.onRate,
   });
 
   @override
@@ -1347,8 +1397,11 @@ class _AnswerRow extends StatelessWidget {
         children: [
           Padding(
             padding: const EdgeInsets.only(top: 6),
-            child:
-                _AssistantMark(size: 26, colors: accents, spinning: streaming),
+            child: streaming && message.content.isEmpty
+                ? const SizedBox(
+                    width: 26, height: 26, child: Center(child: _TypingShapes()))
+                : _AssistantMark(
+                    size: 26, colors: accents, spinning: streaming),
           ),
           const SizedBox(width: 8),
           Flexible(
@@ -1356,7 +1409,7 @@ class _AnswerRow extends StatelessWidget {
                 ? (activity.isEmpty
                     ? const _AssistantTyping()
                     : _AssistantSteps(steps: activity, accent: accents[1]))
-                : _withSteps(_AnswerBubble(
+                : _withRating(_withSteps(_AnswerBubble(
                     content: message.content,
                     accent: accents[1],
                     done: !streaming,
@@ -1365,7 +1418,7 @@ class _AnswerRow extends StatelessWidget {
                     onLinkTap: onLinkTap,
                     pagePaths: pagePaths,
                     footer: plan == null ? null : _planCards(plan!),
-                  )),
+                  ))),
           ),
         ],
       ),
@@ -1389,6 +1442,19 @@ class _AnswerRow extends StatelessWidget {
         _DraftCard(plan: plan, accent: accents[1], onChanged: onEditMessage),
         const SizedBox(height: 8),
         card,
+      ],
+    );
+  }
+
+  // Thumbs up and down under an answer that can be rated
+  Widget _withRating(Widget answer) {
+    final rate = onRate;
+    if (rate == null) return answer;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        answer,
+        _RateAnswer(rating: message.rating, accent: accents[1], onRate: rate),
       ],
     );
   }
@@ -2320,17 +2386,636 @@ class _AssistantStepsState extends State<_AssistantSteps> {
   }
 }
 
-class _AssistantTyping extends StatefulWidget {
+/// The home screen (see [SynkoraChatHome]): greeting, starter tiles, recent
+/// items, a help search over the topics, and Home / Messages tabs.
+class _AssistantHome extends StatefulWidget {
+  final SynkoraChatHome home;
+  final String welcome;
+  final List<SuggestionPrompt> tiles;
+  final List<AssistantCategory> categories;
+  final List<SuggestionPrompt> prompts;
+  final Color accent;
+  final Color tint;
+  final void Function(String text) onAsk;
+  final VoidCallback? onClose;
+  final VoidCallback onMessages;
+
+  const _AssistantHome({
+    required this.home,
+    required this.welcome,
+    required this.tiles,
+    required this.categories,
+    required this.prompts,
+    required this.accent,
+    required this.tint,
+    required this.onAsk,
+    required this.onClose,
+    required this.onMessages,
+  });
+
+  @override
+  State<_AssistantHome> createState() => _AssistantHomeState();
+}
+
+class _AssistantHomeState extends State<_AssistantHome> {
+  final _search = TextEditingController();
+  String? _open; // the topic whose questions are listed
+
+  @override
+  void dispose() {
+    _search.dispose();
+    super.dispose();
+  }
+
+  String _text(SuggestionPrompt p) => p.prompt.isNotEmpty ? p.prompt : p.title;
+
+  void _submitSearch() {
+    final text = _search.text.trim();
+    if (text.isNotEmpty) widget.onAsk(text);
+  }
+
+  static const _card = BoxDecoration(
+    color: Colors.white,
+    borderRadius: BorderRadius.all(Radius.circular(14)),
+    border: Border.fromBorderSide(BorderSide(color: _aBorder)),
+  );
+
+  @override
+  Widget build(BuildContext context) {
+    final s = SynkoraChatStrings.of(context);
+    final top = MediaQuery.of(context).viewPadding.top;
+    final query = _search.text.trim().toLowerCase();
+    final found = query.isEmpty
+        ? const <SuggestionPrompt>[]
+        : widget.prompts
+            .where((p) =>
+                p.title.toLowerCase().contains(query) ||
+                p.description.toLowerCase().contains(query))
+            .take(6)
+            .toList();
+    final recent = widget.home.recentItems.take(3).toList();
+
+    return Scaffold(
+      backgroundColor: Colors.white,
+      resizeToAvoidBottomInset: true,
+      body: Column(
+        children: [
+          Expanded(
+            child: SingleChildScrollView(
+              key: const ValueKey('snkr-home'),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  // the greeting, on a tint that fades into the page
+                  Container(
+                    padding: EdgeInsets.fromLTRB(16, top + 12, 16, 18),
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                        colors: [widget.tint, widget.tint, Colors.white],
+                        stops: const [0, 0.45, 1],
+                      ),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        if (widget.onClose != null)
+                          Semantics(
+                            button: true,
+                            label: s.close,
+                            child: InkWell(
+                              customBorder: const CircleBorder(),
+                              onTap: widget.onClose,
+                              child: Container(
+                                width: 32,
+                                height: 32,
+                                decoration: const BoxDecoration(
+                                    color: Colors.white,
+                                    shape: BoxShape.circle),
+                                child: const Icon(Icons.close_rounded,
+                                    size: 18, color: _aInk),
+                              ),
+                            ),
+                          ),
+                        const SizedBox(height: 22),
+                        Text(widget.welcome,
+                            style: _aText(14, color: _aInk, height: 1.4)),
+                        const SizedBox(height: 6),
+                        Text(s.homeTitle,
+                            style: _aText(28,
+                                weight: FontWeight.w700,
+                                color: _aInk,
+                                height: 1.25)),
+                      ],
+                    ),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        if (widget.tiles.isNotEmpty) _tiles(),
+                        if (recent.isNotEmpty) ...[
+                          const SizedBox(height: 12),
+                          _recent(recent),
+                        ],
+                        const SizedBox(height: 12),
+                        _help(s, query, found),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          _tabs(s),
+        ],
+      ),
+    );
+  }
+
+  // the starter questions, two to a row
+  Widget _tiles() {
+    final tiles = widget.tiles;
+    return Column(
+      children: [
+        for (var i = 0; i < tiles.length; i += 2)
+          Padding(
+            padding: EdgeInsets.only(top: i == 0 ? 0 : 8),
+            child: IntrinsicHeight(
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Expanded(child: _tile(tiles[i])),
+                  const SizedBox(width: 8),
+                  Expanded(
+                      child: i + 1 < tiles.length
+                          ? _tile(tiles[i + 1])
+                          : const SizedBox()),
+                ],
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget _tile(SuggestionPrompt prompt) {
+    final icon = _aIcon(prompt.icon, size: 16, color: _aInk);
+    return InkWell(
+      borderRadius: BorderRadius.circular(12),
+      onTap: () => widget.onAsk(_text(prompt)),
+      child: Container(
+        padding: const EdgeInsets.all(8),
+        decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: _aBorderStrong),
+        ),
+        child: Row(
+          children: [
+            if (icon != null) ...[
+              Container(
+                width: 28,
+                height: 28,
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                    color: const Color(0xFFF5F5F5),
+                    borderRadius: BorderRadius.circular(8)),
+                child: icon,
+              ),
+              const SizedBox(width: 8),
+            ],
+            Expanded(
+              child: Text(prompt.title,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: _aText(13,
+                      weight: FontWeight.w500, color: _aInk, height: 1.3)),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  // the user's recent items; picking one starts a chat about it
+  Widget _recent(List<SynkoraChatHomeItem> items) {
+    final home = widget.home;
+    return Container(
+      decoration: _card,
+      padding: const EdgeInsets.fromLTRB(14, 12, 14, 4),
+      child: Column(
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(home.recentTitle,
+                    style: _aText(14, weight: FontWeight.w600, color: _aInk)),
+              ),
+              if (home.recentActionLabel != null && home.onRecentAction != null)
+                InkWell(
+                  onTap: home.onRecentAction,
+                  child: Padding(
+                    padding: const EdgeInsets.all(4),
+                    child: Text(home.recentActionLabel!,
+                        style:
+                            _aText(12, weight: FontWeight.w500, color: _aInk)),
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          for (var i = 0; i < items.length; i++) ...[
+            if (i > 0) const Divider(height: 1, thickness: 1, color: _aBorder),
+            InkWell(
+              onTap: () => widget.onAsk(items[i].message),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 10),
+                child: Row(
+                  children: [
+                    if (items[i].leading != null) ...[
+                      Container(
+                        width: 36,
+                        height: 36,
+                        alignment: Alignment.center,
+                        decoration: BoxDecoration(
+                            color: const Color(0xFFF5F5F5),
+                            borderRadius: BorderRadius.circular(8)),
+                        child: items[i].leading,
+                      ),
+                      const SizedBox(width: 10),
+                    ],
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(items[i].title,
+                              style: _aText(13,
+                                  weight: FontWeight.w500, color: _aInk)),
+                          if (items[i].subtitle != null)
+                            Text(items[i].subtitle!,
+                                style: _aText(12, color: _aMuted)),
+                        ],
+                      ),
+                    ),
+                    if (items[i].trailing != null)
+                      Text(items[i].trailing!,
+                          style: _aText(14,
+                              weight: FontWeight.w700, color: _aInk)),
+                    const SizedBox(width: 6),
+                    const Icon(Icons.chevron_right_rounded,
+                        size: 18, color: _aMuted),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  // a search over the questions, then the topics; a topic lists its questions
+  Widget _help(
+      SynkoraChatStrings s, String query, List<SuggestionPrompt> found) {
+    Widget row(String label, VoidCallback onTap,
+            {IconData end = Icons.chevron_right_rounded, bool bold = false}) =>
+        InkWell(
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 12),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(label,
+                      style: _aText(14,
+                          weight: bold ? FontWeight.w600 : FontWeight.w400,
+                          color: _aInk)),
+                ),
+                Icon(end, size: 18, color: _aMuted),
+              ],
+            ),
+          ),
+        );
+
+    final rows = <Widget>[];
+    if (query.isNotEmpty) {
+      for (final p in found) {
+        rows.add(row(p.title, () => widget.onAsk(_text(p))));
+      }
+      rows.add(row(s.homeAsk(_search.text.trim()), _submitSearch,
+          end: Icons.arrow_upward_rounded, bold: true));
+    } else {
+      for (final category in widget.categories) {
+        final open = _open == category.id;
+        rows.add(row(category.label,
+            () => setState(() => _open = open ? null : category.id),
+            end: open
+                ? Icons.keyboard_arrow_down_rounded
+                : Icons.chevron_right_rounded,
+            bold: open));
+        if (open) {
+          for (final p
+              in widget.prompts.where((p) => p.category == category.id)) {
+            rows.add(Padding(
+              padding: const EdgeInsets.only(left: 12),
+              child: row(p.title, () => widget.onAsk(_text(p))),
+            ));
+          }
+        }
+      }
+    }
+
+    return Container(
+      decoration: _card,
+      padding: const EdgeInsets.fromLTRB(14, 12, 14, 2),
+      child: Column(
+        children: [
+          Container(
+            height: 40,
+            padding: const EdgeInsets.symmetric(horizontal: 10),
+            decoration: BoxDecoration(
+                color: const Color(0xFFF5F5F5),
+                borderRadius: BorderRadius.circular(8)),
+            child: Row(
+              children: [
+                const Icon(Icons.search_rounded, size: 18, color: _aMuted),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: TextField(
+                    key: const ValueKey('snkr-home-search'),
+                    controller: _search,
+                    textInputAction: TextInputAction.send,
+                    onChanged: (_) => setState(() {}),
+                    onSubmitted: (_) => _submitSearch(),
+                    style: _aText(14, color: _aInk),
+                    decoration: InputDecoration(
+                      isCollapsed: true,
+                      border: InputBorder.none,
+                      hintText: s.homeSearch,
+                      hintStyle: _aText(14, color: _aSubtle),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          for (var i = 0; i < rows.length; i++) ...[
+            if (i > 0) const Divider(height: 1, thickness: 1, color: _aBorder),
+            rows[i],
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _tabs(SynkoraChatStrings s) {
+    Widget tab(IconData icon, String label,
+            {required bool on, VoidCallback? onTap}) =>
+        Expanded(
+          child: InkWell(
+            onTap: onTap,
+            child: Padding(
+              padding: const EdgeInsets.only(top: 8, bottom: 6),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(icon, size: 22, color: on ? _aInk : _aSubtle),
+                  const SizedBox(height: 2),
+                  Text(label,
+                      style: _aText(11,
+                          weight: on ? FontWeight.w600 : FontWeight.w400,
+                          color: on ? _aInk : _aSubtle)),
+                ],
+              ),
+            ),
+          ),
+        );
+    return DecoratedBox(
+      decoration: const BoxDecoration(
+          color: Colors.white,
+          border: Border(top: BorderSide(color: _aBorder))),
+      child: SafeArea(
+        top: false,
+        child: Row(
+          children: [
+            tab(Icons.home_outlined, s.homeTabHome, on: true),
+            tab(Icons.chat_bubble_outline_rounded, s.homeTabMessages,
+                on: false, onTap: widget.onMessages),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// "Rate this answer": a thumbs up and a thumbs down under an answer.
+class _RateAnswer extends StatelessWidget {
+  final int? rating;
+  final Color accent;
+  final void Function(int rating) onRate;
+
+  const _RateAnswer(
+      {required this.rating, required this.accent, required this.onRate});
+
+  @override
+  Widget build(BuildContext context) {
+    final s = SynkoraChatStrings.of(context);
+    Widget thumb(int value, IconData icon, String label) {
+      final picked = rating == value;
+      return Semantics(
+        button: true,
+        selected: picked,
+        label: label,
+        child: InkWell(
+          key: ValueKey('snkr-rate-$value'),
+          onTap: () => onRate(value),
+          borderRadius: BorderRadius.circular(8),
+          child: Container(
+            width: 28,
+            height: 28,
+            decoration: BoxDecoration(
+              color: picked ? accent.withValues(alpha: 0.10) : Colors.white,
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(
+                  color: picked ? accent : _aBorderStrong,
+                  width: picked ? 1.5 : 1),
+            ),
+            child: Icon(icon, size: 15, color: picked ? accent : _aMuted),
+          ),
+        ),
+      );
+    }
+
+    return Padding(
+      padding: const EdgeInsets.only(top: 8, left: 4),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          thumb(1, Icons.thumb_up_outlined, s.assistantRateUp),
+          const SizedBox(width: 6),
+          thumb(-1, Icons.thumb_down_outlined, s.assistantRateDown),
+          const SizedBox(width: 8),
+          Text(s.assistantRateAnswer, style: _aText(12, color: _aMuted)),
+        ],
+      ),
+    );
+  }
+}
+
+/// The sheet shown once when a chat is closed: "How satisfied are you with the
+/// support you received?", five faces from very unhappy to very happy.
+class _SatisfactionSheet extends StatelessWidget {
+  final Color accent;
+
+  const _SatisfactionSheet({required this.accent});
+
+  @override
+  Widget build(BuildContext context) {
+    final s = SynkoraChatStrings.of(context);
+    return SafeArea(
+      top: false,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(20, 10, 20, 12),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: 36,
+              height: 4,
+              decoration: BoxDecoration(
+                  color: _aBorderStrong,
+                  borderRadius: BorderRadius.circular(2)),
+            ),
+            const SizedBox(height: 22),
+            Text(s.surveyTitle,
+                style: _aText(22, weight: FontWeight.w700, color: _aInk)),
+            const SizedBox(height: 8),
+            Text(s.surveyQuestion,
+                textAlign: TextAlign.center,
+                style: _aText(14, color: _aMuted, height: 1.4)),
+            const SizedBox(height: 22),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                for (var score = 1; score <= 5; score++)
+                  InkWell(
+                    key: ValueKey('snkr-survey-$score'),
+                    customBorder: const CircleBorder(),
+                    onTap: () => Navigator.of(context).pop(score),
+                    child: Container(
+                      width: 48,
+                      height: 48,
+                      decoration: const BoxDecoration(
+                          color: Color(0xFFF5F5F5), shape: BoxShape.circle),
+                      child: CustomPaint(painter: _FacePainter(score)),
+                    ),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Text(s.surveyVeryUnhappy, style: _aText(11, color: _aMuted)),
+                Text(s.surveyVeryHappy, style: _aText(11, color: _aMuted)),
+              ],
+            ),
+            const SizedBox(height: 14),
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(),
+              child: Text(s.surveyNotNow,
+                  style:
+                      _aText(14, weight: FontWeight.w600, color: accent)),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// One survey face: 1 very unhappy, 2 unhappy, 3 neutral, 4 happy, 5 very happy.
+class _FacePainter extends CustomPainter {
+  _FacePainter(this.score);
+
+  final int score;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final c = size.center(Offset.zero);
+    final ink = Paint()
+      ..color = _aInk
+      ..isAntiAlias = true;
+    final line = Paint()
+      ..color = _aInk
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 2
+      ..strokeCap = StrokeCap.round
+      ..isAntiAlias = true;
+    // eyes
+    canvas.drawCircle(c + const Offset(-6, -4), 1.7, ink);
+    canvas.drawCircle(c + const Offset(6, -4), 1.7, ink);
+    if (score == 1) {
+      // angry brows
+      canvas.drawLine(c + const Offset(-10, -10), c + const Offset(-3, -7), line);
+      canvas.drawLine(c + const Offset(10, -10), c + const Offset(3, -7), line);
+    }
+    final mouth = Path();
+    switch (score) {
+      case 1:
+      case 2:
+        mouth
+          ..moveTo(c.dx - 6, c.dy + 8)
+          ..quadraticBezierTo(c.dx, c.dy + 2, c.dx + 6, c.dy + 8);
+      case 3:
+        mouth
+          ..moveTo(c.dx - 6, c.dy + 6)
+          ..lineTo(c.dx + 6, c.dy + 6);
+      case 4:
+        mouth
+          ..moveTo(c.dx - 6, c.dy + 4)
+          ..quadraticBezierTo(c.dx, c.dy + 10, c.dx + 6, c.dy + 4);
+      default:
+        // an open smile
+        mouth
+          ..moveTo(c.dx - 7, c.dy + 3)
+          ..lineTo(c.dx + 7, c.dy + 3)
+          ..quadraticBezierTo(c.dx, c.dy + 13, c.dx - 7, c.dy + 3)
+          ..close();
+        canvas.drawPath(mouth, ink);
+        return;
+    }
+    canvas.drawPath(mouth, line);
+  }
+
+  @override
+  bool shouldRepaint(_FacePainter old) => old.score != score;
+}
+
+/// Shown beside the typing shapes until the assistant's first step arrives.
+class _AssistantTyping extends StatelessWidget {
   const _AssistantTyping();
 
   @override
-  State<_AssistantTyping> createState() => _AssistantTypingState();
+  Widget build(BuildContext context) => const SizedBox(height: 38);
 }
 
-class _AssistantTypingState extends State<_AssistantTyping>
+/// The typing animation: a square that turns a quarter, then a triangle and a
+/// circle that swell in turn, on a 0.9 second loop.
+class _TypingShapes extends StatefulWidget {
+  const _TypingShapes();
+
+  @override
+  State<_TypingShapes> createState() => _TypingShapesState();
+}
+
+class _TypingShapesState extends State<_TypingShapes>
     with SingleTickerProviderStateMixin {
   late final AnimationController _ctrl = AnimationController(
-      vsync: this, duration: const Duration(milliseconds: 1000))
+      vsync: this, duration: const Duration(milliseconds: 900))
     ..repeat();
 
   @override
@@ -2340,42 +3025,178 @@ class _AssistantTypingState extends State<_AssistantTyping>
   }
 
   @override
+  Widget build(BuildContext context) => RepaintBoundary(
+        child: CustomPaint(
+          key: const ValueKey('snkr-typing-shapes'),
+          size: const Size(24, 12),
+          painter: _TypingShapesPainter(_ctrl),
+        ),
+      );
+}
+
+class _TypingShapesPainter extends CustomPainter {
+  _TypingShapesPainter(this.t) : super(repaint: t);
+
+  final Animation<double> t;
+
+  static const _square = Color(0xFF02AAD9);
+  static const _triangle = Color(0xFF4E26C5);
+  static const _circle = Color(0xFFE45ACB);
+
+  // 0 → 1 → 0 between [from] and [to] of the loop, eased; 0 outside it
+  static double _pulse(double v, double from, double to) {
+    if (v <= from || v >= to) return 0;
+    final x = (v - from) / (to - from);
+    return Curves.easeInOut.transform(x < 0.5 ? x * 2 : (1 - x) * 2);
+  }
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final v = t.value;
+    // drawn on a 48 x 24 grid: each shape is 18 high, as in the design
+    canvas.scale(size.width / 48, size.height / 24);
+    final paint = Paint()..isAntiAlias = true;
+
+    // square: a quarter turn in the first half of the loop
+    final turn = Curves.easeInOut.transform((v / 0.5).clamp(0.0, 1.0));
+    canvas.save();
+    canvas.translate(9, 12);
+    canvas.rotate(turn * 3.141592653589793 / 2);
+    canvas.drawRect(
+        const Rect.fromLTWH(-9, -9, 18, 18), paint..color = _square);
+    canvas.restore();
+
+    // triangle: points left, swells from its right edge
+    final grow = 1 + 0.36 * _pulse(v, 0.13, 0.63);
+    canvas.save();
+    canvas.translate(30, 12);
+    canvas.scale(grow);
+    canvas.drawPath(
+        Path()
+          ..moveTo(-10, 0)
+          ..lineTo(0, -9)
+          ..lineTo(0, 9)
+          ..close(),
+        paint..color = _triangle);
+    canvas.restore();
+
+    // circle: swells last
+    final swell = 1 + 0.33 * _pulse(v, 0.33, 0.77);
+    canvas.drawCircle(const Offset(39, 12), 9 * swell, paint..color = _circle);
+  }
+
+  @override
+  bool shouldRepaint(_TypingShapesPainter old) => false;
+}
+
+/// The glow behind the input while the assistant is working: blue through
+/// violet to pink, fading out upwards, slowly breathing.
+class _TypingGlow extends StatefulWidget {
+  final bool on;
+  final Widget child;
+
+  const _TypingGlow({required this.on, required this.child});
+
+  @override
+  State<_TypingGlow> createState() => _TypingGlowState();
+}
+
+class _TypingGlowState extends State<_TypingGlow>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _ctrl = AnimationController(
+      vsync: this, duration: const Duration(milliseconds: 2600));
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.on) _ctrl.repeat(reverse: true);
+  }
+
+  @override
+  void didUpdateWidget(_TypingGlow old) {
+    super.didUpdateWidget(old);
+    if (widget.on == old.on) return;
+    if (widget.on) {
+      _ctrl.repeat(reverse: true);
+    } else {
+      _ctrl.stop();
+    }
+  }
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
-    return SizedBox(
-      height: 40,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 16),
-        child: AnimatedBuilder(
-          animation: _ctrl,
-          builder: (context, _) => Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              for (var i = 0; i < 3; i++) ...[
-                Builder(builder: (context) {
-                  final t = ((_ctrl.value - i * 0.15) % 1.0);
-                  final lift =
-                      t < 0.4 ? (t / 0.4) : (t < 0.8 ? (0.8 - t) / 0.4 : 0.0);
-                  return Transform.translate(
-                    offset: Offset(0, -3 * lift),
-                    child: Opacity(
-                      opacity: 0.3 + 0.7 * lift,
-                      child: Container(
-                        width: 6,
-                        height: 6,
-                        decoration: const BoxDecoration(
-                            color: _aSubtle, shape: BoxShape.circle),
-                      ),
-                    ),
-                  );
-                }),
-                if (i < 2) const SizedBox(width: 4),
-              ],
-            ],
+    return Stack(
+      clipBehavior: Clip.none,
+      children: [
+        Positioned(
+          left: 0,
+          right: 0,
+          bottom: 0,
+          top: -110,
+          child: IgnorePointer(
+            child: AnimatedOpacity(
+              opacity: widget.on ? 1 : 0,
+              duration: const Duration(milliseconds: 350),
+              child: CustomPaint(
+                key: const ValueKey('snkr-typing-glow'),
+                painter: _TypingGlowPainter(_ctrl),
+              ),
+            ),
           ),
         ),
-      ),
+        widget.child,
+      ],
     );
   }
+}
+
+class _TypingGlowPainter extends CustomPainter {
+  _TypingGlowPainter(this.t) : super(repaint: t);
+
+  final Animation<double> t;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final rect = Offset.zero & size;
+    final strength = 0.62 + 0.38 * Curves.easeInOut.transform(t.value);
+    Color tint(int rgb) => Color(rgb).withValues(alpha: strength);
+    canvas.saveLayer(rect, Paint());
+    canvas.drawRect(
+        rect,
+        Paint()
+          ..shader = LinearGradient(colors: [
+            tint(0xFFA9B6E8),
+            tint(0xFFB79BE3),
+            tint(0xFFE8A6D6),
+            tint(0xFFF8CBD5),
+          ], stops: const [
+            0.0,
+            0.38,
+            0.72,
+            1.0
+          ]).createShader(rect));
+    // fade it out upwards
+    canvas.drawRect(
+        rect,
+        Paint()
+          ..blendMode = BlendMode.dstIn
+          ..shader = const LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: [Color(0x00FFFFFF), Color(0x66FFFFFF), Color(0xFFFFFFFF)],
+            stops: [0.0, 0.45, 1.0],
+          ).createShader(rect));
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(_TypingGlowPainter old) => false;
 }
 
 /// The assistant's mark: petals in the accent gradient around a white sparkle.

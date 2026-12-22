@@ -252,7 +252,9 @@ class SynkoraClient {
         final convId = json['conversation_id'] as String? ??
             (json['metadata'] as Map<String, dynamic>?)?['conversation_id']
                 as String?;
-        return DoneEvent(convId);
+        return DoneEvent(convId,
+            messageId: (json['metadata'] as Map<String, dynamic>?)?['message_id']
+                as String?);
       case 'error':
         // The server puts the reason in `error` (for example a used-up plan quota).
         return ErrorEvent(json['error'] as String? ??
@@ -392,6 +394,40 @@ class SynkoraClient {
           'X-Widget-API-Key': widgetKey,
           'X-Widget-User-Id': userId,
         }),
+      );
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// The user's thumbs up (1) or down (-1) on one answer of their conversation.
+  Future<bool> rateAnswer({
+    required String conversationId,
+    required String messageId,
+    required int rating,
+  }) async {
+    try {
+      await _dio.post<void>(
+        '/api/v1/widgets/sessions/$conversationId/answer-rating',
+        data: {'message_id': messageId, 'rating': rating},
+      );
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// The user's answer, 1 (very unhappy) to 5 (very happy), to how satisfied
+  /// they are with the support they received in a conversation.
+  Future<bool> rateConversation({
+    required String conversationId,
+    required int score,
+  }) async {
+    try {
+      await _dio.post<void>(
+        '/api/v1/widgets/sessions/$conversationId/satisfaction',
+        data: {'score': score},
       );
       return true;
     } catch (_) {
@@ -552,6 +588,8 @@ class SynkoraClient {
       content: j['content'] as String? ?? '',
       timestamp:
           DateTime.tryParse(j['created_at'] as String? ?? '') ?? DateTime.now(),
+      serverId: j['id'] as String? ?? j['message_id'] as String?,
+      rating: (j['rating'] as num?)?.toInt(),
     );
   }
 
