@@ -376,7 +376,8 @@ class _SynkoraChatWidgetState extends State<SynkoraChatWidget> {
             child: _AssistantLayout(
               controller: _controller,
               baseUrl: widget.baseUrl,
-              userName: widget.user?.name,
+              // an app that builds its own controller gives the user there
+              userName: widget.user?.name ?? _controller.user?.name,
               onClose: widget.onClose,
               onLinkTap: widget.onLinkTap,
               pages: _controller.pages,
