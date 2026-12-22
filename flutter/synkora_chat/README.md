@@ -101,8 +101,9 @@ MaterialApp(
 
 ## Languages
 
-English and German are built in. The chat follows your app's language, or set it
-explicitly:
+English, German, Czech, Greek, Spanish, French, Croatian, Italian, Dutch,
+Russian, Swedish and Ukrainian are built in. The chat follows your app's
+language, or set it explicitly:
 
 ```dart
 SynkoraChatWidget(

@@ -47,6 +47,7 @@ from src.services.agents.tool_facts import extract_tool_fact, join_turn_facts, r
 from src.services.billing.credit_hold_service import HOLD_REFRESH_SECONDS
 from src.services.billing.quota_service import QuotaService, ReserveResult, TenantPlans
 from src.services.cache.conversation_cache_service import get_conversation_cache
+from src.services.i18n.chat_texts import set_chat_language
 from src.services.security import chat_protection
 from src.services.security.output_sanitizer import output_sanitizer as default_output_sanitizer
 from src.services.security.secret_scanner import scan as _scan_secrets
@@ -681,6 +682,8 @@ class ChatStreamService:
         from copy import copy
 
         self = copy(self)
+        # steps announced while answering are worded in the chat's language
+        set_chat_language(language)
         self.tool_registry = self.tool_registry.fork()
         user_message_saved = None
         db_agent = None
@@ -897,6 +900,7 @@ class ChatStreamService:
                 subjects=end_user,
                 conversation_id=conversation_uuid,
                 trigger_source=trigger_source,
+                language=language,
             )
             if refusal:
                 logger.info("chat refused: reason=%s agent=%s source=%s", refusal.code, agent_name, trigger_source)

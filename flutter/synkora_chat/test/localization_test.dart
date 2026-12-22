@@ -127,7 +127,36 @@ void main() {
       expect(SynkoraChatStrings.forLocale(const Locale('de', 'AT')).cancel,
           'Abbrechen');
       expect(SynkoraChatStrings.forLocale(const Locale('en')).cancel, 'Cancel');
-      expect(SynkoraChatStrings.forLocale(const Locale('fr')).cancel, 'Cancel');
+      expect(
+          SynkoraChatStrings.forLocale(const Locale('fr')).cancel, 'Annuler');
+      expect(SynkoraChatStrings.forLocale(const Locale('fr', 'CA')).cancel,
+          'Annuler');
+      // a language with no table of its own
+      expect(SynkoraChatStrings.forLocale(const Locale('ja')).cancel, 'Cancel');
+    });
+
+    test('every built-in language has the keys and placeholders of English',
+        () {
+      final placeholder = RegExp(r'\{(\w+)\}');
+      final english = SynkoraChatStrings.en;
+      expect(SynkoraChatStrings.supportedLanguageCodes, hasLength(12));
+      for (final code in SynkoraChatStrings.supportedLanguageCodes) {
+        final table = SynkoraChatStrings.forLocale(Locale(code));
+        expect(table.languageCode, code, reason: 'no table for "$code"');
+        expect(table.keys.toSet(), english.keys.toSet(), reason: code);
+        for (final key in english.keys) {
+          final text = table.template(key)!;
+          expect(text.trim(), isNotEmpty, reason: '"$key" is empty in $code');
+          expect(
+            placeholder.allMatches(text).map((m) => m.group(1)).toSet(),
+            placeholder
+                .allMatches(english.template(key)!)
+                .map((m) => m.group(1))
+                .toSet(),
+            reason: 'placeholders differ for "$key" in $code',
+          );
+        }
+      }
     });
 
     test('fills in values', () {

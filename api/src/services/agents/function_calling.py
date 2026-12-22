@@ -148,7 +148,8 @@ STEP_ARGUMENT_SCHEMA = {
     "description": (
         "Shown to the user while this runs: what this call does, in a few plain words and specific to this call, "
         "e.g. 'Finding riders with failed payments'. When carrying out steps the user confirmed, start with the "
-        "number of the step this call performs, e.g. '1. Setting 20 riders to Blocked'."
+        "number of the step this call performs, e.g. '1. Setting 20 riders to Blocked'. Write it in the language "
+        "you are answering the user in."
     ),
 }
 

@@ -1,8 +1,11 @@
 import 'package:flutter/widgets.dart';
 
+part 'synkora_chat_strings_more.dart';
+
 /// Every piece of fixed text the chat shows, for one language.
 ///
-/// English and German are built in. Pick one with
+/// English, German, Czech, Greek, Spanish, French, Croatian, Italian, Dutch,
+/// Russian, Swedish and Ukrainian are built in. Pick one with
 /// `SynkoraChatWidget(locale: Locale('de'))`, or leave `locale` empty to follow
 /// the host app's language. Text that comes from the widget configuration on the
 /// server (title, welcome message, suggested prompts) is translated there instead.
@@ -39,7 +42,9 @@ class SynkoraChatStrings {
   final String languageCode;
   final Map<String, String> _table;
 
-  static const List<String> supportedLanguageCodes = ['en', 'de'];
+  static const List<String> supportedLanguageCodes = [
+    'en', 'de', 'cs', 'el', 'es', 'fr', 'hr', 'it', 'nl', 'ru', 'sv', 'uk', //
+  ];
 
   /// The built-in table for [locale]'s language, or English if there is none.
   static SynkoraChatStrings forLocale(Locale locale) =>
@@ -445,6 +450,8 @@ class SynkoraChatStrings {
   static final Map<String, SynkoraChatStrings> _builtIn = {
     'en': en,
     'de': de,
+    for (final more in _moreLanguages.entries)
+      more.key: SynkoraChatStrings._(more.key, more.value),
   };
 }
 
