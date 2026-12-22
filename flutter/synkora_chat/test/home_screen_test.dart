@@ -175,6 +175,27 @@ void main() {
     await finish(tester);
   });
 
+  testWidgets('greets by the name the app gave its own controller',
+      (tester) async {
+    await tester.binding.setSurfaceSize(const Size(400, 860));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    controller = SynkoraChatController(
+        client: _Client(const []),
+        user: const WidgetUser(id: 'u2', name: 'Sam Lee'),
+        cacheDatabase: CacheDatabase(NativeDatabase.memory()));
+    await tester.pumpWidget(MaterialApp(
+      home: SynkoraChatWidget(
+          controller: controller,
+          widgetKey: 'wk_test',
+          baseUrl: 'https://example.test',
+          home: const SynkoraChatHome()),
+    ));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Welcome back, Sam 👋'), findsOneWidget);
+    await finish(tester);
+  });
+
   testWidgets('without a home the usual start screen opens', (tester) async {
     await open(tester, home: false);
 

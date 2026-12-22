@@ -1,3 +1,9 @@
+## 1.19.1
+
+- **Fixed:** the greeting (start screen and home screen) uses the user's name
+  when the app gives the user through its own `SynkoraChatController` rather
+  than through the widget.
+
 ## 1.19.0
 
 - **New:** a home screen for the assistant layout. Pass
