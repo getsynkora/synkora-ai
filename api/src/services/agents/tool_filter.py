@@ -15,6 +15,7 @@ Strategy:
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 from dataclasses import dataclass
@@ -52,6 +53,18 @@ COMPLEXITY_TOOL_LIMITS = {
     TaskComplexity.MODERATE: 30,
     TaskComplexity.COMPLEX: 45,
 }
+
+# A tool set whose definitions fit in this many tokens is sent whole, whatever the message says.
+# An assistant built on a few MCP servers has some dozens of purpose-built tools and needs all of
+# them: a shortlist picked by the words of one message drops the tool that holds the answer, and
+# the assistant then answers from the wrong tool or from none. A list that stays the same from one
+# message to the next is also read from the prompt cache; a shortlist changes it every message.
+# The budget is on size, not on how many tools there are, because size is what a request pays
+# for: 80 typical definitions take about 11,000 tokens, the 80 largest built-in ones 37,000.
+SEND_WHOLE_TOKEN_BUDGET = 20_000
+
+# What an earlier message of the user adds to a tool's score, next to the current message.
+EARLIER_MESSAGE_WEIGHT = 0.5
 
 # Tools that should ALWAYS be included regardless of filtering
 # These meta-tools allow LLM to discover additional tools on-demand
@@ -289,11 +302,17 @@ def _compute_hybrid_score(
     return hybrid * 10.0
 
 
+def _definition_tokens(tools: list[dict]) -> int:
+    """About how many tokens the tools' definitions take in a request (four characters a token)."""
+    return sum(len(json.dumps(tool, default=str)) for tool in tools) // 4
+
+
 def filter_tools_by_message(
     message: str,
     available_tools: list[dict],
     config: ToolFilterConfig | None = None,
     embedding_service: ToolEmbeddingService | None = None,
+    earlier_messages: list[str] | None = None,
 ) -> list[dict]:
     """
     Filter tools based on message content with hybrid scoring and category expansion.
@@ -309,6 +328,9 @@ def filter_tools_by_message(
         available_tools: List of tool definitions [{"name": str, "description": str, ...}]
         config: Filtering configuration
         embedding_service: Optional embedding service (if not provided, uses global singleton)
+        earlier_messages: The user's previous turns. A follow-up ("why is that?") names nothing by
+            itself, so they add to a tool's score at EARLIER_MESSAGE_WEIGHT. They never decide
+            the task's complexity.
 
     Returns:
         Filtered list of tools most relevant to the message
@@ -324,18 +346,17 @@ def filter_tools_by_message(
     dynamic_max = COMPLEXITY_TOOL_LIMITS[complexity]
     effective_max_tools = max(config.max_tools, dynamic_max)
 
-    # A set that fits under the largest cap is sent whole. How a message is worded says little
-    # about which tools it needs: a short follow-up ("check again"), or a message in a language
-    # the tool descriptions are not written in, matches no keyword, and a shortlist then drops
-    # the very tool that holds the answer. The agent answers from memory instead of from data,
-    # and differently from one chat to the next. A stable tool list also keeps the prompt cacheable.
-    send_whole_up_to = max(effective_max_tools, max(COMPLEXITY_TOOL_LIMITS.values()))
-    if len(available_tools) <= send_whole_up_to:
-        logger.debug(f"Tool filter: {len(available_tools)} tools fit under cap {send_whole_up_to}, skipping filter")
+    # A set under the largest cap, or one whose definitions fit the token budget, is sent whole.
+    largest_cap = max(effective_max_tools, max(COMPLEXITY_TOOL_LIMITS.values()))
+    if len(available_tools) <= largest_cap or _definition_tokens(available_tools) <= SEND_WHOLE_TOKEN_BUDGET:
+        logger.debug(f"Tool filter: {len(available_tools)} tools sent whole, skipping filter")
         return available_tools
 
     message_lower = _normalize_text(message)
     message_keywords = _extract_keywords_from_message(message)
+    earlier_text = "\n".join(m for m in (earlier_messages or []) if m)
+    earlier_lower = _normalize_text(earlier_text)
+    earlier_keywords = _extract_keywords_from_message(earlier_text) if earlier_text else set()
 
     # Step 2: Get embedding scores (if enabled)
     tool_names = [t.get("name", "") for t in available_tools]
@@ -350,6 +371,10 @@ def filter_tools_by_message(
 
         # Get keyword score
         keyword_score = _score_tool(tool_name, tool_description, message_keywords, message_lower)
+        if earlier_keywords:
+            keyword_score += EARLIER_MESSAGE_WEIGHT * _score_tool(
+                tool_name, tool_description, earlier_keywords, earlier_lower
+            )
 
         # Get embedding score (0 if not found)
         embedding_score = embedding_scores.get(tool_name, 0.0)
@@ -436,7 +461,11 @@ def filter_tools_by_message(
 
 
 def filter_tool_names_by_message(
-    message: str, available_tool_names: list[str], tool_registry, config: ToolFilterConfig | None = None
+    message: str,
+    available_tool_names: list[str],
+    tool_registry,
+    config: ToolFilterConfig | None = None,
+    earlier_messages: list[str] | None = None,
 ) -> list[str]:
     """
     Filter tool names based on message content.
@@ -463,7 +492,7 @@ def filter_tool_names_by_message(
     available_tools = [t for t in all_tools if t["name"] in available_tool_names]
 
     # Filter using full definitions
-    filtered_tools = filter_tools_by_message(message, available_tools, config)
+    filtered_tools = filter_tools_by_message(message, available_tools, config, earlier_messages=earlier_messages)
 
     # Return just the names
     return [t["name"] for t in filtered_tools]
