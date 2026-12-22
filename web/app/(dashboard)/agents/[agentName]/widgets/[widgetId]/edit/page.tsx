@@ -31,6 +31,7 @@ import {
 } from "@/lib/widgetTranslations";
 import toast from "react-hot-toast";
 import AgentPageShell, { AgentPagePanel } from '@/components/agents/AgentPageShell'
+import { ChatProtectionSettings, NO_PROTECTION } from '@/components/agents/ChatProtectionSettings'
 
 interface Widget {
   widget_id: string;
@@ -88,6 +89,9 @@ export default function WidgetEditPage() {
   const [allowedDomains, setAllowedDomains] = useState("");
   const [rateLimit, setRateLimit] = useState(100);
   const [isActive, setIsActive] = useState(true);
+
+  // Message limits and abuse handling of the widget's assistant; null when this user may not read them
+  const [protection, setProtection] = useState<typeof NO_PROTECTION | null>(null);
 
   // Chat appearance
   const [primaryColor, setPrimaryColor] = useState("#08240f");
@@ -152,6 +156,13 @@ export default function WidgetEditPage() {
       ]);
 
       setWidget(widgetData);
+      try {
+        const saved = await apiClient.request('GET', `/api/v1/agents/${widgetData.agent_id}/chat-protection`);
+        setProtection({ ...NO_PROTECTION, ...(saved?.data || {}) });
+      } catch {
+        // only admins may read or change them: the section then says so
+        setProtection(null);
+      }
       setWidgetName(widgetData.widget_name || "");
       setAllowedDomains((widgetData.allowed_domains || []).join(", "));
       setRateLimit(widgetData.rate_limit || 100);
@@ -253,6 +264,9 @@ export default function WidgetEditPage() {
           translations: pruneTranslations(translations),
         },
       });
+      if (protection && widget) {
+        await apiClient.request('PUT', `/api/v1/agents/${widget.agent_id}/chat-protection`, protection);
+      }
       toast.success("Widget settings saved");
     } catch (err: any) {
       toast.error(extractErrorMessage(err, "Failed to save settings"))
@@ -515,6 +529,32 @@ export default function WidgetEditPage() {
               </div>
 
               <div>
+                <label className="flex items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={isActive}
+                    onChange={(e) => setIsActive(e.target.checked)}
+                    className="h-4 w-4 rounded border-taupe text-leaf focus:ring-mint"
+                  />
+                  <span className="text-sm text-ink-soft">Widget is active</span>
+                </label>
+                <p className="mt-1 text-xs text-ink-mute ml-6">Inactive widgets stop accepting all traffic</p>
+              </div>
+            </div>
+          </div>
+
+          {/* ── Protection ────────────────────────────────────────────────────── */}
+          <div className={sectionClass}>
+            <div className="flex items-center gap-2 mb-1">
+              <Shield className="w-5 h-5 text-leaf" />
+              <h2 className="text-lg font-semibold text-ink">Protection</h2>
+            </div>
+            <p className="text-sm text-ink-mute mb-4">
+              Where this widget may be used, how many requests it accepts, and how much one person may send.
+            </p>
+
+            <div className="space-y-4">
+              <div>
                 <label className="block text-sm font-semibold text-ink-soft mb-1.5">
                   Allowed domains
                   <span className="ml-1 font-normal text-ink-mute">(comma-separated, leave blank to allow all)</span>
@@ -541,19 +581,19 @@ export default function WidgetEditPage() {
                   className={`w-40 ${compactInputClass}`}
                 />
               </div>
+            </div>
 
-              <div>
-                <label className="flex items-center gap-2">
-                  <input
-                    type="checkbox"
-                    checked={isActive}
-                    onChange={(e) => setIsActive(e.target.checked)}
-                    className="h-4 w-4 rounded border-taupe text-leaf focus:ring-mint"
-                  />
-                  <span className="text-sm text-ink-soft">Widget is active</span>
-                </label>
-                <p className="mt-1 text-xs text-ink-mute ml-6">Inactive widgets stop accepting all traffic</p>
-              </div>
+            <div className="mt-6 pt-5 border-t border-line">
+              <h3 className="text-sm font-semibold text-ink">Message limits and abusive language</h3>
+              <p className="text-xs text-ink-mute mt-1 mb-4">
+                Per person. These belong to the assistant ({widget?.agent_name}), so they hold on all of its widgets and
+                channels (your app, WhatsApp and others), not only here. Your own team in this console is never limited.
+              </p>
+              {protection ? (
+                <ChatProtectionSettings protection={protection} setProtection={setProtection} />
+              ) : (
+                <p className="text-sm text-ink-soft">Only an admin can see and change these limits.</p>
+              )}
             </div>
           </div>
 
