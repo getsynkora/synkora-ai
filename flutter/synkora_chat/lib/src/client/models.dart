@@ -271,11 +271,54 @@ class SitePage {
 
   static final _path = RegExp(r'^/(?!/)[^\s<>()\[\]`]{0,199}$');
 
+  // A page of one record names the record's id as a whole path segment:
+  // /trips/{id}
+  static final _placeholder = RegExp(r'^\{[a-z][a-z0-9_]{0,30}\}$');
+  static final _recordId = RegExp(r'^[A-Za-z0-9_-]{1,64}$');
+  static final _otherLink = RegExp(r'^(https?://|mailto:|tel:)', caseSensitive: false);
+
   /// Whether [path] is an in-app path like `/fleets`.
   static bool isInAppPath(String path) =>
       path.startsWith('/') && !path.startsWith('//');
 
-  bool get isValid => _path.hasMatch(path) && title.trim().isNotEmpty;
+  /// Whether a link in an answer may be handed to the host app: an in-app
+  /// path, or a web, mail or phone link. Anything else (`javascript:`,
+  /// `intent:`, `file:` and so on) is never passed on.
+  static bool isOpenableLink(String href) =>
+      (isInAppPath(href) && !href.contains(r'\')) || _otherLink.hasMatch(href);
+
+  /// Whether the in-app link [href] (query and fragment aside) is one of
+  /// [paths]. A path with a part in braces, such as `/trips/{id}`, is the
+  /// page of one record and matches any id in that place.
+  static bool pathIsKnown(Iterable<String> paths, String href) {
+    final path = href.split(RegExp(r'[?#]')).first;
+    final parts = path.split('/');
+    for (final known in paths) {
+      if (known == path) return true;
+      if (!known.contains('{')) continue;
+      final want = known.split('/');
+      if (want.length != parts.length) continue;
+      var same = true;
+      for (var i = 0; i < want.length && same; i++) {
+        same = _placeholder.hasMatch(want[i])
+            ? _recordId.hasMatch(parts[i])
+            : want[i] == parts[i];
+      }
+      if (same) return true;
+    }
+    return false;
+  }
+
+  bool get _bracesArePlaceholders {
+    final cut = path.indexOf('?');
+    if (cut >= 0 && path.substring(cut).contains('{')) return false;
+    return (cut >= 0 ? path.substring(0, cut) : path).split('/').every((part) =>
+        (!part.contains('{') && !part.contains('}')) ||
+        _placeholder.hasMatch(part));
+  }
+
+  bool get isValid =>
+      _path.hasMatch(path) && _bracesArePlaceholders && title.trim().isNotEmpty;
 
   Map<String, dynamic> toJson() =>
       {'path': path, 'title': title, 'description': description};

@@ -1922,12 +1922,39 @@
   // The host app's pages the user can open: [{ path: "/fleets", title, description }]. The assistant
   // layout's answers link to them, and only links to these paths become buttons.
   var PAGE_PATH = /^\/(?!\/)[^\s<>()\[\]`]{0,199}$/;
+  // A page of one record names the record's id as a whole path segment: /trips/{id}
+  var PAGE_PLACEHOLDER = /^\{[a-z][a-z0-9_]{0,30}\}$/;
+  var PAGE_RECORD_ID = /^[A-Za-z0-9_-]{1,64}$/;
+
+  function isPagePath(path) {
+    if (typeof path !== "string" || !PAGE_PATH.test(path)) return false;
+    var cut = path.indexOf("?");
+    if (cut >= 0 && path.slice(cut).indexOf("{") >= 0) return false;
+    return (cut >= 0 ? path.slice(0, cut) : path).split("/").every(function (part) {
+      return (part.indexOf("{") < 0 && part.indexOf("}") < 0) || PAGE_PLACEHOLDER.test(part);
+    });
+  }
+
+  // Whether an in-app link (query and fragment aside) is one of the host's pages, or one record's page
+  function isKnownPage(pages, href) {
+    var path = String(href).split(/[?#]/)[0];
+    var parts = path.split("/");
+    return pages.some(function (p) {
+      if (p.path === path) return true;
+      if (p.path.indexOf("{") < 0) return false;
+      var want = p.path.split("/");
+      return want.length === parts.length && want.every(function (part, i) {
+        return PAGE_PLACEHOLDER.test(part) ? PAGE_RECORD_ID.test(parts[i]) : part === parts[i];
+      });
+    });
+  }
+
   function normalizePages(pages) {
     if (!Array.isArray(pages)) return [];
     var out = [];
     for (var i = 0; i < pages.length && out.length < 100; i++) {
       var p = pages[i];
-      if (!p || typeof p.path !== "string" || !PAGE_PATH.test(p.path) || !p.title) continue;
+      if (!p || !isPagePath(p.path) || !p.title) continue;
       var page = { path: p.path, title: String(p.title).slice(0, 80), description: String(p.description || "").slice(0, 200) };
       // The part of the app the page is in ("Operations"), for the context chip
       if (p.section) page.section = String(p.section).slice(0, 40);
@@ -2425,6 +2452,8 @@
           self._ask(link.getAttribute("data-q") || link.textContent);
         } else if (self._onNavigate && href.charAt(0) === "/" && href.charAt(1) !== "/") {
           e.preventDefault();
+          // With a page list from the host, only its pages open (also while the answer is still arriving)
+          if (self._pages.length && !isKnownPage(self._pages, href)) return;
           try { self._onNavigate(href); } catch (err) { console.error("[SynkoraWidget] onNavigate", err); }
         }
       }
@@ -4535,12 +4564,11 @@
     var actions = [];
     var questions = [];
     // With a page list from the host, an in-app link must be one of its pages; any other is left as text.
-    var known = {};
-    this._pages.forEach(function (p) { known[p.path] = true; });
-    var checkPages = this._pages.length > 0;
+    var pages = this._pages;
+    var checkPages = pages.length > 0;
     Array.prototype.slice.call(bubble.querySelectorAll("a")).forEach(function (link) {
       var href = link.getAttribute("href") || "";
-      if (checkPages && href.charAt(0) === "/" && href.charAt(1) !== "/" && !known[href.split(/[?#]/)[0]]) {
+      if (checkPages && href.charAt(0) === "/" && href.charAt(1) !== "/" && !isKnownPage(pages, href)) {
         var line = link.parentElement;
         if (line && (line.tagName === "P" || line.tagName === "LI") && line.textContent.trim() === link.textContent.trim()) {
           var list = line.parentElement;

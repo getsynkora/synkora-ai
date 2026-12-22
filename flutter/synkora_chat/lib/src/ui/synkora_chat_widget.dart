@@ -73,6 +73,10 @@ class SynkoraChatWidget extends StatefulWidget {
   /// Pages of your app this user can open. In the assistant layout the agent
   /// links its answers to them, and only those links become buttons; tapping
   /// one calls [onLinkTap] with the page's path.
+  ///
+  /// A page of one record names the record's id in braces, for example
+  /// `SitePage(path: '/trip_details/{id}', title: 'Trip details')`; a link to
+  /// `/trip_details/2f6c…` then opens with that id in the path.
   final List<SitePage>? pages;
 
   const SynkoraChatWidget({

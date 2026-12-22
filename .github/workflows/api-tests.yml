@@ -71,8 +71,11 @@ jobs:
         run: |
           uv export --no-hashes --no-emit-project --format requirements-txt -o /tmp/requirements-audit.txt
           # PyPI sometimes answers slowly; a timeout must not fail CI. A real vulnerability fails every attempt.
+          # GHSA-rr9w-vmjp-9cg9 (Pillow ImageMath divide crash): no fixed Pillow release yet, and nothing here
+          # uses ImageMath. Remove the ignore once a fixed version is out and the lock file has it.
           for attempt in 1 2 3; do
-            uvx pip-audit --timeout 60 --requirement /tmp/requirements-audit.txt && exit 0
+            uvx pip-audit --timeout 60 --requirement /tmp/requirements-audit.txt \
+              --ignore-vuln GHSA-rr9w-vmjp-9cg9 && exit 0
             echo "pip-audit attempt $attempt failed; retrying in 20s"
             sleep 20
           done

@@ -1495,6 +1495,17 @@ class WidgetChatRequest(BaseModel):
 
 
 _PAGE_PATH = re.compile(r"^/(?!/)[^\s<>()\[\]`]{0,199}$")
+# A page of one record names the record's id as a whole path segment, for example /trips/{id}.
+_PAGE_PATH_PART = re.compile(r"^(?:[^{}]*|\{[a-z][a-z0-9_]{0,30}\})$")
+
+
+def _is_page_path(path: Any) -> bool:
+    """An in-app path, where braces are only used for a whole-segment placeholder such as {id}."""
+    if not isinstance(path, str) or not _PAGE_PATH.match(path):
+        return False
+    return (
+        all(_PAGE_PATH_PART.match(part) for part in path.split("?")[0].split("/")) and "{" not in path.partition("?")[2]
+    )
 
 
 def _site_pages(pages: list[dict[str, Any]] | None) -> list[dict[str, str]]:
@@ -1505,7 +1516,7 @@ def _site_pages(pages: list[dict[str, Any]] | None) -> list[dict[str, str]]:
             continue
         path = page.get("path")
         title = " ".join(str(page.get("title") or "").split())[:80]
-        if not isinstance(path, str) or not _PAGE_PATH.match(path) or not title:
+        if not _is_page_path(path) or not title:
             continue
         description = " ".join(str(page.get("description") or "").split())[:200]
         result.append({"path": path, "title": title, "description": description})

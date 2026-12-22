@@ -125,10 +125,13 @@ jobs:
       - name: Scan Python dependencies (pip-audit)
         run: |
           # PyPI sometimes answers slowly; a timeout must not fail CI. A real vulnerability fails every attempt.
+          # GHSA-rr9w-vmjp-9cg9 (Pillow ImageMath divide crash): no fixed Pillow release yet, and nothing here
+          # uses ImageMath. Remove the ignore once a fixed version is out and the lock file has it.
           for attempt in 1 2 3; do
             pip-audit \
               --timeout 60 \
               --requirement /tmp/requirements-audit.txt \
+              --ignore-vuln GHSA-rr9w-vmjp-9cg9 \
               --format markdown \
               --output api/pip-audit-report.md && exit 0
             echo "pip-audit attempt $attempt failed; retrying in 20s"

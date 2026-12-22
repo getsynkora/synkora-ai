@@ -1,3 +1,17 @@
+## 1.19.0
+
+- **New:** answers can link to one record of your app, not only to list pages.
+  Give a page whose path names the record's id in braces, for example
+  `SitePage(path: '/trip_details/{id}', title: 'Trip details')`. A link such as
+  `/trip_details/2f6c…` then becomes a button (or an inline link) and
+  `onLinkTap` receives that path. The id may only be letters, digits, `-` and
+  `_`.
+- **Security:** `onLinkTap` is only called for in-app paths and for `http`,
+  `https`, `mailto` and `tel` links. A link of any other kind (`javascript:`,
+  `intent:`, `file:` and so on) is shown as plain text and is never passed on.
+- With a page list, a link to a page that is not in it no longer opens while
+  the answer is still being written.
+
 ## 1.18.3
 
 - Assistant layout: the package version is shown in small type at the bottom of

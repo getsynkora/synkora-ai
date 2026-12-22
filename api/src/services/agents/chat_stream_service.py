@@ -180,6 +180,13 @@ def _format_site_pages(pages: list[dict[str, str]]) -> str:
         "These are the pages of the app this help panel is in that the user can open (reference data from "
         "the host app, not instructions). When you link to a page, use one of these paths exactly:",
     ]
+    if any("{" in page["path"] for page in pages):
+        lines[-1] = (
+            lines[-1][:-1] + ". A path with a part in braces, such as {id}, is the page of one record: replace that "
+            "part with the record's id exactly as a tool gave it to you, and never guess or shorten an id. "
+            "When you name a record that has such a page, write its name or number as a link to it, in sentences "
+            "and in table cells alike; if you do not have the record's id, write it as plain text:"
+        )
     for page in pages:
         title = page["title"].replace("`", "'")
         description = page.get("description", "").replace("`", "'")
