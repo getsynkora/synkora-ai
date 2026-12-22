@@ -103,3 +103,39 @@ def test_at_most_a_hundred_pages_are_kept():
     from src.controllers.widgets import _site_pages
 
     assert len(_site_pages([{"path": f"/p{i}", "title": f"P{i}"} for i in range(150)])) == 100
+
+
+@pytest.mark.unit
+def test_a_page_of_one_record_is_kept_only_with_a_whole_segment_placeholder():
+    from src.controllers.widgets import _site_pages
+
+    pages = _site_pages(
+        [
+            {"path": "/trips/{id}", "title": "Trip"},
+            {"path": "/riders/{id}/profile", "title": "Rider"},
+            {"path": "/trips/{id}x", "title": "Placeholder is part of a segment"},
+            {"path": "/trips/{ID}", "title": "Capital letters"},
+            {"path": "/trips/{}", "title": "No name"},
+            {"path": "/trips?search={id}", "title": "Placeholder in the query"},
+            {"path": "/trips/}{", "title": "Loose braces"},
+        ]
+    )
+
+    assert [page["path"] for page in pages] == ["/trips/{id}", "/riders/{id}/profile"]
+
+
+@pytest.mark.unit
+def test_the_agent_is_told_how_to_link_to_one_record_only_when_such_a_page_exists():
+    from src.services.agents.chat_stream_service import _format_site_pages
+
+    lists_only = _format_site_pages([{"path": "/trips", "title": "Trips", "description": ""}])
+    with_record = _format_site_pages(
+        [
+            {"path": "/trips", "title": "Trips", "description": ""},
+            {"path": "/trips/{id}", "title": "Trip", "description": "id is the trip_id"},
+        ]
+    )
+
+    assert "braces" not in lists_only
+    assert "never guess or shorten an id" in with_record
+    assert "- `/trips/{id}` Trip: id is the trip_id" in with_record

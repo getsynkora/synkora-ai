@@ -1279,7 +1279,12 @@ class _AnswerParts {
     bool unknownPage(String href) =>
         pagePaths.isNotEmpty &&
         SitePage.isInAppPath(href) &&
-        !pagePaths.contains(href.split(RegExp(r'[?#]')).first);
+        !SitePage.pathIsKnown(pagePaths, href);
+    // A link the host app is never handed (javascript: and the like) is not
+    // shown as a link either.
+    bool dropped(String href) =>
+        unknownPage(href) ||
+        (href != '#ask' && !SitePage.isOpenableLink(href));
     final kept = <String>[];
     final actions = <({String label, String href})>[];
     final questions = <String>[];
@@ -1287,12 +1292,12 @@ class _AnswerParts {
       final match = _lineLink.firstMatch(line);
       if (match == null) {
         kept.add(line.replaceAllMapped(_anyLink,
-            (m) => unknownPage(m.group(2)!) ? m.group(1)! : m.group(0)!));
+            (m) => dropped(m.group(2)!) ? m.group(1)! : m.group(0)!));
         continue;
       }
       final label = match.group(1)!.trim();
       final href = match.group(2)!.trim();
-      if (unknownPage(href)) continue;
+      if (dropped(href)) continue;
       if (href == '#ask') {
         questions.add(label);
       } else {
@@ -1457,7 +1462,15 @@ class _AnswerBubbleState extends State<_AnswerBubble>
 
   void _openLink(String href) {
     final tap = widget.onLinkTap;
-    if (tap != null) tap(href);
+    if (tap == null || !SitePage.isOpenableLink(href)) return;
+    // With a page list from the host, only its pages open (also while the
+    // answer is still arriving).
+    if (widget.pagePaths.isNotEmpty &&
+        SitePage.isInAppPath(href) &&
+        !SitePage.pathIsKnown(widget.pagePaths, href)) {
+      return;
+    }
+    tap(href);
   }
 
   @override

@@ -478,7 +478,11 @@ class _MarkdownContentState extends State<_MarkdownContent> {
         styleSheet: styleSheet,
         shrinkWrap: true,
         onTapLink: (text, href, title) {
-          if (href != null && widget.onLinkTap != null) widget.onLinkTap!(href);
+          if (href != null &&
+              widget.onLinkTap != null &&
+              SitePage.isOpenableLink(href)) {
+            widget.onLinkTap!(href);
+          }
         },
       );
 }
