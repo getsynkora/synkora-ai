@@ -1,8 +1,11 @@
 import 'package:flutter/widgets.dart';
 
+part 'synkora_chat_strings_more.dart';
+
 /// Every piece of fixed text the chat shows, for one language.
 ///
-/// English and German are built in. Pick one with
+/// English, German, Czech, Greek, Spanish, French, Croatian, Italian, Dutch,
+/// Russian, Swedish and Ukrainian are built in. Pick one with
 /// `SynkoraChatWidget(locale: Locale('de'))`, or leave `locale` empty to follow
 /// the host app's language. Text that comes from the widget configuration on the
 /// server (title, welcome message, suggested prompts) is translated there instead.
@@ -39,7 +42,9 @@ class SynkoraChatStrings {
   final String languageCode;
   final Map<String, String> _table;
 
-  static const List<String> supportedLanguageCodes = ['en', 'de'];
+  static const List<String> supportedLanguageCodes = [
+    'en', 'de', 'cs', 'el', 'es', 'fr', 'hr', 'it', 'nl', 'ru', 'sv', 'uk', //
+  ];
 
   /// The built-in table for [locale]'s language, or English if there is none.
   static SynkoraChatStrings forLocale(Locale locale) =>
@@ -172,6 +177,8 @@ class SynkoraChatStrings {
       count == 1 ? _t('assistant_row') : _t('assistant_rows', {'n': '$count'});
   String get assistantRateAnswer => _t('assistant_rate_answer');
   String get assistantRateUp => _t('assistant_rate_up');
+  String get assistantRatedUp => _t('assistant_rated_up');
+  String get assistantRatedDown => _t('assistant_rated_down');
   String get assistantRateDown => _t('assistant_rate_down');
   String get surveyTitle => _t('survey_title');
   String get surveyQuestion => _t('survey_question');
@@ -289,6 +296,8 @@ class SynkoraChatStrings {
     'assistant_row': '1 row',
     'assistant_rate_answer': 'Rate this answer',
     'assistant_rate_up': 'Helpful',
+    'assistant_rated_up': 'Thanks, glad that helped!',
+    'assistant_rated_down': 'Thanks for telling us. We\'ll use it to improve.',
     'assistant_rate_down': 'Not helpful',
     'survey_title': 'Thank you',
     'survey_question': 'How satisfied are you with the support you received?',
@@ -407,9 +416,13 @@ class SynkoraChatStrings {
     'assistant_row': '1 Zeile',
     'assistant_rate_answer': 'Antwort bewerten',
     'assistant_rate_up': 'Hilfreich',
+    'assistant_rated_up': 'Danke, schön, dass es geholfen hat!',
+    'assistant_rated_down':
+        'Danke für den Hinweis. Wir nutzen ihn, um besser zu werden.',
     'assistant_rate_down': 'Nicht hilfreich',
     'survey_title': 'Vielen Dank',
-    'survey_question': 'Wie zufrieden sind Sie mit der Hilfe, die Sie erhalten haben?',
+    'survey_question':
+        'Wie zufrieden sind Sie mit der Hilfe, die Sie erhalten haben?',
     'survey_very_unhappy': 'Sehr unzufrieden',
     'survey_very_happy': 'Sehr zufrieden',
     'survey_not_now': 'Nicht jetzt',
@@ -437,6 +450,8 @@ class SynkoraChatStrings {
   static final Map<String, SynkoraChatStrings> _builtIn = {
     'en': en,
     'de': de,
+    for (final more in _moreLanguages.entries)
+      more.key: SynkoraChatStrings._(more.key, more.value),
   };
 }
 

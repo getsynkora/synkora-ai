@@ -1065,14 +1065,15 @@ class _TopicsMenu extends StatelessWidget {
   Widget build(BuildContext context) {
     final s = SynkoraChatStrings.of(context);
     final width = MediaQuery.of(context).size.width;
+    // The box is filled white itself: a shadow is painted under the whole box,
+    // so a box with no fill of its own shows the shadow through as grey.
     return Material(
-      color: Colors.white,
-      elevation: 0,
-      borderRadius: BorderRadius.circular(14),
+      type: MaterialType.transparency,
       child: Container(
         width: width < 300 ? width - 24 : 270,
         padding: const EdgeInsets.all(8),
         decoration: BoxDecoration(
+          color: Colors.white,
           borderRadius: BorderRadius.circular(14),
           border: Border.all(color: _aBorder),
           boxShadow: const [
@@ -1334,16 +1335,15 @@ class _AnswerParts {
     // A link the host app is never handed (javascript: and the like) is not
     // shown as a link either.
     bool dropped(String href) =>
-        unknownPage(href) ||
-        (href != '#ask' && !SitePage.isOpenableLink(href));
+        unknownPage(href) || (href != '#ask' && !SitePage.isOpenableLink(href));
     final kept = <String>[];
     final actions = <({String label, String href})>[];
     final questions = <String>[];
     for (final line in content.split('\n')) {
       final match = _lineLink.firstMatch(line);
       if (match == null) {
-        kept.add(line.replaceAllMapped(_anyLink,
-            (m) => dropped(m.group(2)!) ? m.group(1)! : m.group(0)!));
+        kept.add(line.replaceAllMapped(
+            _anyLink, (m) => dropped(m.group(2)!) ? m.group(1)! : m.group(0)!));
         continue;
       }
       final label = match.group(1)!.trim();
@@ -1404,7 +1404,9 @@ class _AnswerRow extends StatelessWidget {
             padding: const EdgeInsets.only(top: 6),
             child: streaming && message.content.isEmpty
                 ? const SizedBox(
-                    width: 26, height: 26, child: Center(child: _TypingShapes()))
+                    width: 26,
+                    height: 26,
+                    child: Center(child: _TypingShapes()))
                 : _AssistantMark(
                     size: 26, colors: accents, spinning: streaming),
           ),
@@ -2863,7 +2865,15 @@ class _RateAnswer extends StatelessWidget {
           const SizedBox(width: 6),
           thumb(-1, Icons.thumb_down_outlined, s.assistantRateDown),
           const SizedBox(width: 8),
-          Text(s.assistantRateAnswer, style: _aText(12, color: _aMuted)),
+          Flexible(
+            child: Text(
+                switch (rating) {
+                  1 => s.assistantRatedUp,
+                  -1 => s.assistantRatedDown,
+                  _ => s.assistantRateAnswer,
+                },
+                style: _aText(12, color: _aMuted)),
+          ),
         ],
       ),
     );
@@ -2932,8 +2942,7 @@ class _SatisfactionSheet extends StatelessWidget {
             TextButton(
               onPressed: () => Navigator.of(context).pop(),
               child: Text(s.surveyNotNow,
-                  style:
-                      _aText(14, weight: FontWeight.w600, color: accent)),
+                  style: _aText(14, weight: FontWeight.w600, color: accent)),
             ),
           ],
         ),
@@ -2965,7 +2974,8 @@ class _FacePainter extends CustomPainter {
     canvas.drawCircle(c + const Offset(6, -4), 1.7, ink);
     if (score == 1) {
       // angry brows
-      canvas.drawLine(c + const Offset(-10, -10), c + const Offset(-3, -7), line);
+      canvas.drawLine(
+          c + const Offset(-10, -10), c + const Offset(-3, -7), line);
       canvas.drawLine(c + const Offset(10, -10), c + const Offset(3, -7), line);
     }
     final mouth = Path();

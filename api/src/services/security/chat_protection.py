@@ -26,6 +26,7 @@ from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.models.chat_user_block import ChatUserBlock
+from src.services.i18n.chat_texts import server_text, wait_text
 
 logger = logging.getLogger(__name__)
 
@@ -189,6 +190,18 @@ def _wait_text(seconds: int) -> str:
         return f"{round(seconds / 60)} minutes"
     hours = round(seconds / 3600)
     return "an hour" if hours <= 1 else f"{hours} hours"
+
+
+def _blocked_text(language: str | None) -> str:
+    return server_text("blocked", language) or DEFAULT_BLOCKED_MESSAGE
+
+
+def _rate_limited_text(wait_seconds: int, language: str | None) -> str:
+    wait = wait_text(wait_seconds, language)
+    translated = server_text("rate_limited", language, wait=wait) if wait else None
+    return (
+        translated or f"You've sent a lot of messages in a short time. Please try again in {_wait_text(wait_seconds)}."
+    )
 
 
 def _redis():
@@ -377,17 +390,19 @@ async def check_message(
     subjects: list[Subject],
     conversation_id: Any,
     trigger_source: str | None,
+    language: str | None = None,
 ) -> Refusal | None:
     """
     Whether this message from an end user (``subjects_of``) may be answered: None when it may, else why not.
 
-    A message that may be answered is counted. Errors never refuse a message.
+    A message that may be answered is counted. Errors never refuse a message. The reason is worded in the
+    agent's own text where it has one, else in [language] where the chat texts exist for it, else in English.
     """
     if not subjects:
         return None
     settings = Protection.of(agent_metadata)
     if await is_blocked(agent_id, subjects):
-        return Refusal(USER_BLOCKED, settings.blocked_message or DEFAULT_BLOCKED_MESSAGE)
+        return Refusal(USER_BLOCKED, settings.blocked_message or _blocked_text(language))
     if not settings.enabled:
         return None
     redis = _redis()
@@ -421,15 +436,16 @@ async def check_message(
             return None
         code = windows[int(hit) - 1][3]
         if code == CONVERSATION_LIMIT:
-            return Refusal(code, settings.conversation_message or DEFAULT_CONVERSATION_MESSAGE)
+            return Refusal(
+                code,
+                settings.conversation_message
+                or server_text("conversation_limit", language)
+                or DEFAULT_CONVERSATION_MESSAGE,
+            )
         await _strike(redis, tenant_id, agent_id, subjects, settings)
         if await is_blocked(agent_id, subjects):
-            return Refusal(USER_BLOCKED, settings.blocked_message or DEFAULT_BLOCKED_MESSAGE)
-        return Refusal(
-            code,
-            settings.limit_message
-            or f"You've sent a lot of messages in a short time. Please try again in {_wait_text(int(wait))}.",
-        )
+            return Refusal(USER_BLOCKED, settings.blocked_message or _blocked_text(language))
+        return Refusal(code, settings.limit_message or _rate_limited_text(int(wait), language))
     except Exception as e:  # noqa: BLE001
         logger.warning("Chat protection: limit check failed: %s", type(e).__name__)
         return None

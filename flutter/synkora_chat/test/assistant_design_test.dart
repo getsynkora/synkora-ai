@@ -114,6 +114,12 @@ void main() {
     // the + lists every topic with its guides
     await tester.tap(find.byTooltip('More topics'));
     await tester.pumpAndSettle();
+    // the menu is a white box: its shadow must not show through it
+    final menu = tester.widget<Container>(find
+        .ancestor(
+            of: find.text('Show as chip'), matching: find.byType(Container))
+        .first);
+    expect((menu.decoration! as BoxDecoration).color, Colors.white);
     expect(find.text('Safety'), findsOneWidget);
     expect(find.text('2 guides'), findsOneWidget);
     expect(find.text('1 guide'), findsNWidgets(2));

@@ -13,6 +13,8 @@ import uuid
 from collections.abc import AsyncGenerator
 from typing import Any
 
+from src.services.i18n.chat_texts import chat_language, step_text
+
 logger = logging.getLogger(__name__)
 
 
@@ -498,24 +500,30 @@ _TOOL_ACTION_LABELS = {
 }
 
 
-def tool_label(tool_name: str) -> str:
-    """What a tool call does, shown to people in place of the tool's name: 'Checking your trips' for get_my_trips."""
+def tool_label(tool_name: str, language: str | None = None) -> str:
+    """What a tool call does, shown to people in place of the tool's name: 'Checking your trips' for get_my_trips.
+
+    In a [language] the chat texts exist for, the action alone: 'Wird geprüft…'. What it acts on comes from
+    the tool's English name, so it is left out there.
+    """
     known = _TOOL_DESCRIPTIONS.get(tool_name)
-    if known:
-        return known
-    words = [word for word in re.split(r"[^a-z0-9]+", tool_name.lower()) if word]
+    words = [] if known else [word for word in re.split(r"[^a-z0-9]+", tool_name.lower()) if word]
     for index, word in enumerate(words):
         action = _TOOL_ACTION_LABELS.get(word)
         if action:
+            translated = step_text(action, language)
+            if translated:
+                return translated
             subject = " ".join("your" if w == "my" else w for w in words[index + 1 :])
             return f"{action} {subject}".strip()
-    return "Working on it"
+    return step_text("Working on it", language) or known or "Working on it"
 
 
 def _generate_tool_description(tool_name: str, arguments: dict | None) -> str:
     """Generate a human-readable description for a tool execution."""
 
-    base_desc = tool_label(tool_name)
+    # in the language of the chat being answered
+    base_desc = tool_label(tool_name, chat_language.get())
 
     # Add context from arguments
     if arguments:

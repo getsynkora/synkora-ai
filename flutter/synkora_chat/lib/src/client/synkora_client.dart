@@ -260,7 +260,7 @@ class SynkoraClient {
         return ErrorEvent(json['error'] as String? ??
             json['message'] as String? ??
             json['content'] as String? ??
-            'Unknown error');
+            strings.errorGeneric);
       case 'approval_required':
         return ApprovalRequiredEvent(
           approvalId: json['approval_id'] as String? ?? '',
@@ -508,7 +508,7 @@ class SynkoraClient {
           'Synkora is reachable, but returned a server error ($statusCode). Check the API logs and try again.';
     }
 
-    return serverDetail ?? error.message ?? 'Network error';
+    return serverDetail ?? error.message ?? strings.errorConnection;
   }
 
   String get _genericUnexpectedErrorMessage => strings.errorGeneric;

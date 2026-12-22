@@ -1,3 +1,18 @@
+## 1.21.0
+
+- **New:** the chat's own text (buttons, labels, the home screen, rating, the
+  survey, errors) is built in for ten more languages: Czech, Greek, Spanish,
+  French, Croatian, Italian, Dutch, Russian, Swedish and Ukrainian, next to
+  English and German. The chat follows the app's language as before.
+- **Fixed:** two fallback errors ("Unknown error", "Network error") were
+  English in every language; they now use the translated error texts.
+- **Changed:** after an answer is rated, the text beside the thumbs thanks the
+  user: "Thanks, glad that helped!" for a thumbs up, "Thanks for telling us.
+  We'll use it to improve." for a thumbs down. Before, it kept saying "Rate
+  this answer".
+- **Fixed:** the topics menu was grey instead of white: its shadow showed
+  through the menu.
+
 ## 1.20.0
 
 - **New:** a way back to the chat from a screen an answer opened.

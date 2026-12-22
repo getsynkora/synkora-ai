@@ -100,7 +100,10 @@ void main() {
     addTearDown(() => tester.binding.setSurfaceSize(null));
     controller = SynkoraChatController(
         client: _Client([
-          [TextChunkEvent('Your refund is on its way.'), DoneEvent('c1', messageId: messageId)]
+          [
+            TextChunkEvent('Your refund is on its way.'),
+            DoneEvent('c1', messageId: messageId)
+          ]
         ]),
         cacheDatabase: CacheDatabase(NativeDatabase.memory()));
     await tester.pumpWidget(MaterialApp(
@@ -126,8 +129,13 @@ void main() {
     expect(find.text('Rate this answer'), findsOneWidget);
     await tester.tap(find.byKey(const ValueKey('snkr-rate--1')));
     await tester.pumpAndSettle();
+    // a rating is answered with thanks, not with the request to rate
+    expect(find.text('Rate this answer'), findsNothing);
+    expect(find.text("Thanks for telling us. We'll use it to improve."),
+        findsOneWidget);
     await tester.tap(find.byKey(const ValueKey('snkr-rate-1')));
     await tester.pumpAndSettle();
+    expect(find.text('Thanks, glad that helped!'), findsOneWidget);
 
     expect(rated, ['answer c1 m1 -1', 'answer c1 m1 1']);
     expect(controller.messages.last.rating, 1);
