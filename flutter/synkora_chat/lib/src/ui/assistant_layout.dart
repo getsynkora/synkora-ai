@@ -117,6 +117,10 @@ class _AssistantLayout extends StatefulWidget {
   final List<SitePage> pages;
   final SynkoraChatHome? home;
 
+  /// Whether closing asks how the chat went. Not when the chat is only looked
+  /// at over another screen.
+  final bool askHowItWent;
+
   const _AssistantLayout({
     required this.controller,
     required this.baseUrl,
@@ -125,6 +129,7 @@ class _AssistantLayout extends StatefulWidget {
     this.onLinkTap,
     this.pages = const [],
     this.home,
+    this.askHowItWent = true,
   });
 
   @override
@@ -654,7 +659,7 @@ class _AssistantLayoutState extends State<_AssistantLayout> {
 
   // Closing the chat: ask once how it went, then hand over to the host app
   Future<void> _closeChat() async {
-    if (_c.canRateConversation) {
+    if (widget.askHowItWent && _c.canRateConversation) {
       _c.markConversationSurveyed();
       _focus.unfocus();
       final score = await showModalBottomSheet<int>(

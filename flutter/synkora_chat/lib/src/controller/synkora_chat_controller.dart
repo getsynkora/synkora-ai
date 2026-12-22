@@ -801,6 +801,7 @@ class SynkoraChatController extends ChangeNotifier {
   }
 
   Future<void> clearSession() async {
+    endReturn();
     if (_isStreaming) return;
     _leaveHandoff();
     _messages = [];
@@ -895,8 +896,7 @@ class SynkoraChatController extends ChangeNotifier {
     final conversation = _conversationId;
     if (conversation == null) return false;
     _surveyed.add(conversation);
-    return _client.rateConversation(
-        conversationId: conversation, score: score);
+    return _client.rateConversation(conversationId: conversation, score: score);
   }
 
   void _removeMessage(String id) {
@@ -987,6 +987,7 @@ class SynkoraChatController extends ChangeNotifier {
 
     final target = sessionId ?? _conversationId;
     if (target == null) return;
+    if (target == _conversationId) endReturn();
 
     _inactivityTimer?.cancel();
     _inactivityTimer = null;
@@ -1027,6 +1028,7 @@ class SynkoraChatController extends ChangeNotifier {
 
   /// Resume an existing session: sets conversation ID and loads its messages.
   Future<void> resumeSession(String conversationId) async {
+    endReturn();
     if (_isStreaming) return;
     _leaveHandoff();
     _conversationId = conversationId;
@@ -1057,6 +1059,7 @@ class SynkoraChatController extends ChangeNotifier {
 
   /// Start a fresh session (clears current messages and conversation ID).
   Future<void> startNewSession() async {
+    endReturn();
     if (_isStreaming) return;
     _leaveHandoff();
     _inactivityTimer?.cancel();
@@ -1191,6 +1194,65 @@ class SynkoraChatController extends ChangeNotifier {
   }
 
   // ---------------------------------------------------------------------------
+  // Way back to the chat from a screen an answer opened
+  // ---------------------------------------------------------------------------
+
+  /// How long the way back is offered after an answer opened a screen.
+  Duration returnExpiry = const Duration(minutes: 10);
+
+  bool _awaitsReturn = false;
+  bool _returnSheetOpen = false;
+  bool _streamingWhenLeft = false;
+  int _messagesWhenLeft = 0;
+  Timer? _returnTimer;
+
+  /// True from the moment a link in an answer opened a screen of the app until
+  /// the user is back in the chat, the conversation ends or [returnExpiry]
+  /// passes. [SynkoraChatReturnButton] shows only while this is true.
+  bool get awaitsReturn => _awaitsReturn;
+
+  /// True while the chat is open as a sheet over the screen.
+  bool get isReturnSheetOpen => _returnSheetOpen;
+
+  /// An answer arrived, or finished, while the chat was out of sight.
+  bool get hasUnseenAnswer =>
+      _awaitsReturn &&
+      !_returnSheetOpen &&
+      ((_streamingWhenLeft && !_isStreaming) ||
+          _messages.length > _messagesWhenLeft);
+
+  /// A link in an answer opened a screen of the app.
+  void markSentToScreen() {
+    _awaitsReturn = true;
+    _noteLeft();
+    _returnTimer?.cancel();
+    _returnTimer = Timer(returnExpiry, endReturn);
+    _notify();
+  }
+
+  /// Stops offering the way back.
+  void endReturn() {
+    _returnTimer?.cancel();
+    _returnTimer = null;
+    if (!_awaitsReturn) return;
+    _awaitsReturn = false;
+    _notify();
+  }
+
+  /// For [showSynkoraChatSheet].
+  void setReturnSheetOpen(bool open) {
+    if (_returnSheetOpen == open) return;
+    _returnSheetOpen = open;
+    if (!open) _noteLeft();
+    _notify();
+  }
+
+  void _noteLeft() {
+    _streamingWhenLeft = _isStreaming;
+    _messagesWhenLeft = _messages.length;
+  }
+
+  // ---------------------------------------------------------------------------
   // Dispose
   // ---------------------------------------------------------------------------
 
@@ -1211,6 +1273,7 @@ class SynkoraChatController extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _returnTimer?.cancel();
     _inactivityTimer?.cancel();
     _handoffPollTimer?.cancel();
     _renderFlushTimer?.cancel();
