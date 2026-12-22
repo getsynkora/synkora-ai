@@ -183,6 +183,7 @@ class SynkoraChatStrings {
       : _t('home_welcome_named', {'name': name});
   String get homeTitle => _t('home_title');
   String get homeSearch => _t('home_search');
+  String get returnToChat => _t('return_to_chat');
   String get homeTabHome => _t('home_tab_home');
   String get homeTabMessages => _t('home_tab_messages');
   String homeAsk(String text) => _t('home_ask', {'text': text});
@@ -298,6 +299,7 @@ class SynkoraChatStrings {
     'home_welcome_named': 'Welcome back, {name} 👋',
     'home_title': 'How can I help you today?',
     'home_search': 'Search for help',
+    'return_to_chat': 'Back to the chat',
     'home_tab_home': 'Home',
     'home_tab_messages': 'Messages',
     'home_ask': 'Ask "{text}"',
@@ -415,6 +417,7 @@ class SynkoraChatStrings {
     'home_welcome_named': 'Willkommen zurück, {name} 👋',
     'home_title': 'Wie kann ich Ihnen heute helfen?',
     'home_search': 'Hilfe durchsuchen',
+    'return_to_chat': 'Zurück zum Chat',
     'home_tab_home': 'Start',
     'home_tab_messages': 'Nachrichten',
     'home_ask': '„{text}“ fragen',

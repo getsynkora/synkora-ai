@@ -68,6 +68,37 @@ controller.addListener(() {
 controller.dispose();
 ```
 
+### A way back from a screen an answer opened
+
+An answer can link to a screen of your app (see `pages`). On that screen the
+answer is out of sight. `SynkoraChatReturnButton` offers the chat again: it
+shows only after an answer opened a screen, and goes once the user is back in
+the chat, the conversation ends or ten minutes pass. Put it above your
+navigator and say with `allowed` which screens may show it:
+
+```dart
+MaterialApp(
+  navigatorKey: navigatorKey,
+  builder: (context, child) => Stack(children: [
+    child!,
+    SynkoraChatReturnButton(
+      controller: chat,
+      allowed: screenMayShowIt,
+      onTap: () => showSynkoraChatSheet(
+        navigatorKey.currentContext!,
+        controller: chat,
+        widgetKey: 'wk_xxx',
+        baseUrl: 'https://your-synkora.com',
+        pages: pages,
+        onLinkTap: openPage,
+      ),
+    ),
+  ]),
+)
+```
+
+`showSynkoraChatSheet` opens the same conversation as a sheet over the screen.
+
 ## Languages
 
 English and German are built in. The chat follows your app's language, or set it

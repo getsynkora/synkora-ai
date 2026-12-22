@@ -1,3 +1,14 @@
+## 1.20.0
+
+- **New:** a way back to the chat from a screen an answer opened.
+  `SynkoraChatReturnButton` is a floating button for the app's root; it shows
+  only after a link in an answer opened a screen of the app, and goes once the
+  user is back in the chat, the conversation ends or
+  `SynkoraChatController.returnExpiry` (10 minutes) passes. The app says with
+  `allowed` on which screens it may show. `showSynkoraChatSheet` opens the same
+  conversation as a sheet over the screen in front, on top of any sheet that
+  screen has open, without loading the chat again.
+
 ## 1.19.1
 
 - **Fixed:** the greeting (start screen and home screen) uses the user's name

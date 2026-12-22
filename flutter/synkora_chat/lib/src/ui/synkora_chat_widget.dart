@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'dart:ui' show PlatformDispatcher;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:flutter_markdown/flutter_markdown.dart';
 import 'package:lottie/lottie.dart';
 
@@ -18,6 +19,7 @@ import 'message_bubble.dart';
 // suggestion_chips.dart intentionally kept for custom emptyStateWidget use
 
 part 'assistant_layout.dart';
+part 'return_button.dart';
 
 // Brand palette
 const _kTeal = Color(0xFF10717C);
@@ -104,7 +106,31 @@ class SynkoraChatWidget extends StatefulWidget {
     this.layout,
     this.pages,
     this.home,
-  });
+  }) : _overScreen = false;
+
+  /// A second view of a chat that is already open, for [showSynkoraChatSheet]:
+  /// it shows the controller's conversation as it is, without loading it again.
+  const SynkoraChatWidget._overScreen({
+    required this.widgetKey,
+    required this.baseUrl,
+    required SynkoraChatController this.controller,
+    this.primaryColor,
+    this.onClose,
+    this.onLinkTap,
+    this.locale,
+    this.strings,
+    this.layout,
+    this.pages,
+  })  : userId = null,
+        sessionId = null,
+        user = null,
+        userHash = null,
+        identityToken = null,
+        emptyStateWidget = null,
+        home = null,
+        _overScreen = true;
+
+  final bool _overScreen;
 
   @override
   State<SynkoraChatWidget> createState() => _SynkoraChatWidgetState();
@@ -155,15 +181,50 @@ class _SynkoraChatWidgetState extends State<SynkoraChatWidget> {
     // Before init(), so the first config request already asks for the right language.
     _syncLanguage(useContext: false);
     if (widget.pages != null) _controller.setPages(widget.pages!);
-    _controller.init();
     _controller.addListener(_onControllerUpdate);
+    if (widget._overScreen) {
+      // The chat underneath loaded this conversation and still listens for
+      // messages the app sends; this view only shows it.
+      _resolvedInitialView = true;
+      if (_controller.hasConversationContent) {
+        _tabIndex = _kTabChat;
+        _overlay = _OverlayView.chatMessages;
+      }
+      return;
+    }
+    _controller.init();
     _messageTriggerSub = _controller.messageTriggerStream.listen(_sendPrompt);
   }
+
+  // Whether this chat's screen was the one in front, last time we looked.
+  bool _inFront = true;
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
     _syncLanguage();
+    if (widget._overScreen) return;
+    // Back in the chat from a screen an answer opened: the way back is no
+    // longer needed.
+    final inFront = ModalRoute.of(context)?.isCurrent ?? true;
+    if (inFront && !_inFront && _controller.awaitsReturn) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _controller.endReturn();
+      });
+    }
+    _inFront = inFront;
+  }
+
+  /// A link in an answer: note that the chat sent the user to a screen of the
+  /// app, then let the app open it.
+  void _openLink(String href) {
+    final pages = widget.pages;
+    if (pages != null &&
+        SitePage.isInAppPath(href) &&
+        SitePage.pathIsKnown(pages.map((page) => page.path), href)) {
+      _controller.markSentToScreen();
+    }
+    widget.onLinkTap?.call(href);
   }
 
   /// The language this widget last gave the controller.
@@ -379,9 +440,10 @@ class _SynkoraChatWidgetState extends State<SynkoraChatWidget> {
               // an app that builds its own controller gives the user there
               userName: widget.user?.name ?? _controller.user?.name,
               onClose: widget.onClose,
-              onLinkTap: widget.onLinkTap,
+              onLinkTap: widget.onLinkTap == null ? null : _openLink,
               pages: _controller.pages,
               home: widget.home,
+              askHowItWent: !widget._overScreen,
             ),
           );
         }
@@ -610,7 +672,7 @@ class _SynkoraChatWidgetState extends State<SynkoraChatWidget> {
             primaryColor: _primary,
             agentAvatarUrl: config?.agentAvatarUrl,
             agentName: _formatAgentName(config?.agentName ?? ''),
-            onLinkTap: widget.onLinkTap,
+            onLinkTap: widget.onLinkTap == null ? null : _openLink,
           )),
           const _ChatClosedBanner(),
         ],
@@ -659,7 +721,7 @@ class _SynkoraChatWidgetState extends State<SynkoraChatWidget> {
             agentAvatarUrl: config?.agentAvatarUrl,
             agentName: _formatAgentName(config?.agentName ?? ''),
             showAvatar: msg.role != MessageRole.user && isLastInGroup,
-            onLinkTap: widget.onLinkTap,
+            onLinkTap: widget.onLinkTap == null ? null : _openLink,
           ),
         );
       },
