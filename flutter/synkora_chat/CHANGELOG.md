@@ -1,3 +1,12 @@
+## 1.20.1
+
+- **Changed:** after an answer is rated, the text beside the thumbs thanks the
+  user: "Thanks, glad that helped!" for a thumbs up, "Thanks for telling us.
+  We'll use it to improve." for a thumbs down. Before, it kept saying "Rate
+  this answer".
+- **Fixed:** the topics menu was grey instead of white: its shadow showed
+  through the menu.
+
 ## 1.20.0
 
 - **New:** a way back to the chat from a screen an answer opened.
