@@ -38,10 +38,12 @@ spec:
         image: IMAGE_PLACEHOLDER
         imagePullPolicy: Always
         command: ["celery"]
-        # Handles only the "default" queue (general-purpose tasks).
+        # Handles the "default" queue (general-purpose tasks) and "company_brain" (knowledge base
+        # ingestion and entity extraction). A queue no worker reads fills the broker without limit:
+        # tests/unit/test_every_queue_has_a_worker.py keeps the task routes and these files in step.
         # Agent tasks → celery-worker-agents-deployment.yml (memory-intensive, long-running)
         # Email/notification tasks → celery-worker-notifications-deployment.yml (I/O-bound, short)
-        args: ["-A", "src.celery_app", "worker", "--loglevel=info", "-Q", "default"]
+        args: ["-A", "src.celery_app", "worker", "--loglevel=info", "-Q", "default,company_brain"]
         envFrom:
         - configMapRef:
             name: synkora-config

@@ -63,8 +63,10 @@ spec:
             - "yes"
             - --maxmemory
             - 256mb
+            # This Redis is also the Celery broker. Queues and their bindings have no expiry and must
+            # never be evicted, so only keys with an expiry (caches, counters) are candidates.
             - --maxmemory-policy
-            - allkeys-lru
+            - volatile-lru
           ports:
             - containerPort: 6379
               protocol: TCP

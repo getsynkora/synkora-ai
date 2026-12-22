@@ -142,6 +142,8 @@ celery_app.conf.update(
         "check-scheduled-tasks-every-minute": {
             "task": "tasks.check_scheduled_tasks",
             "schedule": 60.0,  # Every 60 seconds
+            # A check that waited longer than a minute is dropped: the next one finds the same due tasks.
+            "options": {"expires": 60},
         },
         # Clean up old task executions daily at midnight
         "cleanup-old-executions-daily": {
@@ -200,6 +202,9 @@ celery_app.conf.update(
         "company-brain-consume-active-streams": {
             "task": "company_brain_consume_active_streams_task",
             "schedule": 30.0,
+            # A run that waited longer than its interval is dropped, not run late: the next one covers it.
+            # Without this, runs pile up in the broker whenever the queue's worker is down.
+            "options": {"expires": 30},
         },
         # Promote aged Company Brain documents through hot/warm/archive tiers.
         "company-brain-tier-migration": {
