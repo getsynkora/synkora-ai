@@ -11,7 +11,7 @@ import logging
 import re
 import secrets
 import uuid
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import StreamingResponse
@@ -30,7 +30,7 @@ from src.models import AccountRole
 from src.models.agent import Agent
 from src.models.agent_widget import AgentWidget, WidgetAnalytics
 from src.models.conversation import Conversation, ConversationStatus
-from src.models.message import Message
+from src.models.message import Message, MessageRole
 from src.models.widget_agent_route import WidgetAgentRoute
 from src.services.agents.response_language import (
     language_from_accept_header,
@@ -615,6 +615,8 @@ async def get_widget_chat_history(
                     "content": msg.content,
                     "created_at": msg.created_at.isoformat() if msg.created_at else None,
                     "context": _page_label(msg),
+                    # the user's own thumbs up (1) or down (-1) on this answer, if they gave one
+                    "rating": (getattr(msg, "message_metadata", None) or {}).get("user_rating"),
                 }
             )
 
@@ -902,6 +904,102 @@ async def close_widget_session(
     await db.commit()
 
     return WidgetResponse(success=True, message="Session closed", data={"id": session_id})
+
+
+async def _widget_user_conversation(session_id: str, http_request: Request, db: AsyncSession):
+    """The widget and the caller's own conversation, for the widget-key routes that rate a chat."""
+    try:
+        session_uuid = uuid.UUID(session_id)
+    except ValueError:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid session ID format")
+    api_key = http_request.headers.get("X-Widget-API-Key")
+    widget = await WidgetAuthMiddleware.validate_api_key(api_key, db) if api_key else None
+    if not widget:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or inactive widget API key")
+    await _guard_widget_read(widget, http_request)
+
+    from src.services.security.widget_identity import conversation_scope
+
+    result = await db.execute(
+        select(Conversation)
+        .join(Agent, Conversation.agent_id == Agent.id)
+        .filter(
+            *conversation_scope(widget, http_request, Conversation),
+            Conversation.id == session_uuid,
+            Conversation.deleted_at.is_(None),
+            Agent.tenant_id == widget.tenant_id,
+        )
+    )
+    conversation = result.scalar_one_or_none()
+    if not conversation:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session not found")
+    return widget, conversation
+
+
+class WidgetAnswerRating(BaseModel):
+    message_id: uuid.UUID
+    rating: Literal[-1, 1] = Field(..., description="1 for a thumbs up, -1 for a thumbs down")
+
+
+@widgets_router.post("/widgets/sessions/{session_id}/answer-rating")
+async def rate_widget_answer(
+    session_id: str,
+    body: WidgetAnswerRating,
+    http_request: Request,
+    db: AsyncSession = Depends(get_async_db),
+):
+    """The end user's thumbs up or down on one answer of their own conversation."""
+    widget, conversation = await _widget_user_conversation(session_id, http_request, db)
+    result = await db.execute(
+        select(Message).filter(
+            Message.id == body.message_id,
+            Message.conversation_id == conversation.id,
+            Message.role == MessageRole.ASSISTANT,
+        )
+    )
+    answer = result.scalar_one_or_none()
+    if not answer:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Answer not found")
+
+    answer.message_metadata = {**(answer.message_metadata or {}), "user_rating": body.rating}
+    await db.commit()
+
+    from src.services.eval.feedback_service import record_feedback
+
+    record_feedback(
+        message_id=str(answer.id),
+        agent_id=conversation.agent_id,
+        tenant_id=widget.tenant_id,
+        channel="widget",
+        rating=body.rating,
+    )
+    return WidgetResponse(success=True, message="Rating saved", data={"message_id": str(answer.id)})
+
+
+class WidgetSatisfaction(BaseModel):
+    score: int = Field(..., ge=1, le=5, description="1 (very unhappy) to 5 (very happy)")
+
+
+@widgets_router.post("/widgets/sessions/{session_id}/satisfaction")
+async def rate_widget_session(
+    session_id: str,
+    body: WidgetSatisfaction,
+    http_request: Request,
+    db: AsyncSession = Depends(get_async_db),
+):
+    """The end user's answer to "How satisfied are you with the support you received?" for their own conversation."""
+    widget, conversation = await _widget_user_conversation(session_id, http_request, db)
+
+    from src.services.eval.outcome_service import record_explicit_outcome
+
+    record_explicit_outcome(
+        conversation_id=conversation.id,
+        agent_id=conversation.agent_id,
+        tenant_id=widget.tenant_id,
+        helpful=body.score >= 4,
+        score=body.score,
+    )
+    return WidgetResponse(success=True, message="Thank you", data={"id": session_id})
 
 
 @widgets_router.get("/widgets/{widget_id}", response_model=WidgetResponse)

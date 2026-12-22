@@ -187,9 +187,10 @@ def record_explicit_outcome(
     tenant_id: UUID,
     helpful: bool,
     trace_id: str | None = None,
+    score: int | None = None,
 ) -> None:
     """
-    Record explicit user satisfaction signal.
+    Record explicit user satisfaction signal. [score] is the 1-5 answer of an end-of-chat survey, when there is one.
 
     Overwrites the implicit outcome document for this conversation (same ES doc ID).
     Also fires a Langfuse session_outcome score if trace_id is present.
@@ -204,6 +205,7 @@ def record_explicit_outcome(
             "outcome": outcome,
             "source": "explicit",
             "explicit_rating": helpful,
+            **({"explicit_score": score} if score is not None else {}),
             "@timestamp": datetime.now(UTC).isoformat(),
         }
     )

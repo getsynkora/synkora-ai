@@ -535,7 +535,8 @@ class SynkoraChatController extends ChangeNotifier {
               for (final step in _activity) step.done ? step : step.finished(),
             ]);
           }
-          _finalizeStreamingMessage(streamingId, buffer.toString());
+          _finalizeStreamingMessage(streamingId, buffer.toString(),
+              serverId: event.messageId);
           if (isNewConversation) {
             // Refresh session list so the new session appears immediately
             unawaited(loadSessions());
@@ -822,12 +823,80 @@ class SynkoraChatController extends ChangeNotifier {
     _notify();
   }
 
-  void _finalizeStreamingMessage(String id, String content) {
+  void _finalizeStreamingMessage(String id, String content,
+      {String? serverId}) {
     _messages = _messages.map((m) {
-      if (m.id == id) return m.copyWith(content: content, isStreaming: false);
+      if (m.id == id) {
+        return m.copyWith(
+            content: content, isStreaming: false, serverId: serverId);
+      }
       return m;
     }).toList();
     _notify();
+  }
+
+  /// Rate one answer: 1 for a thumbs up, -1 for a thumbs down. Shown at once;
+  /// put back if the server does not take it.
+  Future<void> rateAnswer(String messageId, int rating) async {
+    final index = _messages.indexWhere((m) => m.id == messageId);
+    final conversation = _conversationId;
+    if (index < 0 || conversation == null) return;
+    final before = _messages[index];
+    final serverId = before.serverId;
+    if (serverId == null || before.rating == rating) return;
+    _setRating(messageId, rating);
+    final saved = await _client.rateAnswer(
+        conversationId: conversation, messageId: serverId, rating: rating);
+    if (!saved) _setRating(messageId, before.rating);
+  }
+
+  void _setRating(String messageId, int? rating) {
+    _messages = [
+      for (final m in _messages)
+        if (m.id == messageId)
+          ChatMessage(
+              id: m.id,
+              role: m.role,
+              content: m.content,
+              timestamp: m.timestamp,
+              isStreaming: m.isStreaming,
+              serverId: m.serverId,
+              rating: rating)
+        else
+          m,
+    ];
+    _notify();
+  }
+
+  // Conversations the user was already asked about, so the survey shows once
+  final Set<String> _surveyed = {};
+
+  /// Whether to ask how satisfied the user is with this conversation: it has
+  /// an answer, and they have not been asked about it yet.
+  bool get canRateConversation {
+    final conversation = _conversationId;
+    return conversation != null &&
+        !_surveyed.contains(conversation) &&
+        !_isStreaming &&
+        _messages.any((m) =>
+            m.role == MessageRole.assistant &&
+            !m.isStreaming &&
+            m.serverId != null);
+  }
+
+  /// The user was shown the survey for this conversation (answered or not).
+  void markConversationSurveyed() {
+    final conversation = _conversationId;
+    if (conversation != null) _surveyed.add(conversation);
+  }
+
+  /// The user's answer to the survey, 1 (very unhappy) to 5 (very happy).
+  Future<bool> rateConversation(int score) async {
+    final conversation = _conversationId;
+    if (conversation == null) return false;
+    _surveyed.add(conversation);
+    return _client.rateConversation(
+        conversationId: conversation, score: score);
   }
 
   void _removeMessage(String id) {
