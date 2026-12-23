@@ -452,6 +452,24 @@ class TestChatHistory:
         assert data["messages"][1]["created_at"] == NOW.isoformat()
         public.guard.assert_awaited_once()
 
+    def test_an_answer_shown_with_a_chart_comes_back_with_it(self, client, db, public, widget):
+        conversation = SimpleNamespace(id=uuid.uuid4())
+        chart = {"chart_type": "bar", "title": "Trips", "data": {"labels": ["Jan"], "datasets": [{"data": [3]}]}}
+        charted = SimpleNamespace(
+            id=uuid.uuid4(), role="assistant", content="done", created_at=NOW, message_metadata={"charts": [chart]}
+        )
+        plain = SimpleNamespace(id=uuid.uuid4(), role="assistant", content="hi", created_at=NOW, message_metadata=None)
+        db.execute.side_effect = [
+            res(items=[]),
+            res(rows=[(widget.agent_id,)]),
+            res(one=conversation),
+            res(items=[charted, plain]),
+        ]
+
+        response = client.get(f"/widgets/chat/history?conversation_id={conversation.id}", headers=KEY)
+
+        assert [m["charts"] for m in response.json()["data"]["messages"]] == [[], [chart]]
+
     def test_an_answer_the_user_rated_comes_back_with_its_rating(self, client, db, public, widget):
         conversation = SimpleNamespace(id=uuid.uuid4())
         rated = SimpleNamespace(

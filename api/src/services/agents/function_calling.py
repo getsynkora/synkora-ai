@@ -28,6 +28,7 @@ from src.helpers.streaming_helpers import convert_to_json_serializable
 from src.services.agents.config import AgenticConfig
 from src.services.agents.error_tracker import FunctionCallingErrorTracker
 from src.services.agents.execution_budget import execution_deadline
+from src.services.agents.tool_display import chart_from_display
 from src.services.observability.langfuse_service import LangfuseService
 from src.services.security.output_sanitizer import escape_prompt_attr, neutralize_trust_tags
 
@@ -944,6 +945,11 @@ class FunctionCallingHandler:
                 func_name = exec_result.name
                 result = exec_result.result
                 yield {"type": "function_result", "name": func_name, "result": result, "ok": exec_result.success}
+
+                # A chart the tool itself asks to show with its result (see tool_display)
+                display_chart = chart_from_display(result) if exec_result.success else None
+                if display_chart:
+                    yield {"type": "chart", "chart": display_chart}
 
                 # If this was a chart creation tool, also emit a chart event
                 # Handle internal_generate_chart, internal_query_and_chart, and generate_chart_from_data

@@ -1329,6 +1329,63 @@ class TestStreamWithTools:
             assert state.chart_data[0]["title"] == "Test Chart"
 
     @pytest.mark.asyncio
+    async def test_a_saved_chart_keeps_what_a_tool_display_added(
+        self,
+        mock_agent_loader,
+        mock_chat_service,
+        mock_output_sanitizer,
+        mock_db,
+        sample_db_agent,
+        sample_agent,
+    ):
+        from src.services.agents.chat_stream_service import ChatStreamService, StreamState
+
+        service = ChatStreamService(mock_agent_loader, mock_chat_service, output_sanitizer=mock_output_sanitizer)
+        state = StreamState(assistant_chunks=[], chart_data=[])
+        summary = {"value": "57.0%", "label": "Activation rate"}
+
+        with patch("src.services.agents.function_calling.FunctionCallingHandler") as mock_handler:
+
+            async def mock_stream(*args, **kwargs):
+                yield {
+                    "type": "chart",
+                    "chart": {
+                        "chart_type": "bar",
+                        "title": "Rate",
+                        "data": {"labels": ["Jan"], "datasets": [{"label": "Rate", "data": [57]}]},
+                        "summary": summary,
+                        "label_title": "Month",
+                        "prefix": "",
+                        "suffix": "%",
+                        "view": "table",
+                    },
+                }
+
+            mock_handler_instance = Mock()
+            mock_handler_instance.generate_with_functions_stream = mock_stream
+            mock_handler.return_value = mock_handler_instance
+
+            async for _ in service._stream_with_tools(
+                agent=sample_agent,
+                db_agent=sample_db_agent,
+                prompt="test",
+                messages=[{"role": "user", "content": "test"}],
+                tool_names=["any_tool"],
+                trace_id=None,
+                conversation_uuid=None,
+                user_message_id=None,
+                start_time=1000.0,
+                state=state,
+                db=mock_db,
+            ):
+                pass
+
+        saved = state.chart_data[0]
+        assert saved["summary"] == summary
+        assert (saved["label_title"], saved["suffix"], saved["view"]) == ("Month", "%", "table")
+        assert "prefix" not in saved  # an empty one is not stored
+
+    @pytest.mark.asyncio
     async def test_stream_with_tools_forwards_card_set_event(
         self,
         mock_agent_loader,

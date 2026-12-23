@@ -645,6 +645,26 @@ class TestStreamSideChannelEvents:
         assert [s["title"] for s in stats] == ["Dist", "Statistics"]
         assert all(s["id"].startswith("stat_") and s["chart_type"] == "bar" for s in stats)
 
+    async def test_a_tool_result_with_a_display_block_shows_its_chart(self, handler, registry):
+        display = {"chart": {"labels": ["Jan", "Feb"], "series": [{"name": "Trips", "values": [3, 5]}]}}
+        registry.execute_tool.side_effect = _by_name({"any_mcp_tool": {"total": 8, "display": display}})
+
+        events = await _run(handler, [_resp(calls=[("any_mcp_tool", {})]), _resp(text="done")])
+
+        charts = [e["chart"] for e in events if e["type"] == "chart"]
+        assert len(charts) == 1
+        assert charts[0]["data"] == {"labels": ["Jan", "Feb"], "datasets": [{"label": "Trips", "data": [3, 5]}]}
+        assert charts[0]["inline"] is True
+        # the model still gets the whole result to write its answer from
+        assert '"total": 8' in _tool_messages(handler)[0]
+
+    async def test_a_display_block_that_does_not_fit_shows_no_chart(self, handler, registry):
+        registry.execute_tool.side_effect = _by_name({"any_mcp_tool": {"display": {"chart": {"labels": []}}}})
+
+        events = await _run(handler, [_resp(calls=[("any_mcp_tool", {})]), _resp(text="done")])
+
+        assert not [e for e in events if e["type"] == "chart"]
+
     async def test_media_and_form_events(self, handler, registry):
         events = await self._events(handler, registry)
         by_type = {e["type"]: e for e in events}
