@@ -1,11 +1,12 @@
 import 'package:flutter/widgets.dart';
 
-/// A home screen for the assistant layout, shown before a chat starts: a
+/// The home screen of the assistant layout, shown before a chat starts: a
 /// greeting, the starter questions as tiles, the user's recent items (rides,
 /// orders…), a help search over the topics, and Home / Messages tabs.
 ///
-/// Pass one to `SynkoraChatWidget(home: …)`. Without it the layout opens on
-/// its usual start screen.
+/// The layout shows it without being asked. Pass one to
+/// `SynkoraChatWidget(home: …)` to add the recent items or change its colour;
+/// `showHome: false` goes without the home screen.
 class SynkoraChatHome {
   /// Heading of the recent-items card, for example "Help with recent rides".
   /// The card is left out when [recentItems] is empty.

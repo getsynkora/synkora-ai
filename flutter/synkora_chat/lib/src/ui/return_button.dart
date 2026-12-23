@@ -48,7 +48,19 @@ class SynkoraChatReturnButton extends StatefulWidget {
     required this.onTap,
     this.allowed = true,
     this.margin = const EdgeInsets.fromLTRB(16, 16, 16, 88),
-  });
+  }) : _byChat = false;
+
+  /// The one the chat places itself. It stays away when the app has placed a
+  /// button of its own for the same chat.
+  const SynkoraChatReturnButton._byChat({
+    required this.controller,
+    required this.onTap,
+    required this.allowed,
+    required this.margin,
+  })  : _byChat = true,
+        super(key: const ValueKey('snkr-return-by-chat'));
+
+  final bool _byChat;
 
   @override
   State<SynkoraChatReturnButton> createState() =>
@@ -57,6 +69,15 @@ class SynkoraChatReturnButton extends StatefulWidget {
 
 class _SynkoraChatReturnButtonState extends State<SynkoraChatReturnButton> {
   static const double _size = 56;
+
+  // Chats the app has placed a button for, and how many.
+  static final Map<SynkoraChatController, int> _placedByApp = Map.identity();
+
+  void _count(SynkoraChatController chat, int by) {
+    if (widget._byChat) return;
+    final left = (_placedByApp[chat] ?? 0) + by;
+    left > 0 ? _placedByApp[chat] = left : _placedByApp.remove(chat);
+  }
 
   // Where the user dragged it: which side, and how far up from the bottom
   // (0 = lowest, 1 = highest). Null until dragged: bottom right.
@@ -75,6 +96,7 @@ class _SynkoraChatReturnButtonState extends State<SynkoraChatReturnButton> {
   void initState() {
     super.initState();
     widget.controller.addListener(_onChat);
+    _count(widget.controller, 1);
     _read();
   }
 
@@ -83,7 +105,9 @@ class _SynkoraChatReturnButtonState extends State<SynkoraChatReturnButton> {
     super.didUpdateWidget(old);
     if (old.controller != widget.controller) {
       old.controller.removeListener(_onChat);
+      _count(old.controller, -1);
       widget.controller.addListener(_onChat);
+      _count(widget.controller, 1);
       _read();
     }
   }
@@ -91,6 +115,7 @@ class _SynkoraChatReturnButtonState extends State<SynkoraChatReturnButton> {
   @override
   void dispose() {
     widget.controller.removeListener(_onChat);
+    _count(widget.controller, -1);
     super.dispose();
   }
 
@@ -120,7 +145,9 @@ class _SynkoraChatReturnButtonState extends State<SynkoraChatReturnButton> {
   @override
   Widget build(BuildContext context) {
     return Positioned.fill(
-      child: !widget.allowed || !_wanted
+      child: !widget.allowed ||
+              !_wanted ||
+              (widget._byChat && _placedByApp.containsKey(widget.controller))
           ? const SizedBox.shrink()
           : LayoutBuilder(
               builder: (context, box) => _placed(widget.controller, box)),

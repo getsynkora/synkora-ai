@@ -114,6 +114,7 @@ void main() {
         ),
       ]),
       home: SynkoraChatWidget(
+          showHome: false,
           controller: controller,
           widgetKey: 'wk_test',
           baseUrl: 'https://example.test',
@@ -261,6 +262,7 @@ void main() {
     // the app's first screen is up; the chat opens as a screen of its own
     nav.currentState!.push(MaterialPageRoute<void>(
         builder: (_) => SynkoraChatWidget(
+            showHome: false,
             controller: controller,
             widgetKey: 'wk_test',
             baseUrl: 'https://example.test',

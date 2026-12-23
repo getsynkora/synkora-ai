@@ -92,7 +92,7 @@ dependencies = [
     # Document Processing & Image Extraction
     "pymupdf>=1.24.0,<2.0.0",
     "python-docx>=1.1.0,<2.0.0",
-    "pypdf>=6.21.4,<7.0.0",  # PYSEC-2026-4153..4160, CVE-2026-113786..119209
+    "pypdf>=7.2.0,<8.0.0",  # PYSEC-2026-4153..4160, CVE-2026-113786..119209, CVE-2026-150312
     "pillow>=13.0.0,<14.0.0",  # CVE-2026-112390..112406, 96636..96644, 114501
     "python-magic>=0.4.27,<1.0.0",
     # Database Connectors — all native async

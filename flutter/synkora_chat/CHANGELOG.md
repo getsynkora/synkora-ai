@@ -1,3 +1,39 @@
+## 1.22.0
+
+The assistant layout now needs no code in your app beyond the widget and its
+page list; the way back from a page takes one observer.
+
+- **Changed:** the assistant layout opens on its home screen without being
+  asked: the greeting, the starter questions as tiles, the help search over
+  the topics and the Home / Messages tabs. `home:` is now only for adding the
+  user's recent items or changing the colour. `showHome: false` keeps the
+  plain start screen.
+- **Changed:** the assistant layout opens on that screen instead of the last
+  conversation, which stays under Messages. Before, this needed
+  `startWithNewChat: true`. To open on the last conversation, pass
+  `startWithNewChat: false` (on your `SynkoraChatController`, or on the widget
+  when it builds the controller). The classic layout is unchanged.
+- **New:** the chat opens a linked page itself. Without `onLinkTap`, tapping a
+  page button pushes the route named like the page's path on your app's
+  navigator, on top of the chat, so Back returns to the conversation. A page
+  whose route has another name or needs arguments says so:
+  `SitePage(path: '/trips/{id}', title: 'Trip', route: (ids) =>
+  SiteRoute('/trip', arguments: {'tripId': ids['id']}))`. With `onLinkTap`
+  your app opens links as before.
+- **New:** the chat places its own way back. Give your navigator a
+  `SynkoraChatRouteObserver` and the chat
+  `returnButton: SynkoraChatReturn(observer: ...)`: on a page an answer
+  opened, the floating button appears without your app placing it. It shows
+  on that page and above its sheets, stays away from any other screen the
+  user moves on to, and goes once the user is back in the chat. Keep it off a
+  sheet or screen by route name with `hideOnRoutes: {'card_entry'}`. Without
+  `returnButton` there is no button. An app that places
+  `SynkoraChatReturnButton` itself keeps its own; the chat then adds none.
+- **New:** `example/lib/host_app.dart`, a complete host app, and the README
+  section "Add the chat to your app" with every step.
+- **Fixed:** a widget told to use the assistant layout with `layout:` now
+  sends its page list even when the widget's own settings say classic.
+
 ## 1.21.0
 
 - **New:** the chat's own text (buttons, labels, the home screen, rating, the
