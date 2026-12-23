@@ -216,6 +216,8 @@ _REPLY_EVENT_TYPES = frozenset(
         "vehicle_map",
     }
 )
+# Kept with a saved chart so a reopened conversation shows it as it first appeared
+_DISPLAY_CHART_KEYS = ("summary", "label_title", "label_format", "prefix", "suffix", "view")
 _EVENT_TYPE = re.compile(r'^data: \{"type": "([a-z_]+)"')
 
 
@@ -3338,6 +3340,8 @@ class ChatStreamService:
                                 "data": chart.get("data") or event.get("chart_data") or {},
                                 "config": chart.get("config") or event.get("chart_config") or {},
                                 "table_data": chart.get("table_data"),
+                                # what a tool's own display adds (tool_display); absent on other charts
+                                **{key: chart[key] for key in _DISPLAY_CHART_KEYS if chart.get(key)},
                             }
                         )
                         chart_payload = {k: v for k, v in event.items() if k != "type"}

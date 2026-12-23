@@ -71,10 +71,11 @@
   }
 
   // ─── Languages ───────────────────────────────────────────────────────────────
-  // English and German are built in. Pass `locale` to init() (e.g. "de", "de-AT"),
-  // or leave it out to follow <html lang> and then the browser language. To add a
-  // language or reword some text, pass `strings`; anything missing is English:
-  //   SynkoraWidget.init({ ..., locale: "fr", strings: { fr: { send: "Envoyer" } } })
+  // English, German and French are built in. Pass `locale` to init() (e.g. "de",
+  // "fr-CA"), or leave it out to follow <html lang> and then the browser language. To
+  // add a language or reword some text, pass `strings`; anything missing is English:
+  //   SynkoraWidget.init({ ..., locale: "es", strings: { es: { send: "Enviar" } } })
+  // In French a no-break space (\u00a0) comes before ? ! and : so they never start a line.
 
   var STRINGS = {
     en: {
@@ -184,7 +185,11 @@
       "rejected": "✗ Rejected.",
       "request_failed": "Request failed.",
       "handoff_connected": "Connected to support. A human agent will respond shortly.",
-      "handoff_ended": "Support session ended. You are now chatting with the AI assistant again."
+      "handoff_ended": "Support session ended. You are now chatting with the AI assistant again.",
+      "chart_show_table": "Show as table",
+      "chart_show_chart": "Show as chart",
+      "chart_show_all": "Show all {n} rows",
+      "chart_show_fewer": "Show fewer rows"
     },
     de: {
       "open_chat": "Chat öffnen",
@@ -293,7 +298,124 @@
       "rejected": "✗ Abgelehnt.",
       "request_failed": "Anfrage fehlgeschlagen.",
       "handoff_connected": "Mit dem Support verbunden. Ein Mitarbeiter antwortet in Kürze.",
-      "handoff_ended": "Support-Sitzung beendet. Sie chatten jetzt wieder mit dem KI-Assistenten."
+      "handoff_ended": "Support-Sitzung beendet. Sie chatten jetzt wieder mit dem KI-Assistenten.",
+      "chart_show_table": "Als Tabelle anzeigen",
+      "chart_show_chart": "Als Diagramm anzeigen",
+      "chart_show_all": "Alle {n} Zeilen anzeigen",
+      "chart_show_fewer": "Weniger Zeilen anzeigen"
+    },
+    fr: {
+      "open_chat": "Ouvrir la discussion",
+      "close_chat": "Fermer la discussion",
+      "close": "Fermer",
+      "back": "Retour",
+      "more_options": "Plus d'options",
+      "dismiss": "Ignorer",
+      "clear_page_context": "Retirer le contexte de la page",
+      "page_context": "Contexte de la page",
+      "default_agent_name": "Assistant IA",
+      "message_placeholder": "Message…",
+      "message_label": "Message",
+      "attach_file": "Joindre un fichier",
+      "voice_input": "Saisie vocale",
+      "stop_recording": "Arrêter l'enregistrement",
+      "send": "Envoyer",
+      "greeting": "Bonjour 👋",
+      "greeting_sub": "Comment pouvons-nous vous aider\u00a0?",
+      "ai_title": "Demander à l'IA",
+      "ai_greeting": "Comment puis-je vous aider\u00a0?",
+      "ai_greeting_named": "Bonjour {name}, comment puis-je vous aider\u00a0?",
+      "ai_subtitle": "Demandez comment faire quelque chose et je vous guiderai pas à pas.",
+      "ai_widen": "Élargir le panneau",
+      "ai_cancel": "Annuler",
+      "ai_confirmed": "Confirmé",
+      "ai_cancelled": "Annulé",
+      "ai_step_done": "Terminé",
+      "ai_step_failed": "Échec",
+      "ai_narrow": "Réduire le panneau",
+      "ai_topics": "Sujets",
+      "ai_more_topics": "Plus de sujets",
+      "ai_show_as_chip": "Afficher en pastille",
+      "ai_pin_topic": "Afficher {label} en pastille",
+      "ai_guides": "{n} guides",
+      "ai_guide": "1 guide",
+      "ai_context": "Contexte\u00a0:",
+      "ai_remove_context": "Demander sans cette page",
+      "ai_add_context": "Ajouter le contexte\u00a0: {label}",
+      "ai_ask_about": "Question sur {title}…",
+      "ai_rows": "{n} lignes",
+      "ai_row": "1 ligne",
+      "ai_message": "Message",
+      "ai_draft_hint": "Modifiez le texte ici avant de l'envoyer.",
+      "ai_draft_sent": "Envoyé tel qu'écrit ci-dessus.",
+      "ai_step_running": "En cours",
+      "ai_working": "En cours\u00a0: étape {n} sur {total}",
+      "ai_today": "Aujourd'hui",
+      "ai_earlier": "Plus tôt",
+      "ai_no_chats": "Aucune discussion pour l'instant. Posez une question et elle sera conservée ici.",
+      "ai_delete_chat": "Supprimer la discussion\u00a0: {title}",
+      "ai_close_chats": "Fermer les discussions récentes",
+      "send_us_a_message": "Envoyez-nous un message",
+      "powered_by_ai": "Propulsé par l'IA",
+      "powered_by_prefix": "Propulsé par ",
+      "status_online": "En ligne",
+      "new_chat": "Nouvelle discussion",
+      "recent_chats": "Discussions récentes",
+      "expand_window": "Agrandir la fenêtre",
+      "collapse_window": "Réduire la fenêtre",
+      "download_transcript": "Télécharger la transcription",
+      "end_chat": "Terminer la discussion",
+      "copy": "Copier",
+      "copied": "Copié\u00a0!",
+      "show_image": "Afficher l'image",
+      "failed": "Échec",
+      "transcript_title": "Conversation avec {agent}",
+      "you": "Vous",
+      "support": "Assistance",
+      "recent_conversations": "Conversations récentes",
+      "view_all": "Tout afficher",
+      "no_previous_conversations": "Aucune conversation pour l'instant.",
+      "just_now": "À l'instant",
+      "steps": "{n} étapes",
+      "minutes_ago": "il y a {n} min",
+      "hours_ago": "il y a {n} h",
+      "days_ago": "il y a {n} j",
+      "conversation": "Conversation",
+      "privacy_text_default": "En poursuivant cette discussion, vous acceptez notre",
+      "privacy_policy": "Politique de confidentialité",
+      "suggestions": "Suggestions",
+      "chat_ended": "Discussion terminée",
+      "conversation_ended": "Cette conversation est terminée",
+      "history_saved": "L'historique de votre discussion est conservé ci-dessus.",
+      "start_new_conversation": "Démarrer une nouvelle conversation",
+      "remove": "Retirer",
+      "mic_blocked_mac": "Autoriser le micro\u00a0: Réglages Système → Confidentialité → Microphone → activez votre navigateur",
+      "mic_blocked": "Microphone bloqué — vérifiez les autorisations du navigateur ou du système",
+      "voice_note": "Note vocale · {time}",
+      "investigating": "Analyse en cours...",
+      "using_tool": "Utilisation de {tool}…",
+      "probe_time": "Besoin d'aide\u00a0? Je suis là pour vous aider.",
+      "probe_scroll": "Vous explorez la page — puis-je répondre à vos questions\u00a0?",
+      "probe_form": "Bloqué sur le formulaire\u00a0? Je peux vous aider à le remplir.",
+      "pioneer_title": "Vous avez lancé une investigation\u00a0!",
+      "pioneer_body_one": "Votre dernière question était assez complexe pour que l'IA utilise {n} outil pour y répondre. Cela aide peut-être déjà d'autres personnes.",
+      "pioneer_body_many": "Votre dernière question était assez complexe pour que l'IA utilise {n} outils pour y répondre. Cela aide peut-être déjà d'autres personnes.",
+      "error_generic": "Désolé, une erreur s'est produite. Veuillez réessayer.",
+      "error_default": "Une erreur s'est produite.",
+      "notification_replied": "{agent} a répondu",
+      "answer_ready": "Votre réponse est prête.",
+      "approval_required": "Approbation requise\u00a0: ",
+      "approve": "Approuver",
+      "reject": "Refuser",
+      "approved": "✓ Approuvé — l'action va se poursuivre.",
+      "rejected": "✗ Refusé.",
+      "request_failed": "La requête a échoué.",
+      "handoff_connected": "Connecté à l'assistance. Un conseiller vous répondra sous peu.",
+      "handoff_ended": "Session d'assistance terminée. Vous discutez de nouveau avec l'assistant IA.",
+      "chart_show_table": "Afficher en tableau",
+      "chart_show_chart": "Afficher en graphique",
+      "chart_show_all": "Afficher les {n} lignes",
+      "chart_show_fewer": "Afficher moins de lignes"
     }
   };
 
@@ -926,6 +1048,77 @@
       font-size: 12px; overflow-x: auto; white-space: pre; line-height: 1.6;
     }
     .snkr-bubble pre code { background: none; padding: 0; color: inherit; font-size: inherit; }
+    /* ── Charts: a headline figure, bars or a line, and the same figures as a table ──
+       Colours come from the widget's own theme: the assistant layout's accents
+       (--snkr-chart-*), otherwise the primary colour. */
+    .snkr-chart { margin-top: 12px; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+    /* an answer with a chart takes the full width, however short its text */
+    .snkr-row-inner:has(.snkr-has-chart), .snkr-ai-col:has(> .snkr-has-chart) { width: 100%; min-width: 0; }
+    .snkr-bubble.snkr-has-chart { flex: 1 1 auto; align-self: stretch; min-width: 0; box-sizing: border-box; }
+    .snkr-chart [hidden] { display: none !important; }
+    .snkr-chart-stat, .snkr-chart-card {
+      position: relative; background: #fff; border: 1px solid var(--ai-border, #E2E8F0); border-radius: 10px; overflow: hidden;
+    }
+    .snkr-chart-stat { padding: 12px 14px 12px 17px; }
+    .snkr-chart-stat::before {
+      content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 3px;
+      background: var(--snkr-chart-edge, var(--snkr-c, #79dfbc));
+    }
+    .snkr-chart-stat-value { font-size: 24px; line-height: 30px; font-weight: 700; color: var(--ai-ink, #0F172A); font-variant-numeric: tabular-nums; }
+    .snkr-chart-stat-label { font-size: 13px; line-height: 18px; font-weight: 500; color: var(--ai-body, #334155); }
+    .snkr-chart-stat-note { margin-top: 2px; font-size: 12px; line-height: 16px; color: var(--ai-muted, #64748B); }
+    .snkr-chart-card { padding: 12px 12px 10px; }
+    .snkr-chart-title { margin-bottom: 10px; font-size: 12px; line-height: 16px; font-weight: 600; color: var(--ai-ink, #0F172A); }
+    .snkr-chart-legend { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-bottom: 8px; font-size: 11px; color: var(--ai-muted, #64748B); }
+    .snkr-chart-key { display: inline-flex; align-items: center; gap: 5px; }
+    .snkr-chart-dot { display: inline-block; flex: none; width: 8px; height: 8px; border-radius: 50%; }
+    .snkr-chart-body { display: flex; gap: 6px; height: 150px; margin-right: 10px; padding-top: 6px; }
+    .snkr-chart-y { position: relative; flex: none; width: 34px; font-size: 10px; line-height: 12px; color: var(--ai-subtle, #94A3B8); font-variant-numeric: tabular-nums; }
+    .snkr-chart-y span { position: absolute; right: 0; transform: translateY(50%); white-space: nowrap; }
+    .snkr-chart-area { position: relative; flex: 1; min-width: 0; }
+    .snkr-chart-line { position: absolute; left: 0; right: 0; border-top: 1px dashed var(--ai-border, #E2E8F0); }
+    .snkr-chart-svg { position: absolute; left: 0; top: 0; width: 100%; height: 100%; overflow: visible; }
+    .snkr-chart-stroke { fill: none; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+    .snkr-chart-fill { stroke: none; opacity: 0.14; }
+    .snkr-chart-cols { position: absolute; left: 0; top: 0; right: 0; bottom: 0; display: flex; align-items: flex-end; }
+    .snkr-chart-col { flex: 1; min-width: 0; height: 100%; display: flex; align-items: flex-end; justify-content: center; gap: 1px; }
+    .snkr-chart-col:hover { background: rgba(15, 23, 42, 0.04); }
+    /* a column's bars share about three quarters of it; --snkr-chart-n is the number of series */
+    .snkr-chart-bar { flex: none; width: calc(76% / var(--snkr-chart-n, 1)); max-width: 28px; border-radius: 3px 3px 0 0; transition: opacity 0.15s; }
+    .snkr-chart-cols.dense .snkr-chart-bar { width: calc(100% / var(--snkr-chart-n, 1)); border-radius: 0; }
+    .snkr-chart-cols:hover .snkr-chart-bar { opacity: 0.45; }
+    .snkr-chart-cols .snkr-chart-col:hover .snkr-chart-bar { opacity: 1; }
+    .snkr-chart-bar.s0 { background: var(--snkr-chart-b1, var(--snkr-c, #79dfbc)); }
+    .snkr-chart-dot.s0 { background: var(--snkr-chart-c1, var(--snkr-c, #79dfbc)); }
+    .snkr-chart-bar.s1, .snkr-chart-dot.s1 { background: var(--snkr-chart-c2, var(--snkr-cd, #2d8b69)); }
+    .snkr-chart-bar.s2, .snkr-chart-dot.s2 { background: var(--snkr-chart-c3, #94A3B8); }
+    .snkr-chart-bar.s3, .snkr-chart-dot.s3 { background: var(--snkr-chart-c4, #CBD5E1); }
+    .snkr-chart-stroke.s0 { stroke: var(--snkr-chart-c1, var(--snkr-c, #79dfbc)); }
+    .snkr-chart-stroke.s1 { stroke: var(--snkr-chart-c2, var(--snkr-cd, #2d8b69)); }
+    .snkr-chart-stroke.s2 { stroke: var(--snkr-chart-c3, #94A3B8); }
+    .snkr-chart-stroke.s3 { stroke: var(--snkr-chart-c4, #CBD5E1); }
+    .snkr-chart-fill.s0 { fill: var(--snkr-chart-c1, var(--snkr-c, #79dfbc)); }
+    .snkr-chart-tip {
+      position: absolute; top: 0; z-index: 2; transform: translate(-50%, -6px); pointer-events: none;
+      padding: 6px 8px; background: #fff; border: 1px solid var(--ai-border, #E2E8F0); border-radius: 8px;
+      box-shadow: 0 6px 16px rgba(15, 23, 42, 0.12); font-size: 11px; line-height: 16px; white-space: nowrap; color: var(--ai-body, #334155);
+    }
+    .snkr-chart-tip-label { font-weight: 600; color: var(--ai-ink, #0F172A); }
+    .snkr-chart-tip-row { display: flex; align-items: center; gap: 5px; }
+    .snkr-chart-x { display: flex; height: 16px; margin: 4px 10px 0 40px; font-size: 10px; line-height: 16px; color: var(--ai-subtle, #94A3B8); }
+    .snkr-chart-xl { position: relative; flex: 1; min-width: 0; }
+    .snkr-chart-xl span { position: absolute; left: 50%; transform: translateX(-50%); white-space: nowrap; }
+    /* the table sits in the chart's card, without a frame of its own */
+    .snkr-bubble .snkr-chart-card .snkr-table-wrap.snkr-chart-table { margin: 0 -12px -10px !important; border: 0 !important; border-radius: 0 !important; }
+    .snkr-chart-title + .snkr-chart-table { border-top: 1px solid var(--ai-border, #E2E8F0) !important; }
+    .snkr-chart-table:not(.all) tr.snkr-chart-more { display: none; }
+    .snkr-chart-rows, .snkr-chart-toggle {
+      background: none; border: 0; cursor: pointer; font: inherit; font-size: 12px; line-height: 16px; font-weight: 600;
+      color: var(--snkr-chart-c1, var(--snkr-cd, #2d8b69));
+    }
+    .snkr-chart-rows { display: block; width: 100%; padding: 8px; border-top: 1px solid var(--ai-border, #E2E8F0); text-align: center; }
+    .snkr-chart-toggle { align-self: flex-start; padding: 0 2px; }
+    .snkr-chart-rows:hover, .snkr-chart-toggle:hover { text-decoration: underline; }
     .snkr-table-wrap { overflow-x: auto; margin: 8px 0; border-radius: 8px; border: 1px solid #E2E8F0; }
     .snkr-bubble table { border-collapse: collapse; width: 100%; font-size: 13px; }
     .snkr-bubble th, .snkr-bubble td { border-bottom: 1px solid #E2E8F0; padding: 7px 11px; text-align: left; white-space: nowrap; }
@@ -2656,13 +2849,14 @@
       // Store the raw message text, never rendered HTML: anything on the host page can write
       // to its localStorage, so history is re-rendered through the safe renderer on restore.
       var raw = bubble._snkrRaw || { text: bubble.innerText || bubble.textContent || "", fmt: "text" };
-      if (!raw.text) return;
+      if (!raw.text && !bubble._snkrCharts) return;
       var entry = {
         role: row.classList.contains("user") ? "user" : "agent",
         text: String(raw.text),
         fmt: raw.fmt === "md" ? "md" : "text",
       };
       if (raw.op) entry.op = true;
+      if (bubble._snkrCharts) entry.charts = bubble._snkrCharts;
       messages.push(entry);
     });
     if (messages.length === 0) return;
@@ -2719,7 +2913,10 @@
       // Entries saved by older versions hold rendered HTML only; those are dropped, not injected.
       if (!m || typeof m.text !== "string") return;
       var isUser = m.role === "user";
-      self._fillBubble(self._row(isUser ? "user" : "agent"), m.text, !isUser && m.fmt === "md" ? "md" : "text", !isUser && !!m.op);
+      var bubble = self._row(isUser ? "user" : "agent");
+      self._fillBubble(bubble, m.text, !isUser && m.fmt === "md" ? "md" : "text", !isUser && !!m.op);
+      // charts come back through the same checks as a fresh one: this storage is not trusted
+      if (!isUser && Array.isArray(m.charts)) self._addCharts(bubble, m.charts);
     });
     this._showChat();
     this._scroll();
@@ -2743,6 +2940,7 @@
         var bubble = self._row(isUser ? "user" : "agent");
         self._fillBubble(bubble, m.content, isUser ? "text" : "md", false);
         if (isUser) self._userContext(bubble, m.context);
+        else self._addCharts(bubble, m.charts);
       }
     });
   };
@@ -4012,6 +4210,12 @@
     this._host.style.setProperty("--snkr-ai-grad", "linear-gradient(135deg," + accents.join(",") + ")");
     this._host.style.setProperty("--snkr-ai-line", "linear-gradient(90deg," + accents.join(",") + ")");
     this._host.style.setProperty("--snkr-ai-2", accents[1]);
+    // charts take the same accents: the first series as a gradient bar, the others one accent each
+    this._host.style.setProperty("--snkr-chart-edge", "linear-gradient(180deg," + accents.join(",") + ")");
+    this._host.style.setProperty("--snkr-chart-b1", "linear-gradient(180deg," + accents[1] + "," + accents[0] + ")");
+    [1, 3, 0, 4].forEach(function (accent, order) {
+      self._host.style.setProperty("--snkr-chart-c" + (order + 1), accents[accent % accents.length]);
+    });
 
     // Header: mark, name, badge, then new chat, widen and close
     sh.getElementById("snkr-avatar").innerHTML = this._mark();
@@ -4752,6 +4956,354 @@
     return true;
   };
 
+  // ── Charts ───────────────────────────────────────────────────────────────────
+  // What a chart event, a saved conversation or this browser's own history says about a chart,
+  // as { title, type, labelTitle, labels, series, prefix, suffix, view, summary }; null unless it
+  // is labels with numeric series. Everything drawn passes through here and is set as text.
+  var CHART_MAX_POINTS = 366, CHART_MAX_SERIES = 4, CHART_ROWS = 8, CHART_X_LABELS = 6;
+
+  function chartText(value, limit) {
+    return typeof value === "string" || typeof value === "number" ? String(value).slice(0, limit) : "";
+  }
+
+  function normChart(raw) {
+    if (!raw || typeof raw !== "object") return null;
+    var c = raw.chart && typeof raw.chart === "object" ? raw.chart : raw;
+    var data = c.data || c.chart_data;
+    if (!data || !Array.isArray(data.labels) || !Array.isArray(data.datasets)) return null;
+    var labels = data.labels.slice(0, CHART_MAX_POINTS).map(function (label) { return chartText(label, 60); });
+    var series = [];
+    data.datasets.slice(0, CHART_MAX_SERIES).forEach(function (set, index) {
+      if (!set || !Array.isArray(set.data)) return;
+      var values = labels.map(function (_, at) {
+        var value = set.data[at];
+        return typeof value === "number" && isFinite(value) ? value : null;
+      });
+      if (values.some(function (value) { return value !== null; })) {
+        series.push({ name: chartText(set.label, 60) || "Series " + (index + 1), values: values });
+      }
+    });
+    if (!labels.length || !series.length) return null;
+    var kind = String(c.chart_type || c.type || "");
+    var stat = c.summary && typeof c.summary === "object" ? c.summary : null;
+    // a number is shown in the reader's number format, text as it is
+    var figure = stat && typeof stat.value === "number" && isFinite(stat.value) ? stat.value : stat ? chartText(stat.value, 40) : "";
+    var summary = figure !== "" && chartText(stat.label, 120)
+      ? { value: figure, label: chartText(stat.label, 120),
+          detail: chartText(stat.detail, 160), period: chartText(stat.period, 160) }
+      : null;
+    var dates = c.label_format === "day" || c.label_format === "month" ? c.label_format : "";
+    if (dates && !labels.every(function (label) { return chartDate(label, dates); })) dates = "";
+    return {
+      title: chartText(c.title, 120),
+      type: kind === "line" || kind === "area" ? "line" : "bar",
+      labelTitle: chartText(c.label_title, 60),
+      labels: labels,
+      labelFormat: dates,
+      series: series,
+      prefix: typeof c.prefix === "string" ? c.prefix.slice(0, 12) : "",
+      suffix: typeof c.suffix === "string" ? c.suffix.slice(0, 12) : "",
+      view: c.view === "table" ? "table" : "chart",
+      summary: summary,
+    };
+  }
+
+  // The day ("2026-11-03") or month ("2026-11") a label names, or null
+  function chartDate(label, format) {
+    var parts = (format === "month" ? /^(\d{4})-(\d{2})$/ : /^(\d{4})-(\d{2})-(\d{2})$/).exec(label);
+    if (!parts) return null;
+    var date = new Date(Date.UTC(+parts[1], +parts[2] - 1, parts[3] ? +parts[3] : 1));
+    return date.getUTCMonth() === +parts[2] - 1 ? date : null;
+  }
+
+  // normChart's own output in the shape normChart reads, for this browser's history
+  function chartForHistory(chart) {
+    return {
+      title: chart.title, chart_type: chart.type, label_title: chart.labelTitle, label_format: chart.labelFormat,
+      data: { labels: chart.labels, datasets: chart.series.map(function (s) { return { label: s.name, data: s.values }; }) },
+      prefix: chart.prefix, suffix: chart.suffix, view: chart.view, summary: chart.summary,
+    };
+  }
+
+  // The top of the value axis and its step: 1, 2, 2.5 or 5 times a power of ten, four steps or fewer
+  function chartScale(max) {
+    if (!(max > 0)) return { top: 1, step: 1 };
+    var rough = max / 4;
+    var power = Math.pow(10, Math.floor(Math.log(rough) / Math.LN10));
+    var step = [1, 2, 2.5, 5, 10].map(function (m) { return m * power; })
+      .filter(function (s) { return s >= rough; })[0] || 10 * power;
+    return { top: step * Math.ceil(max / step), step: step };
+  }
+
+  function chartEl(tag, className, text) {
+    var node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined) node.textContent = text;
+    return node;
+  }
+
+  Widget.prototype._chartNumber = function (value, chart, compact) {
+    if (value === null) return "–";
+    var text;
+    try {
+      text = new Intl.NumberFormat(this._localeTag || undefined, compact
+        ? { notation: "compact", maximumFractionDigits: 1 }
+        : { maximumFractionDigits: 2 }).format(value);
+    } catch (_) { text = String(Math.round(value * 100) / 100); }
+    return chart.prefix + text + chart.suffix;
+  };
+
+  Widget.prototype._chartDates = function (dates, options) {
+    options.timeZone = "UTC";
+    var formatter = new Intl.DateTimeFormat(this._localeTag || undefined, options);
+    return dates.map(function (date) { return formatter.format(date); });
+  };
+
+  // Labels that are days or months, in the reader's date format: short under the chart, in full elsewhere
+  Widget.prototype._chartLabels = function (chart) {
+    var plain = { axis: chart.labels, full: chart.labels };
+    if (!chart.labelFormat) return plain;
+    var dates = chart.labels.map(function (label) { return chartDate(label, chart.labelFormat); });
+    var years = dates[0].getUTCFullYear() !== dates[dates.length - 1].getUTCFullYear();
+    try {
+      if (chart.labelFormat === "month") {
+        return { axis: this._chartDates(dates, { month: "short", year: "2-digit" }),
+                 full: this._chartDates(dates, { month: "long", year: "numeric" }) };
+      }
+      return { axis: this._chartDates(dates, years ? { day: "numeric", month: "short", year: "2-digit" } : { day: "numeric", month: "short" }),
+               full: this._chartDates(dates, { day: "numeric", month: "short", year: "numeric" }) };
+    } catch (_) { return plain; }
+  };
+
+  // A period written as "2026-11-01/2026-11-30" is shown in the reader's date format
+  Widget.prototype._chartPeriod = function (text) {
+    var parts = /^(\d{4}-\d{2}-\d{2})\/(\d{4}-\d{2}-\d{2})$/.exec(text);
+    var from = parts && chartDate(parts[1], "day"), to = parts && chartDate(parts[2], "day");
+    if (!from || !to) return text;
+    try {
+      var formatter = new Intl.DateTimeFormat(this._localeTag || undefined, { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
+      return formatter.formatRange ? formatter.formatRange(from, to) : formatter.format(from) + " – " + formatter.format(to);
+    } catch (_) { return text; }
+  };
+
+  // The headline figure, the chart or table, and the switch between the two
+  Widget.prototype._chartBlock = function (chart) {
+    var self = this;
+    var block = chartEl("div", "snkr-chart");
+    chart.shown = this._chartLabels(chart);
+    if (chart.summary) {
+      var stat = chartEl("div", "snkr-chart-stat");
+      var figure = chart.summary.value;
+      stat.appendChild(chartEl("div", "snkr-chart-stat-value", typeof figure === "number" ? this._chartNumber(figure, chart) : figure));
+      stat.appendChild(chartEl("div", "snkr-chart-stat-label", chart.summary.label));
+      if (chart.summary.detail) stat.appendChild(chartEl("div", "snkr-chart-stat-note", chart.summary.detail));
+      if (chart.summary.period) stat.appendChild(chartEl("div", "snkr-chart-stat-note", this._chartPeriod(chart.summary.period)));
+      block.appendChild(stat);
+    }
+    var card = chartEl("div", "snkr-chart-card");
+    if (chart.title) card.appendChild(chartEl("div", "snkr-chart-title", chart.title));
+    block.appendChild(card);
+
+    // Bars and lines start at zero, so a negative figure is shown in the table only
+    var drawable = chart.series.every(function (s) { return s.values.every(function (v) { return v === null || v >= 0; }); });
+    var plot = drawable ? this._chartPlot(chart) : null;
+    var table = this._chartTable(chart);
+    card.appendChild(table);
+    if (!plot) return block;
+    card.insertBefore(plot, table);
+
+    var toggle = chartEl("button", "snkr-chart-toggle");
+    toggle.type = "button";
+    var show = function (view) {
+      plot.hidden = view !== "chart";
+      table.hidden = view === "chart";
+      toggle.textContent = self._t(view === "chart" ? "chart_show_table" : "chart_show_chart");
+      toggle._view = view;
+    };
+    toggle.addEventListener("click", function () {
+      show(toggle._view === "chart" ? "table" : "chart");
+      self._scroll();
+    });
+    show(chart.view);
+    block.appendChild(toggle);
+    return block;
+  };
+
+  Widget.prototype._chartPlot = function (chart) {
+    var self = this;
+    var count = chart.labels.length;
+    var max = 0;
+    chart.series.forEach(function (s) { s.values.forEach(function (v) { if (v > max) max = v; }); });
+    var scale = chartScale(max);
+    var height = function (value) { return (value === null ? 0 : value / scale.top * 100); };
+
+    var plot = chartEl("div", "snkr-chart-plot");
+    plot.setAttribute("role", "img");
+    plot.setAttribute("aria-label", chart.title || chart.series[0].name);
+
+    if (chart.series.length > 1) {
+      var legend = chartEl("div", "snkr-chart-legend");
+      chart.series.forEach(function (s, index) {
+        var item = chartEl("span", "snkr-chart-key");
+        item.appendChild(chartEl("i", "snkr-chart-dot s" + index));
+        item.appendChild(chartEl("span", "", s.name));
+        legend.appendChild(item);
+      });
+      plot.appendChild(legend);
+    }
+
+    var body = chartEl("div", "snkr-chart-body");
+    var axis = chartEl("div", "snkr-chart-y");
+    var area = chartEl("div", "snkr-chart-area");
+    for (var tick = scale.top; tick >= -scale.step / 2; tick -= scale.step) {
+      var at = Math.max(tick, 0);
+      var mark = chartEl("span", "", this._chartNumber(at, chart, true));
+      mark.style.bottom = height(at) + "%";
+      axis.appendChild(mark);
+      var line = chartEl("div", "snkr-chart-line");
+      line.style.bottom = height(at) + "%";
+      area.appendChild(line);
+    }
+
+    if (chart.type === "line") {
+      var NS = "http://www.w3.org/2000/svg";
+      var svg = document.createElementNS(NS, "svg");
+      svg.setAttribute("viewBox", "0 0 100 100");
+      svg.setAttribute("preserveAspectRatio", "none");
+      svg.setAttribute("class", "snkr-chart-svg");
+      chart.series.forEach(function (s, index) {
+        var path = "", fill = "", open = false, startX = 0, lastX = 0;
+        s.values.forEach(function (value, i) {
+          var x = (i + 0.5) / count * 100;
+          if (value === null) {
+            if (open) fill += "L" + lastX + " 100 L" + startX + " 100 Z ";
+            open = false;
+            return;
+          }
+          var point = x + " " + (100 - height(value));
+          path += (open ? "L" : "M") + point + " ";
+          fill += (open ? "L" : "M") + point + " ";
+          if (!open) startX = x;
+          open = true;
+          lastX = x;
+        });
+        if (open) fill += "L" + lastX + " 100 L" + startX + " 100 Z";
+        if (chart.series.length === 1) {
+          var under = document.createElementNS(NS, "path");
+          under.setAttribute("d", fill);
+          under.setAttribute("class", "snkr-chart-fill s" + index);
+          svg.appendChild(under);
+        }
+        var stroke = document.createElementNS(NS, "path");
+        stroke.setAttribute("d", path);
+        stroke.setAttribute("class", "snkr-chart-stroke s" + index);
+        stroke.setAttribute("vector-effect", "non-scaling-stroke");
+        svg.appendChild(stroke);
+      });
+      area.appendChild(svg);
+    }
+
+    var cols = chartEl("div", "snkr-chart-cols" + (count > 40 ? " dense" : ""));
+    cols.style.setProperty("--snkr-chart-n", String(chart.series.length));
+    var tip = chartEl("div", "snkr-chart-tip");
+    tip.hidden = true;
+    var point = function (index) {
+      while (tip.firstChild) tip.removeChild(tip.firstChild);
+      tip.appendChild(chartEl("div", "snkr-chart-tip-label", chart.shown.full[index]));
+      chart.series.forEach(function (s, order) {
+        var row = chartEl("div", "snkr-chart-tip-row");
+        row.appendChild(chartEl("i", "snkr-chart-dot s" + order));
+        row.appendChild(chartEl("span", "", s.name + ": "));
+        row.appendChild(chartEl("b", "", self._chartNumber(s.values[index], chart)));
+        tip.appendChild(row);
+      });
+      // keep the note inside the plot at either end
+      var middle = (index + 0.5) / count * 100;
+      tip.style.left = Math.min(Math.max(middle, 22), 78) + "%";
+      tip.hidden = false;
+    };
+    chart.labels.forEach(function (_, index) {
+      var col = chartEl("div", "snkr-chart-col");
+      if (chart.type === "bar") {
+        chart.series.forEach(function (s, order) {
+          var bar = chartEl("div", "snkr-chart-bar s" + order);
+          bar.style.height = height(s.values[index]) + "%";
+          col.appendChild(bar);
+        });
+      }
+      col.addEventListener("mouseenter", function () { point(index); });
+      col.addEventListener("click", function () { point(index); });
+      cols.appendChild(col);
+    });
+    cols.addEventListener("mouseleave", function () { tip.hidden = true; });
+    area.appendChild(cols);
+    area.appendChild(tip);
+    body.appendChild(axis);
+    body.appendChild(area);
+    plot.appendChild(body);
+
+    // a few evenly spaced labels, so they stay readable however many points there are
+    var names = chartEl("div", "snkr-chart-x");
+    // as many as fit side by side in a narrow panel, going by the longest of them
+    var longest = chart.shown.axis.reduce(function (most, label) { return Math.max(most, label.length); }, 1);
+    var fit = Math.max(2, Math.min(CHART_X_LABELS, Math.floor(220 / (longest * 5.5 + 10))));
+    var every = Math.ceil(count / fit);
+    chart.shown.axis.forEach(function (label, index) {
+      var cell = chartEl("div", "snkr-chart-xl");
+      if (index % every === 0) cell.appendChild(chartEl("span", "", label));
+      names.appendChild(cell);
+    });
+    plot.appendChild(names);
+    return plot;
+  };
+
+  Widget.prototype._chartTable = function (chart) {
+    var self = this;
+    var wrap = chartEl("div", "snkr-table-wrap snkr-chart-table");
+    var table = chartEl("table");
+    var head = chartEl("tr");
+    head.appendChild(chartEl("th", "", chart.labelTitle));
+    chart.series.forEach(function (s) { head.appendChild(chartEl("th", "snkr-tb-right", s.name)); });
+    var thead = chartEl("thead");
+    thead.appendChild(head);
+    table.appendChild(thead);
+    var tbody = chartEl("tbody");
+    chart.shown.full.forEach(function (label, index) {
+      var row = chartEl("tr");
+      if (index >= CHART_ROWS) row.className = "snkr-chart-more";
+      row.appendChild(chartEl("td", "snkr-tb-first", label));
+      chart.series.forEach(function (s) {
+        row.appendChild(chartEl("td", "snkr-tb-right", self._chartNumber(s.values[index], chart)));
+      });
+      tbody.appendChild(row);
+    });
+    table.appendChild(tbody);
+    wrap.appendChild(table);
+    if (chart.labels.length > CHART_ROWS) {
+      var more = chartEl("button", "snkr-chart-rows");
+      more.type = "button";
+      var all = false;
+      var label = function () {
+        more.textContent = all ? self._t("chart_show_fewer") : self._t("chart_show_all", { n: chart.labels.length });
+        wrap.classList.toggle("all", all);
+      };
+      more.addEventListener("click", function () { all = !all; label(); });
+      label();
+      wrap.appendChild(more);
+    }
+    return wrap;
+  };
+
+  // Charts under an answer; they are kept on the bubble so this browser's history has them too
+  Widget.prototype._addCharts = function (bubble, charts) {
+    var self = this;
+    var shown = (charts || []).map(normChart).filter(Boolean).slice(0, 4);
+    if (!shown.length) return;
+    shown.forEach(function (chart) { bubble.appendChild(self._chartBlock(chart)); });
+    bubble.classList.add("snkr-has-chart");
+    bubble._snkrCharts = shown.map(chartForHistory);
+  };
+
   Widget.prototype._addAgent = function () {
     return this._row("agent");
   };
@@ -4986,6 +5538,9 @@
       } else {
         this._addError(msg);
       }
+    } else if (evt.type === "chart") {
+      // drawn under the answer once it is complete (see _finish)
+      (this._pendingCharts = this._pendingCharts || []).push(evt);
     } else if (evt.type === "confirmation_required") {
       // shown under the answer once it is complete (see _finish)
       this._pendingConfirmation = evt;
@@ -5015,6 +5570,15 @@
       if (this._assistant) this._decorateAnswer(this._agentBubble, true);
     }
     var answerBubble = this._agentBubble;
+    if (this._pendingCharts) {
+      // an answer that is charts only still gets its own bubble
+      if (!answerBubble && this._pendingCharts.some(normChart)) {
+        answerBubble = this._agentBubble = this._addAgent();
+        answerBubble.classList.add("snkr-ai-done", "snkr-ai-arrive");
+      }
+      if (answerBubble) this._addCharts(answerBubble, this._pendingCharts);
+      this._pendingCharts = null;
+    }
     if (this._pendingConfirmation) {
       var cardBubble = this._agentBubble;
       if (!cardBubble) {

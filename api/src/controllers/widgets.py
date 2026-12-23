@@ -617,6 +617,8 @@ async def get_widget_chat_history(
                     "context": _page_label(msg),
                     # the user's own thumbs up (1) or down (-1) on this answer, if they gave one
                     "rating": (getattr(msg, "message_metadata", None) or {}).get("user_rating"),
+                    # charts shown with this answer, so a reopened conversation shows them again
+                    "charts": (getattr(msg, "message_metadata", None) or {}).get("charts") or [],
                 }
             )
 

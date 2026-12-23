@@ -94,7 +94,7 @@ this overdue?" or "what's this user's plan?" don't need to be spelled out.
 
 ## Language
 
-English and German are built in. By default the widget follows the page's
+English, German and French are built in. By default the widget follows the page's
 `<html lang="...">`, then the visitor's browser language. Set it explicitly with
 `locale`:
 
@@ -121,8 +121,8 @@ out is English:
 SynkoraWidget.init({
   widgetId: "your-widget-id",
   apiKey: "swk_...",
-  locale: "fr",
-  strings: { fr: { send: "Envoyer", new_chat: "Nouvelle discussion" } },
+  locale: "es",
+  strings: { es: { send: "Enviar", new_chat: "Nueva conversación" } },
 });
 ```
 
