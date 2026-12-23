@@ -4,17 +4,22 @@ A tool result, from an MCP server or a built-in tool, may carry a ``display`` ob
 
     "display": {
         "title": "Trips per month",
-        "summary": {"value": "4,210", "label": "Trips", "detail": "+12% on the period before",
-                    "period": "1 Dec 2025 - 30 Nov 2026"},
+        "summary": {"value": 4210, "label": "Trips", "detail": "+12% on the period before",
+                    "period": "2025-12-01/2026-11-30"},
         "chart": {
             "type": "bar",                # or "line"
             "label_title": "Month",       # heading of the label column when shown as a table
-            "labels": ["Dec 25", "Jan 26"],
+            "labels": ["2025-12", "2026-01"],
+            "label_format": "month",      # or "day" for "2026-01-31"; leave out when labels are plain text
             "series": [{"name": "Trips", "values": [310, 402]}],
             "prefix": "", "suffix": "",   # around each figure, e.g. "%" or "EUR "
             "view": "chart"               # or "table": open as a table first
         }
     }
+
+Numbers and dates are sent as data and written out where they are read, in the reader's own format: a
+``summary.value`` that is a number, labels declared as days or months, and a ``summary.period`` of two days
+with a slash between them. Text is shown as it is.
 
 It becomes the chat's ordinary chart event, so the figures on screen are the tool's own: the model does not
 retype them. The model still receives the whole result and writes the answer around it.
@@ -42,6 +47,7 @@ _AFFIX_CHARS = 12
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]+")
 _TYPES = ("bar", "line")
 _VIEWS = ("chart", "table")
+_LABEL_FORMATS = {"day": "%Y-%m-%d", "month": "%Y-%m"}
 
 
 def _text(value: Any, limit: int) -> str:
@@ -67,12 +73,17 @@ def _number(value: Any) -> int | float | None:
     return value
 
 
-def _summary(raw: Any) -> dict[str, str] | None:
+def _summary(raw: Any) -> dict[str, Any] | None:
     if not isinstance(raw, dict):
         return None
-    value = _text(raw.get("value"), 40)
+    value: Any = raw.get("value")
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        if not math.isfinite(value):
+            return None
+    else:
+        value = _text(value, 40)
     label = _text(raw.get("label"), _TITLE_CHARS)
-    if not value or not label:
+    if value == "" or not label:
         return None
     summary = {"value": value, "label": label}
     for key in ("detail", "period"):
@@ -98,6 +109,15 @@ def chart_from_display(result: Any) -> dict[str, Any] | None:
         if not isinstance(series_raw, list) or not 0 < len(series_raw) <= MAX_SERIES:
             raise ValueError(f"series must be a list of 1 to {MAX_SERIES}")
         labels = [_text(label, _LABEL_CHARS) for label in labels_raw]
+        label_format = chart.get("label_format")
+        if label_format is not None:
+            if label_format not in _LABEL_FORMATS:
+                raise ValueError("label_format must be day or month")
+            for label in labels:
+                # strptime alone would let "2026-1-5" through
+                if len(label) != (10 if label_format == "day" else 7):
+                    raise ValueError(f"a label is not a {label_format}")
+                datetime.datetime.strptime(label, _LABEL_FORMATS[label_format])
         series: list[dict[str, Any]] = []
         for index, one in enumerate(series_raw):
             values = one.get("values") if isinstance(one, dict) else None
@@ -134,6 +154,7 @@ def chart_from_display(result: Any) -> dict[str, Any] | None:
         "table_data": table,
         "summary": _summary(display.get("summary")),
         "label_title": label_title,
+        "label_format": label_format,
         "prefix": _affix(chart.get("prefix")),
         "suffix": _affix(chart.get("suffix")),
         "view": view,

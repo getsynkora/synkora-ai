@@ -39,6 +39,42 @@ class TestChartFromDisplay:
             "period": "Dec - Nov",
         }
 
+    @pytest.mark.parametrize("value", [4210, 0, 114.75])
+    def test_a_summary_figure_stays_a_number_for_the_reader_to_format(self, value):
+        result = _result()
+        result["display"]["summary"] = {"value": value, "label": "Trips"}
+
+        assert chart_from_display(result)["summary"] == {"value": value, "label": "Trips"}
+
+    @pytest.mark.parametrize("value", [True, float("nan"), float("inf"), None, ["4,210"], ""])
+    def test_a_summary_figure_that_is_neither_a_number_nor_text_is_left_out(self, value):
+        result = _result()
+        result["display"]["summary"] = {"value": value, "label": "Trips"}
+
+        assert chart_from_display(result)["summary"] is None
+
+    def test_labels_that_are_days_or_months_say_so(self):
+        days = chart_from_display(_result(labels=["2026-11-01", "2026-11-02"], label_format="day"))
+        months = chart_from_display(_result(labels=["2025-12", "2026-01"], label_format="month"))
+        text = chart_from_display(_result())
+
+        assert (days["label_format"], months["label_format"], text["label_format"]) == ("day", "month", None)
+        assert days["data"]["labels"] == ["2026-11-01", "2026-11-02"]
+
+    @pytest.mark.parametrize(
+        "labels, label_format",
+        [
+            (["2026-11-01", "Nov 2"], "day"),
+            (["2026-02-30", "2026-03-01"], "day"),
+            (["2026-1-5", "2026-1-6"], "day"),
+            (["2026-13", "2026-01"], "month"),
+            (["2026-11-01", "2026-11-02"], "month"),
+            (["2026-11", "2026-12"], "week"),
+        ],
+    )
+    def test_labels_that_are_not_what_they_are_said_to_be_give_no_chart(self, labels, label_format):
+        assert chart_from_display(_result(labels=labels, label_format=label_format)) is None
+
     def test_summary_without_a_value_or_label_is_left_out(self):
         result = _result()
         result["display"]["summary"] = {"value": "", "label": "Trips"}

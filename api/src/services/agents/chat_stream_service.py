@@ -217,7 +217,7 @@ _REPLY_EVENT_TYPES = frozenset(
     }
 )
 # Kept with a saved chart so a reopened conversation shows it as it first appeared
-_DISPLAY_CHART_KEYS = ("summary", "label_title", "prefix", "suffix", "view")
+_DISPLAY_CHART_KEYS = ("summary", "label_title", "label_format", "prefix", "suffix", "view")
 _EVENT_TYPE = re.compile(r'^data: \{"type": "([a-z_]+)"')
 
 

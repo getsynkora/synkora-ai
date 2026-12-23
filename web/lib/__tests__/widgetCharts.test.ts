@@ -54,13 +54,20 @@ async function answer(events: unknown[], text = "Here are the figures.", options
   return { widget, shadow, block: shadow.querySelector(".snkr-chart") as HTMLElement };
 }
 
+/** A second widget in one test starts from an empty page, as a reload would. */
+function reload() {
+  document.body.innerHTML = "";
+  delete win.SynkoraWidget;
+  (0, eval)(SOURCE);
+}
+
+// Dates come with narrow and non-breaking spaces; compared here as ordinary ones
 const texts = (root: ParentNode, selector: string) =>
-  Array.from(root.querySelectorAll(selector)).map((node) => node.textContent);
+  Array.from(root.querySelectorAll(selector)).map((node) => (node.textContent || "").replace(/\s/g, " "));
 
 beforeEach(() => {
   config = { agent_name: "Muse", theme: { layout: "assistant" }, suggestion_prompts: [] };
   history = [];
-  document.body.innerHTML = "";
   document.documentElement.lang = "";
   localStorage.clear();
   vi.stubGlobal(
@@ -73,8 +80,7 @@ beforeEach(() => {
       return { ok: false, json: async () => ({}) };
     }),
   );
-  delete win.SynkoraWidget;
-  (0, eval)(SOURCE);
+  reload();
 });
 
 afterEach(() => {
@@ -190,6 +196,44 @@ describe("a chart under an answer", () => {
     expect(texts(block, "tbody tr:first-child td")).toEqual(["Dec 25", "60,7%"]);
   });
 
+  it("writes a figure, days and a period in the reader's own format", async () => {
+    const dated = {
+      title: "Umsatz pro Tag",
+      label_title: "Tag",
+      label_format: "day",
+      prefix: "€",
+      data: { labels: ["2026-11-29", "2026-11-30", "2026-12-01"], datasets: [{ label: "Umsatz", data: [1200.5, 90, 0] }] },
+      summary: { value: 12340.5, label: "Umsatz", period: "2026-11-29/2026-12-01" },
+    };
+
+    const english = (await answer([{ type: "chart", chart: dated }])).block;
+    reload();
+    const german = (await answer([{ type: "chart", chart: dated }], "Hier.", { locale: "de" })).block;
+
+    expect(texts(english, ".snkr-chart-stat > div")).toEqual(["€12,340.5", "Umsatz", "Nov 29 – Dec 1, 2026"]);
+    expect(texts(english, ".snkr-chart-xl span")).toEqual(["Nov 29", "Nov 30", "Dec 1"]);
+    expect(texts(english, "tbody tr:first-child td")).toEqual(["Nov 29, 2026", "€1,200.5"]);
+    expect(texts(german, ".snkr-chart-stat > div")).toEqual(["€12.340,5", "Umsatz", "29. Nov. – 1. Dez. 2026"]);
+    expect(texts(german, ".snkr-chart-xl span")).toEqual(["29. Nov.", "30. Nov.", "1. Dez."]);
+    expect(texts(german, "tbody tr:first-child td")).toEqual(["29. Nov. 2026", "€1.200,5"]);
+  });
+
+  it("writes months with their year, and the year on days that cross one", async () => {
+    const months = (await answer([chart({ label_format: "month", data: { labels: ["2025-12", "2026-01"], datasets: [{ label: "Trips", data: [3, 5] }] } })])).block;
+    reload();
+    const days = (await answer([chart({ label_format: "day", data: { labels: ["2025-12-31", "2026-01-01"], datasets: [{ label: "Trips", data: [3, 5] }] } })])).block;
+
+    expect(texts(months, ".snkr-chart-xl span")).toEqual(["Dec 25", "Jan 26"]);
+    expect(texts(months, "tbody td.snkr-tb-first")).toEqual(["December 2025", "January 2026"]);
+    expect(texts(days, ".snkr-chart-xl span")).toEqual(["Dec 31, 25", "Jan 1, 26"]);
+  });
+
+  it("leaves labels alone that are not the days they are said to be", async () => {
+    const { block } = await answer([chart({ label_format: "day", data: { labels: ["2026-11-01", "soon"], datasets: [{ label: "Trips", data: [3, 5] }] } })]);
+
+    expect(texts(block, ".snkr-chart-xl span")).toEqual(["2026-11-01", "soon"]);
+  });
+
   it("gives an answer that is a chart only its own bubble", async () => {
     const { shadow } = await answer([chart()], "");
 
@@ -245,5 +289,19 @@ describe("a chart in a reopened conversation", () => {
     expect(blocks.length).toBe(1);
     expect(blocks[0].querySelector(".snkr-chart-stat-value")?.textContent).toBe("57.0%");
     expect(texts(blocks[0], ".snkr-chart-xl span")).toEqual(MONTHS);
+  });
+
+  it("keeps a number and days as they are in this browser's history", async () => {
+    const dated = chart({ label_format: "day", suffix: "", data: { labels: ["2026-11-29", "2026-11-30"], datasets: [{ label: "Trips", data: [3, 5] }] }, summary: { value: 4210, label: "Trips" } });
+    const { widget, shadow } = await answer([dated]);
+    widget._saveToHistory();
+    const saved = JSON.parse(localStorage.getItem(widget._historyKey) as string);
+
+    widget._resumeConversation(saved[0]);
+
+    const block = shadow.querySelector(".snkr-chart") as HTMLElement;
+    expect(saved[0].messages[1].charts[0].summary.value).toBe(4210);
+    expect(block.querySelector(".snkr-chart-stat-value")?.textContent).toBe("4,210");
+    expect(texts(block, ".snkr-chart-xl span")).toEqual(["Nov 29", "Nov 30"]);
   });
 });

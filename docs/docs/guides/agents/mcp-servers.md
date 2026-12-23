@@ -45,15 +45,16 @@ A tool can ask the chat to draw its figures. Add a `display` object to the JSON 
   "display": {
     "title": "Trips per month",
     "summary": {
-      "value": "712",
+      "value": 712,
       "label": "Trips",
       "detail": "+12% on the three months before",
-      "period": "1 Sep - 30 Nov 2026"
+      "period": "2026-09-01/2026-11-30"
     },
     "chart": {
       "type": "bar",
       "label_title": "Month",
-      "labels": ["Sep 26", "Oct 26", "Nov 26"],
+      "labels": ["2026-09", "2026-10", "2026-11"],
+      "label_format": "month",
       "series": [{ "name": "Trips", "values": [201, 243, 268] }],
       "suffix": "",
       "view": "chart"
@@ -70,16 +71,22 @@ the answer around it, so say in the tool's description that the chart is shown f
 |-------|---------|
 | `title` | Heading above the chart. |
 | `summary` | Optional headline figure: `value` and `label`, with optional `detail` and `period` lines. |
+| `summary.value` | A number, shown in the reader's number format with the chart's prefix and suffix, or text shown as it is. |
+| `summary.period` | Two days with a slash between them, like `2026-09-01/2026-11-30`, shown in the reader's date format. Any other text is shown as it is. |
 | `chart.type` | `bar` (default) or `line`. |
 | `chart.labels` | One label per point, up to 366. |
+| `chart.label_format` | `day` when every label is a day like `2026-11-30`, `month` when every label is a month like `2026-11`. The chat writes them in the reader's date format. Leave it out for plain text labels. |
 | `chart.series` | Up to 4 series, each a `name` and one number per label. `null` is a gap. |
 | `chart.label_title` | Heading of the label column in the table. |
 | `chart.prefix`, `chart.suffix` | Text around each figure, such as `"EUR "` or `"%"`. |
 | `chart.view` | `chart` (default) or `table` to open as a table, for example for a ranking. |
 
+Send numbers and dates as data rather than as written-out text: the embeddable widget writes them the way
+the reader's language does, so `12340.5` is read as `12,340.5` in English and `12.340,5` in German.
+
 A `display` that does not fit these rules is dropped and the answer goes on without a chart. Figures below
 zero are shown as a table only. The embeddable widget draws the chart in its own theme colours; the console
-chat and Slack show it with their own chart rendering.
+chat and Slack show it with their own chart rendering, where days and months appear as they were sent.
 
 ## Related Pages
 

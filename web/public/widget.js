@@ -4872,15 +4872,20 @@
     if (!labels.length || !series.length) return null;
     var kind = String(c.chart_type || c.type || "");
     var stat = c.summary && typeof c.summary === "object" ? c.summary : null;
-    var summary = stat && chartText(stat.value, 40) && chartText(stat.label, 120)
-      ? { value: chartText(stat.value, 40), label: chartText(stat.label, 120),
+    // a number is shown in the reader's number format, text as it is
+    var figure = stat && typeof stat.value === "number" && isFinite(stat.value) ? stat.value : stat ? chartText(stat.value, 40) : "";
+    var summary = figure !== "" && chartText(stat.label, 120)
+      ? { value: figure, label: chartText(stat.label, 120),
           detail: chartText(stat.detail, 160), period: chartText(stat.period, 160) }
       : null;
+    var dates = c.label_format === "day" || c.label_format === "month" ? c.label_format : "";
+    if (dates && !labels.every(function (label) { return chartDate(label, dates); })) dates = "";
     return {
       title: chartText(c.title, 120),
       type: kind === "line" || kind === "area" ? "line" : "bar",
       labelTitle: chartText(c.label_title, 60),
       labels: labels,
+      labelFormat: dates,
       series: series,
       prefix: typeof c.prefix === "string" ? c.prefix.slice(0, 12) : "",
       suffix: typeof c.suffix === "string" ? c.suffix.slice(0, 12) : "",
@@ -4889,10 +4894,18 @@
     };
   }
 
+  // The day ("2026-11-03") or month ("2026-11") a label names, or null
+  function chartDate(label, format) {
+    var parts = (format === "month" ? /^(\d{4})-(\d{2})$/ : /^(\d{4})-(\d{2})-(\d{2})$/).exec(label);
+    if (!parts) return null;
+    var date = new Date(Date.UTC(+parts[1], +parts[2] - 1, parts[3] ? +parts[3] : 1));
+    return date.getUTCMonth() === +parts[2] - 1 ? date : null;
+  }
+
   // normChart's own output in the shape normChart reads, for this browser's history
   function chartForHistory(chart) {
     return {
-      title: chart.title, chart_type: chart.type, label_title: chart.labelTitle,
+      title: chart.title, chart_type: chart.type, label_title: chart.labelTitle, label_format: chart.labelFormat,
       data: { labels: chart.labels, datasets: chart.series.map(function (s) { return { label: s.name, data: s.values }; }) },
       prefix: chart.prefix, suffix: chart.suffix, view: chart.view, summary: chart.summary,
     };
@@ -4926,16 +4939,51 @@
     return chart.prefix + text + chart.suffix;
   };
 
+  Widget.prototype._chartDates = function (dates, options) {
+    options.timeZone = "UTC";
+    var formatter = new Intl.DateTimeFormat(this._localeTag || undefined, options);
+    return dates.map(function (date) { return formatter.format(date); });
+  };
+
+  // Labels that are days or months, in the reader's date format: short under the chart, in full elsewhere
+  Widget.prototype._chartLabels = function (chart) {
+    var plain = { axis: chart.labels, full: chart.labels };
+    if (!chart.labelFormat) return plain;
+    var dates = chart.labels.map(function (label) { return chartDate(label, chart.labelFormat); });
+    var years = dates[0].getUTCFullYear() !== dates[dates.length - 1].getUTCFullYear();
+    try {
+      if (chart.labelFormat === "month") {
+        return { axis: this._chartDates(dates, { month: "short", year: "2-digit" }),
+                 full: this._chartDates(dates, { month: "long", year: "numeric" }) };
+      }
+      return { axis: this._chartDates(dates, years ? { day: "numeric", month: "short", year: "2-digit" } : { day: "numeric", month: "short" }),
+               full: this._chartDates(dates, { day: "numeric", month: "short", year: "numeric" }) };
+    } catch (_) { return plain; }
+  };
+
+  // A period written as "2026-11-01/2026-11-30" is shown in the reader's date format
+  Widget.prototype._chartPeriod = function (text) {
+    var parts = /^(\d{4}-\d{2}-\d{2})\/(\d{4}-\d{2}-\d{2})$/.exec(text);
+    var from = parts && chartDate(parts[1], "day"), to = parts && chartDate(parts[2], "day");
+    if (!from || !to) return text;
+    try {
+      var formatter = new Intl.DateTimeFormat(this._localeTag || undefined, { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
+      return formatter.formatRange ? formatter.formatRange(from, to) : formatter.format(from) + " – " + formatter.format(to);
+    } catch (_) { return text; }
+  };
+
   // The headline figure, the chart or table, and the switch between the two
   Widget.prototype._chartBlock = function (chart) {
     var self = this;
     var block = chartEl("div", "snkr-chart");
+    chart.shown = this._chartLabels(chart);
     if (chart.summary) {
       var stat = chartEl("div", "snkr-chart-stat");
-      stat.appendChild(chartEl("div", "snkr-chart-stat-value", chart.summary.value));
+      var figure = chart.summary.value;
+      stat.appendChild(chartEl("div", "snkr-chart-stat-value", typeof figure === "number" ? this._chartNumber(figure, chart) : figure));
       stat.appendChild(chartEl("div", "snkr-chart-stat-label", chart.summary.label));
       if (chart.summary.detail) stat.appendChild(chartEl("div", "snkr-chart-stat-note", chart.summary.detail));
-      if (chart.summary.period) stat.appendChild(chartEl("div", "snkr-chart-stat-note", chart.summary.period));
+      if (chart.summary.period) stat.appendChild(chartEl("div", "snkr-chart-stat-note", this._chartPeriod(chart.summary.period)));
       block.appendChild(stat);
     }
     var card = chartEl("div", "snkr-chart-card");
@@ -5047,7 +5095,7 @@
     tip.hidden = true;
     var point = function (index) {
       while (tip.firstChild) tip.removeChild(tip.firstChild);
-      tip.appendChild(chartEl("div", "snkr-chart-tip-label", chart.labels[index]));
+      tip.appendChild(chartEl("div", "snkr-chart-tip-label", chart.shown.full[index]));
       chart.series.forEach(function (s, order) {
         var row = chartEl("div", "snkr-chart-tip-row");
         row.appendChild(chartEl("i", "snkr-chart-dot s" + order));
@@ -5083,10 +5131,10 @@
     // a few evenly spaced labels, so they stay readable however many points there are
     var names = chartEl("div", "snkr-chart-x");
     // as many as fit side by side in a narrow panel, going by the longest of them
-    var longest = chart.labels.reduce(function (most, label) { return Math.max(most, label.length); }, 1);
+    var longest = chart.shown.axis.reduce(function (most, label) { return Math.max(most, label.length); }, 1);
     var fit = Math.max(2, Math.min(CHART_X_LABELS, Math.floor(220 / (longest * 5.5 + 10))));
     var every = Math.ceil(count / fit);
-    chart.labels.forEach(function (label, index) {
+    chart.shown.axis.forEach(function (label, index) {
       var cell = chartEl("div", "snkr-chart-xl");
       if (index % every === 0) cell.appendChild(chartEl("span", "", label));
       names.appendChild(cell);
@@ -5106,7 +5154,7 @@
     thead.appendChild(head);
     table.appendChild(thead);
     var tbody = chartEl("tbody");
-    chart.labels.forEach(function (label, index) {
+    chart.shown.full.forEach(function (label, index) {
       var row = chartEl("tr");
       if (index >= CHART_ROWS) row.className = "snkr-chart-more";
       row.appendChild(chartEl("td", "snkr-tb-first", label));

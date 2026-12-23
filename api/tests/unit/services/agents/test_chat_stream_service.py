@@ -1355,6 +1355,7 @@ class TestStreamWithTools:
                         "data": {"labels": ["Jan"], "datasets": [{"label": "Rate", "data": [57]}]},
                         "summary": summary,
                         "label_title": "Month",
+                        "label_format": "month",
                         "prefix": "",
                         "suffix": "%",
                         "view": "table",
@@ -1383,6 +1384,7 @@ class TestStreamWithTools:
         saved = state.chart_data[0]
         assert saved["summary"] == summary
         assert (saved["label_title"], saved["suffix"], saved["view"]) == ("Month", "%", "table")
+        assert saved["label_format"] == "month"
         assert "prefix" not in saved  # an empty one is not stored
 
     @pytest.mark.asyncio
