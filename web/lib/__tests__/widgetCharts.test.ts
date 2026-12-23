@@ -196,6 +196,14 @@ describe("a chart under an answer", () => {
     expect(texts(block, "tbody tr:first-child td")).toEqual(["Dec 25", "60,7%"]);
   });
 
+  it("speaks French when the widget does", async () => {
+    const ranking = chart({ view: "table", data: { labels: ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J"], datasets: [{ label: "Trips", data: [9, 8, 7, 6, 5, 4, 3, 2, 1, 0] }] } });
+    const { block } = await answer([ranking], "Voici les chiffres.", { locale: "fr" });
+
+    expect(block.querySelector(".snkr-chart-toggle")?.textContent).toBe("Afficher en graphique");
+    expect(block.querySelector(".snkr-chart-rows")?.textContent).toBe("Afficher les 10 lignes");
+  });
+
   it("writes a figure, days and a period in the reader's own format", async () => {
     const dated = {
       title: "Umsatz pro Tag",

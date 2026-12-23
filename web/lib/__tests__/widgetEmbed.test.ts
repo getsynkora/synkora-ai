@@ -109,8 +109,45 @@ describe("embedded widget language", () => {
     expect(calls.find((c) => c.url.includes("/widgets/config"))?.url).not.toContain("drop");
   });
 
-  it("uses English for a language it does not have", async () => {
+  it("speaks French when locale is fr", async () => {
     const { shadow } = init({ locale: "fr" });
+    await settle();
+
+    expect(label(shadow, "snkr-toggle")).toBe("Ouvrir la discussion");
+    expect(text(shadow, "snkr-start-btn")).toBe("Envoyez-nous un message");
+    expect(text(shadow, "snkr-newchat-btn")).toBe("Nouvelle discussion");
+    expect(text(shadow, "snkr-endchat-btn")).toBe("Terminer la discussion");
+    expect(label(shadow, "snkr-send")).toBe("Envoyer");
+    expect(label(shadow, "snkr-close")).toBe("Fermer");
+    expect(text(shadow, "snkr-hdr-status")).toBe("En ligne");
+  });
+
+  it("speaks French for a regional French, and tells the server which one", async () => {
+    const { shadow } = init({ locale: "fr-CA" });
+    await settle();
+
+    expect(text(shadow, "snkr-newchat-btn")).toBe("Nouvelle discussion");
+    expect(calls.find((c) => c.url.includes("/widgets/config"))?.url).toContain("lang=fr-CA");
+  });
+
+  it("has every text in every built-in language, with the same placeholders", () => {
+    const tables = SOURCE.slice(SOURCE.indexOf("var STRINGS = {"), SOURCE.indexOf("function normalizeLocale"));
+    const strings = new Function(`${tables}; return STRINGS;`)() as Record<string, Record<string, string>>;
+    const placeholders = (value: string) => (value.match(/\{[a-z]+\}/g) || []).sort().join(",");
+
+    expect(Object.keys(strings)).toEqual(["en", "de", "fr"]);
+    for (const language of ["de", "fr"]) {
+      expect(Object.keys(strings[language])).toEqual(Object.keys(strings.en));
+      for (const [key, english] of Object.entries(strings.en)) {
+        expect([key, placeholders(strings[language][key])]).toEqual([key, placeholders(english)]);
+        // text that is joined to what follows keeps its trailing space
+        expect([key, /\s$/.test(strings[language][key])]).toEqual([key, /\s$/.test(english)]);
+      }
+    }
+  });
+
+  it("uses English for a language it does not have", async () => {
+    const { shadow } = init({ locale: "es" });
     await settle();
 
     expect(text(shadow, "snkr-newchat-btn")).toBe("New chat");
@@ -118,13 +155,13 @@ describe("embedded widget language", () => {
 
   it("lets the host add a language and reword text; the rest stays English", async () => {
     const { shadow } = init({
-      locale: "fr",
-      strings: { fr: { send: "Envoyer", new_chat: "Nouvelle discussion" } },
+      locale: "es",
+      strings: { es: { send: "Enviar", new_chat: "Nueva conversación" } },
     });
     await settle();
 
-    expect(label(shadow, "snkr-send")).toBe("Envoyer");
-    expect(text(shadow, "snkr-newchat-btn")).toBe("Nouvelle discussion");
+    expect(label(shadow, "snkr-send")).toBe("Enviar");
+    expect(text(shadow, "snkr-newchat-btn")).toBe("Nueva conversación");
     expect(text(shadow, "snkr-endchat-btn")).toBe("End chat");
   });
 
