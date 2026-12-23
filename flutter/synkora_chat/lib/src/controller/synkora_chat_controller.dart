@@ -35,9 +35,15 @@ class SynkoraChatController extends ChangeNotifier {
   String? userId;
   final String? sessionId;
 
-  /// Open on the start screen instead of the last conversation. The last
-  /// conversation is still in the list of past chats.
-  final bool startWithNewChat;
+  /// Whether to open on the start screen instead of the last conversation
+  /// (which stays in the list of past chats). Left null, the assistant layout
+  /// opens on its start screen and the classic layout on the last
+  /// conversation.
+  final bool? startWithNewChat;
+
+  /// The layout the widget was told to show, when not the one in the widget's
+  /// own settings. [SynkoraChatWidget] sets it from its `layout`.
+  SynkoraChatLayout? layoutOverride;
   WidgetUser? user;
   String? userHash;
 
@@ -48,7 +54,7 @@ class SynkoraChatController extends ChangeNotifier {
     this.user,
     this.userHash,
     String? identityToken,
-    this.startWithNewChat = false,
+    this.startWithNewChat,
     CacheDatabase? cacheDatabase,
   }) : _client = client {
     _cache = LocalCache(cacheDatabase ?? CacheDatabase());
@@ -219,7 +225,7 @@ class SynkoraChatController extends ChangeNotifier {
   int _replyCount = 0;
 
   bool get _assistantLayout =>
-      _config?.theme.layout == SynkoraChatLayout.assistant;
+      (layoutOverride ?? _config?.theme.layout) == SynkoraChatLayout.assistant;
 
   /// Pages of the host app this user can open; see [setPages].
   List<SitePage> get pages => _pages;
@@ -361,16 +367,25 @@ class SynkoraChatController extends ChangeNotifier {
     _isLoading = true;
     _error = null;
     _notify();
-    if (startWithNewChat) return _initOnStartScreen();
+    // Known before anything is loaded: asked for, or the layout was given.
+    final knownLayout = layoutOverride;
+    final onStartScreen = startWithNewChat ??
+        (knownLayout == null
+            ? null
+            : knownLayout == SynkoraChatLayout.assistant);
+    if (onStartScreen == true) return _initOnStartScreen();
 
     try {
       // Clean up messages stuck mid-stream from a previous session
       await _cache.cleanupIncomplete(_client.widgetKey, _identityKey);
 
-      // Load local cache immediately — gives instant display
+      // The local copy gives instant display. It waits for the widget's
+      // settings when only they say whether the last conversation is shown.
       final cached = await _cache.loadMessages(_client.widgetKey, _identityKey);
-      _messages = List.from(cached);
-      _notify();
+      if (onStartScreen == false) {
+        _messages = List.from(cached);
+        _notify();
+      }
 
       // Fetch config + session list + server history in parallel
       final historyUserId = user?.id ?? userId;
@@ -382,6 +397,18 @@ class SynkoraChatController extends ChangeNotifier {
       final results = await Future.wait(futures);
 
       _config = results[0] as WidgetConfig;
+      if (historyUserId != null && results.length > 2) {
+        _sessions = results[2] as List<WidgetSession>;
+      }
+
+      // The assistant layout opens on its start screen unless told otherwise.
+      if (onStartScreen == null && _assistantLayout) {
+        _messages = [];
+        _conversationId = null;
+        _forceNewOnNextSend = true;
+        return;
+      }
+      if (onStartScreen == null) _messages = List.from(cached);
 
       // The server's history replaces the cached copy. Merging the two by id kept
       // every message twice: a message sent from this device is cached under a
@@ -393,16 +420,12 @@ class SynkoraChatController extends ChangeNotifier {
         await _showServerMessages(serverMessages);
       }
 
-      // Populate sessions list
-      if (historyUserId != null && results.length > 2) {
-        _sessions = results[2] as List<WidgetSession>;
-        // Auto-open the most recent active session if we don't have a conversation yet
-        if (_conversationId == null && _sessions.isNotEmpty) {
-          final mostRecent = _sessions.first;
-          if (mostRecent.isActive) {
-            _conversationId = mostRecent.id;
-            _resetInactivityTimer();
-          }
+      // Auto-open the most recent active session if we don't have a conversation yet
+      if (_conversationId == null && _sessions.isNotEmpty) {
+        final mostRecent = _sessions.first;
+        if (mostRecent.isActive) {
+          _conversationId = mostRecent.id;
+          _resetInactivityTimer();
         }
       }
     } catch (e) {

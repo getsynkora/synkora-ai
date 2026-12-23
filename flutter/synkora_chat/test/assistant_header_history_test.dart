@@ -92,6 +92,7 @@ void main() {
     addTearDown(() => tester.binding.setSurfaceSize(null));
     await tester.pumpWidget(MaterialApp(
       home: SynkoraChatWidget(
+        showHome: false,
         controller: controller,
         widgetKey: 'wk_test',
         baseUrl: 'https://example.test',
@@ -178,6 +179,7 @@ void main() {
         client: client, cacheDatabase: CacheDatabase(NativeDatabase.memory()));
     await tester.pumpWidget(MaterialApp(
       home: SynkoraChatWidget(
+          showHome: false,
           controller: controller,
           widgetKey: 'wk_test',
           baseUrl: 'https://example.test'),

@@ -274,6 +274,15 @@ class ChatMessage {
 
 sealed class SseEvent {}
 
+/// Where a link to a page goes in the app's navigator: the name of a route and
+/// what to hand it. See [SitePage.route].
+class SiteRoute {
+  final String name;
+  final Object? arguments;
+
+  const SiteRoute(this.name, {this.arguments});
+}
+
 /// A page of the host app the user can open. The assistant layout's answers
 /// link to these, and only links to these paths become buttons.
 class SitePage {
@@ -281,8 +290,20 @@ class SitePage {
   final String title;
   final String description;
 
-  const SitePage(
-      {required this.path, required this.title, this.description = ''});
+  /// Where a link to this page goes when the chat opens pages itself (no
+  /// `onLinkTap` on the widget). It gets the ids named in [path], for example
+  /// `{'id': '2f6c…'}` for `/trips/{id}`.
+  ///
+  /// Leave null when the app has a route named like the link's path; that
+  /// route then opens, with the ids as its arguments (none for a plain page).
+  final SiteRoute Function(Map<String, String> ids)? route;
+
+  const SitePage({
+    required this.path,
+    required this.title,
+    this.description = '',
+    this.route,
+  });
 
   static final _path = RegExp(r'^/(?!/)[^\s<>()\[\]`]{0,199}$');
 
@@ -306,22 +327,49 @@ class SitePage {
   /// [paths]. A path with a part in braces, such as `/trips/{id}`, is the
   /// page of one record and matches any id in that place.
   static bool pathIsKnown(Iterable<String> paths, String href) {
-    final path = href.split(RegExp(r'[?#]')).first;
-    final parts = path.split('/');
-    for (final known in paths) {
-      if (known == path) return true;
-      if (!known.contains('{')) continue;
-      final want = known.split('/');
-      if (want.length != parts.length) continue;
-      var same = true;
-      for (var i = 0; i < want.length && same; i++) {
-        same = _placeholder.hasMatch(want[i])
-            ? _recordId.hasMatch(parts[i])
-            : want[i] == parts[i];
-      }
-      if (same) return true;
+    final path = _pathOf(href);
+    return paths.any((known) => _idsIn(known, path) != null);
+  }
+
+  /// The page of [pages] the in-app link [href] leads to, or null.
+  static SitePage? find(Iterable<SitePage> pages, String href) {
+    final path = _pathOf(href);
+    for (final page in pages) {
+      if (_idsIn(page.path, path) != null) return page;
     }
-    return false;
+    return null;
+  }
+
+  /// The route a link [href] to this page opens: what [route] says, or the
+  /// route named like the link's path with the ids as arguments.
+  SiteRoute routeFor(String href) {
+    final linked = _pathOf(href);
+    final ids = _idsIn(path, linked) ?? const <String, String>{};
+    final own = route;
+    if (own != null) return own(ids);
+    return SiteRoute(linked, arguments: ids.isEmpty ? null : ids);
+  }
+
+  static String _pathOf(String href) => href.split(RegExp(r'[?#]')).first;
+
+  // The ids [path] carries where [known] names them in braces; empty for a
+  // plain page, null when [path] is not [known].
+  static Map<String, String>? _idsIn(String known, String path) {
+    if (known == path) return const {};
+    if (!known.contains('{')) return null;
+    final want = known.split('/');
+    final parts = path.split('/');
+    if (want.length != parts.length) return null;
+    final ids = <String, String>{};
+    for (var i = 0; i < want.length; i++) {
+      if (_placeholder.hasMatch(want[i])) {
+        if (!_recordId.hasMatch(parts[i])) return null;
+        ids[want[i].substring(1, want[i].length - 1)] = parts[i];
+      } else if (want[i] != parts[i]) {
+        return null;
+      }
+    }
+    return ids;
   }
 
   bool get _bracesArePlaceholders {

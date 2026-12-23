@@ -93,6 +93,7 @@ void main() {
         widgetKey: 'wk_test',
         baseUrl: 'https://example.test',
         user: const WidgetUser(id: 'u1', name: 'Alex Rider'),
+        showHome: home,
         home: home
             ? SynkoraChatHome(
                 recentTitle: 'Help with recent rides',
@@ -196,7 +197,7 @@ void main() {
     await finish(tester);
   });
 
-  testWidgets('without a home the usual start screen opens', (tester) async {
+  testWidgets('with showHome off the usual start screen opens', (tester) async {
     await open(tester, home: false);
 
     expect(find.byKey(const ValueKey('snkr-home')), findsNothing);

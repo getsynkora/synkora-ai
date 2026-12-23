@@ -68,36 +68,155 @@ controller.addListener(() {
 controller.dispose();
 ```
 
-### A way back from a screen an answer opened
+## Add the chat to your app
 
-An answer can link to a screen of your app (see `pages`). On that screen the
-answer is out of sight. `SynkoraChatReturnButton` offers the chat again: it
-shows only after an answer opened a screen, and goes once the user is back in
-the chat, the conversation ends or ten minutes pass. Put it above your
-navigator and say with `allowed` which screens may show it:
+These are all the steps for the assistant layout. Steps 1 and 2 give a working
+chat with its home screen. Steps 3 and 4 let answers open pages of your app.
+A complete app with every step is in
+[`example/lib/host_app.dart`](example/lib/host_app.dart).
+
+Nothing about your app is built into the package: the page list, route names
+and the user come from your app, and the home screen's questions and topics
+come from the widget's settings in the Synkora dashboard.
+
+### Step 1. Show the widget
+
+Put it on a screen of its own and open that screen from your Help button.
 
 ```dart
-MaterialApp(
-  navigatorKey: navigatorKey,
-  builder: (context, child) => Stack(children: [
-    child!,
-    SynkoraChatReturnButton(
-      controller: chat,
-      allowed: screenMayShowIt,
-      onTap: () => showSynkoraChatSheet(
-        navigatorKey.currentContext!,
-        controller: chat,
-        widgetKey: 'wk_xxx',
-        baseUrl: 'https://your-synkora.com',
-        pages: pages,
-        onLinkTap: openPage,
-      ),
-    ),
-  ]),
+SynkoraChatWidget(
+  widgetKey: 'wk_xxx',
+  baseUrl: 'https://your-synkora.com',
+  onClose: () => Navigator.of(context).pop(),
 )
 ```
 
-`showSynkoraChatSheet` opens the same conversation as a sheet over the screen.
+The chat opens on its home screen: a greeting, the starter questions as tiles,
+a search over the help topics, and Home / Messages tabs. Earlier chats are
+under Messages.
+
+| To change | Pass |
+|---|---|
+| No home screen, plain start screen | `showHome: false` |
+| Open on the user's last conversation | `startWithNewChat: false` |
+| Colour of the home screen's header | `home: SynkoraChatHome(headerColor: ...)` |
+
+### Step 2. Say who the user is
+
+```dart
+SynkoraChatWidget(
+  // ...
+  user: WidgetUser(id: 'user_123', name: 'Alice'),
+  userHash: hashFromYourServer,
+)
+```
+
+The greeting uses the name, and the user's past chats are found by the id.
+
+### Step 3. List the pages answers may open
+
+```dart
+SynkoraChatWidget(
+  // ...
+  pages: [
+    SitePage(path: '/wallet', title: 'Wallet', description: 'Balance, top-up'),
+    SitePage(
+      path: '/orders/{id}',
+      title: 'Order',
+      route: (ids) => SiteRoute('/order', arguments: {'orderId': ids['id']}),
+    ),
+  ],
+)
+```
+
+The agent links its answers only to these pages, and such a link shows as a
+button. Tapping it opens the page on top of the chat, so Back returns to the
+conversation. Which route opens:
+
+| Your app | What to do |
+|---|---|
+| Has a named route equal to the path (`/wallet`) | Nothing |
+| Names the route differently, or it takes arguments | Give the page a `route` |
+| Does not use named routes (go_router, own navigation) | Open links yourself: `onLinkTap: (href) => ...` |
+
+If your app passes `onLinkTap`, it must not close the chat before opening the
+page; otherwise Back cannot return to the conversation.
+
+### Step 4. The way back from a page (optional)
+
+On a page an answer opened, the answer is out of sight. The chat can float a
+button over that page that opens the same conversation as a sheet. It needs to
+know which screen is in front, which is what the observer is for:
+
+```dart
+// once, for the whole app
+final chatRoutes = SynkoraChatRouteObserver();
+
+MaterialApp(
+  navigatorObservers: [chatRoutes],
+  // ...
+)
+
+SynkoraChatWidget(
+  // ...
+  returnButton: SynkoraChatReturn(observer: chatRoutes),
+)
+```
+
+Where the button shows:
+
+- Only after an answer opened a page, on that page and above its sheets.
+- Not on any other screen the user moves on to from there.
+- Not once the user is back in the chat, the conversation ends, or ten
+  minutes pass (`SynkoraChatController.returnExpiry`).
+
+To keep it off a sheet or screen, such as where card details are entered, give
+that route a name and list it:
+
+```dart
+showModalBottomSheet(
+  context: context,
+  routeSettings: const RouteSettings(name: 'card_entry'),
+  builder: ...,
+);
+
+SynkoraChatReturn(observer: chatRoutes, hideOnRoutes: {'card_entry'})
+```
+
+Without `returnButton` there is no button. To place and control it yourself,
+put `SynkoraChatReturnButton` above your navigator and open the chat with
+`showSynkoraChatSheet`.
+
+### Step 5. The user's recent items on the home screen (optional)
+
+```dart
+SynkoraChatWidget(
+  // ...
+  home: SynkoraChatHome(
+    recentTitle: 'Help with recent rides',
+    recentItems: [
+      for (final trip in yourRecentTrips)
+        SynkoraChatHomeItem(
+          title: trip.title,
+          subtitle: trip.date,
+          message: 'I need help with trip ${trip.id}',
+        ),
+    ],
+  ),
+)
+```
+
+Tapping an item starts a chat with its `message`.
+
+### Sending a message from another screen
+
+```dart
+controller.triggerMessage('I want a refund for my last trip');
+```
+
+In the assistant layout a chat that has just been opened starts a new
+conversation with it. In a chat that is already in a conversation, pass
+`newSession: true` to keep it apart.
 
 ## Languages
 

@@ -19,6 +19,7 @@ import 'message_bubble.dart';
 // suggestion_chips.dart intentionally kept for custom emptyStateWidget use
 
 part 'assistant_layout.dart';
+part 'page_opening.dart';
 part 'return_button.dart';
 
 // Brand palette
@@ -56,6 +57,10 @@ class SynkoraChatWidget extends StatefulWidget {
   final Color? primaryColor;
   final VoidCallback? onClose;
   final Widget? emptyStateWidget;
+
+  /// Called with the link when a link in an answer is tapped; your app then
+  /// opens it. Leave null to have the chat open the pages in [pages] itself
+  /// (see [SitePage.route]).
   final void Function(String href)? onLinkTap;
 
   /// Language of the chat. Fixed text switches to it (English and German are
@@ -74,18 +79,34 @@ class SynkoraChatWidget extends StatefulWidget {
   final SynkoraChatLayout? layout;
 
   /// Pages of your app this user can open. In the assistant layout the agent
-  /// links its answers to them, and only those links become buttons; tapping
-  /// one calls [onLinkTap] with the page's path.
+  /// links its answers to them, and only those links become buttons. Tapping
+  /// one opens the page on top of the chat: the route named like the page's
+  /// path, or what [SitePage.route] says. With [onLinkTap] your app opens it
+  /// instead.
   ///
   /// A page of one record names the record's id in braces, for example
   /// `SitePage(path: '/trip_details/{id}', title: 'Trip details')`; a link to
   /// `/trip_details/2f6c…` then opens with that id in the path.
   final List<SitePage>? pages;
 
-  /// A home screen for the assistant layout, shown before a chat starts: a
-  /// greeting, starter questions as tiles, the user's recent items, a help
-  /// search and Home / Messages tabs. Leave null for the usual start screen.
+  /// The home screen of the assistant layout, shown before a chat starts: a
+  /// greeting, starter questions as tiles, a help search and Home / Messages
+  /// tabs. Give one to add the user's recent items or change its colour.
   final SynkoraChatHome? home;
+
+  /// False: the assistant layout opens on its plain start screen, without the
+  /// home screen.
+  final bool showHome;
+
+  /// Whether to open on the start screen instead of the last conversation;
+  /// see [SynkoraChatController.startWithNewChat]. For the controller this
+  /// widget builds; a [controller] of your own says it itself.
+  final bool? startWithNewChat;
+
+  /// The floating way back to the chat on a page an answer opened. Give a
+  /// [SynkoraChatReturn] with the observer of your app's navigator to have
+  /// it; leave null to go without.
+  final SynkoraChatReturn? returnButton;
 
   const SynkoraChatWidget({
     super.key,
@@ -106,6 +127,9 @@ class SynkoraChatWidget extends StatefulWidget {
     this.layout,
     this.pages,
     this.home,
+    this.showHome = true,
+    this.returnButton,
+    this.startWithNewChat,
   }) : _overScreen = false;
 
   /// A second view of a chat that is already open, for [showSynkoraChatSheet]:
@@ -128,6 +152,9 @@ class SynkoraChatWidget extends StatefulWidget {
         identityToken = null,
         emptyStateWidget = null,
         home = null,
+        showHome = false,
+        returnButton = null,
+        startWithNewChat = null,
         _overScreen = true;
 
   final bool _overScreen;
@@ -136,8 +163,15 @@ class SynkoraChatWidget extends StatefulWidget {
   State<SynkoraChatWidget> createState() => _SynkoraChatWidgetState();
 }
 
-class _SynkoraChatWidgetState extends State<SynkoraChatWidget> {
+class _SynkoraChatWidgetState extends State<SynkoraChatWidget>
+    with _PageOpening {
   late SynkoraChatController _controller;
+
+  @override
+  SynkoraChatController get _chat => _controller;
+
+  @override
+  Route<dynamic>? _chatRoute;
   bool _ownsController = false;
   bool _resolvedInitialView = false;
   int _tabIndex = _kTabHome;
@@ -176,10 +210,12 @@ class _SynkoraChatWidgetState extends State<SynkoraChatWidget> {
         user: widget.user,
         userHash: widget.userHash,
         identityToken: widget.identityToken,
+        startWithNewChat: widget.startWithNewChat,
       );
     }
     // Before init(), so the first config request already asks for the right language.
     _syncLanguage(useContext: false);
+    if (widget.layout != null) _controller.layoutOverride = widget.layout;
     if (widget.pages != null) _controller.setPages(widget.pages!);
     _controller.addListener(_onControllerUpdate);
     if (widget._overScreen) {
@@ -206,7 +242,8 @@ class _SynkoraChatWidgetState extends State<SynkoraChatWidget> {
     if (widget._overScreen) return;
     // Back in the chat from a screen an answer opened: the way back is no
     // longer needed.
-    final inFront = ModalRoute.of(context)?.isCurrent ?? true;
+    _chatRoute = ModalRoute.of(context);
+    final inFront = _chatRoute?.isCurrent ?? true;
     if (inFront && !_inFront && _controller.awaitsReturn) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _controller.endReturn();
@@ -215,17 +252,11 @@ class _SynkoraChatWidgetState extends State<SynkoraChatWidget> {
     _inFront = inFront;
   }
 
-  /// A link in an answer: note that the chat sent the user to a screen of the
-  /// app, then let the app open it.
-  void _openLink(String href) {
-    final pages = widget.pages;
-    if (pages != null &&
-        SitePage.isInAppPath(href) &&
-        SitePage.pathIsKnown(pages.map((page) => page.path), href)) {
-      _controller.markSentToScreen();
-    }
-    widget.onLinkTap?.call(href);
-  }
+  /// What a tapped link does, or null when nothing could open it.
+  void Function(String href)? get _linkTap => widget.onLinkTap == null &&
+          (widget._overScreen || _controller.pages.isEmpty)
+      ? null
+      : _openLink;
 
   /// The language this widget last gave the controller.
   String? _appliedLanguage;
@@ -259,6 +290,9 @@ class _SynkoraChatWidgetState extends State<SynkoraChatWidget> {
     }
     if (widget.pages != null && widget.pages != oldWidget.pages) {
       _controller.setPages(widget.pages!);
+    }
+    if (widget.layout != oldWidget.layout) {
+      _controller.layoutOverride = widget.layout;
     }
     // Only relevant when this widget owns the controller (built its own via
     // initState above) -- if the caller passed their own controller, they're
@@ -321,6 +355,7 @@ class _SynkoraChatWidgetState extends State<SynkoraChatWidget> {
   @override
   void dispose() {
     _messageTriggerSub?.cancel();
+    _disposePageOpening();
     _controller.removeListener(_onControllerUpdate);
     if (_ownsController) _controller.dispose();
     _inputController.dispose();
@@ -440,9 +475,11 @@ class _SynkoraChatWidgetState extends State<SynkoraChatWidget> {
               // an app that builds its own controller gives the user there
               userName: widget.user?.name ?? _controller.user?.name,
               onClose: widget.onClose,
-              onLinkTap: widget.onLinkTap == null ? null : _openLink,
+              onLinkTap: _linkTap,
               pages: _controller.pages,
-              home: widget.home,
+              home: widget.showHome
+                  ? widget.home ?? const SynkoraChatHome()
+                  : null,
               askHowItWent: !widget._overScreen,
             ),
           );
@@ -672,7 +709,7 @@ class _SynkoraChatWidgetState extends State<SynkoraChatWidget> {
             primaryColor: _primary,
             agentAvatarUrl: config?.agentAvatarUrl,
             agentName: _formatAgentName(config?.agentName ?? ''),
-            onLinkTap: widget.onLinkTap == null ? null : _openLink,
+            onLinkTap: _linkTap,
           )),
           const _ChatClosedBanner(),
         ],
@@ -721,7 +758,7 @@ class _SynkoraChatWidgetState extends State<SynkoraChatWidget> {
             agentAvatarUrl: config?.agentAvatarUrl,
             agentName: _formatAgentName(config?.agentName ?? ''),
             showAvatar: msg.role != MessageRole.user && isLastInGroup,
-            onLinkTap: widget.onLinkTap == null ? null : _openLink,
+            onLinkTap: _linkTap,
           ),
         );
       },
