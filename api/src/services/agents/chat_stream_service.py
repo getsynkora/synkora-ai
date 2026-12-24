@@ -43,8 +43,10 @@ from src.services.agents.chat_service import ChatService
 from src.services.agents.context_manager import ContextConfig, ContextManager, ContextStrategy
 from src.services.agents.context_window_guard import get_context_guard
 from src.services.agents.execution_budget import chat_execution_deadline
+from src.services.agents.message_pictures import PICTURES_KEY, load_pictures
 from src.services.agents.response_language import language_instruction
 from src.services.agents.token_counter import TokenCounter
+from src.services.agents.tool_display import merge_blocks
 from src.services.agents.tool_facts import extract_tool_fact, join_turn_facts, recent_tool_facts_section
 from src.services.billing.credit_hold_service import HOLD_REFRESH_SECONDS
 from src.services.billing.quota_service import QuotaService, ReserveResult, TenantPlans
@@ -67,6 +69,7 @@ class StreamState:
     generated_images_data: list[dict[str, Any]] = None
     generated_videos_data: list[dict[str, Any]] = None
     forms_data: list[dict[str, Any]] = None
+    blocks_data: list[dict[str, Any]] = None  # rich parts tools asked to show with this answer (tool_display)
     total_output_tokens: int = 0
     first_token_time: float | None = None
     tool_start_times: dict[str, float] = None  # Track tool execution start times
@@ -83,6 +86,8 @@ class StreamState:
             self.generated_videos_data = []
         if self.forms_data is None:
             self.forms_data = []
+        if self.blocks_data is None:
+            self.blocks_data = []
         if self.tool_start_times is None:
             self.tool_start_times = {}
         if self.tool_facts is None:
@@ -207,6 +212,7 @@ _REPLY_EVENT_TYPES = frozenset(
     {
         "chunk",
         "done",
+        "blocks",
         "chart",
         "card_set",
         "diagram",
@@ -1146,9 +1152,12 @@ class ChatStreamService:
             await _track({"type": "start", "agent": agent_name})
 
             attachment_context = ""
+            # Pictures among the attachments, to show to the model with the user's message (message_pictures)
+            pictures: list[dict[str, str]] = []
             if attachments:
                 yield await generate_status_event(f"📎 Processing {len(attachments)} attachment(s)...")
                 attachment_context = format_attachment_context(attachments)
+                pictures = await load_pictures(attachments, getattr(db_agent, "tenant_id", None), conversation_uuid)
 
             agent_kbs, agent_tools, mcp_tool_names = await self._load_agent_resources(db_agent, db, shared_state)
             # Knowledge-base search and URL queuing below may open sessions of their own
@@ -1202,6 +1211,7 @@ class ChatStreamService:
                 show_steps=show_steps,
                 confirm_changes=confirm_changes,
                 language=language,
+                pictures=pictures,
             )
 
             # Wire cost-tracking context into the LLM client.
@@ -1520,6 +1530,7 @@ class ChatStreamService:
                         generated_images=state.generated_images_data,
                         generated_videos=state.generated_videos_data,
                         forms=state.forms_data,
+                        blocks=state.blocks_data,
                         timing=timing_metrics,
                         usage={
                             "input_tokens": total_input_tokens,
@@ -2753,6 +2764,7 @@ class ChatStreamService:
         show_steps: bool = False,
         confirm_changes: bool = False,
         language: str | None = None,
+        pictures: list[dict[str, str]] | None = None,
     ) -> tuple[str, list[dict[str, str]]]:
         from src.services.agents.prompt_builder import SystemPromptBuilder
 
@@ -2968,7 +2980,11 @@ class ChatStreamService:
             current_message = FILES_ONLY_MESSAGE
         if page_context:
             current_message = _format_page_context_prefix(page_context) + current_message
-        structured_messages.append({"role": "user", "content": current_message})
+        current: dict[str, Any] = {"role": "user", "content": current_message}
+        if pictures:
+            # shown to a model that can view pictures; see message_pictures
+            current[PICTURES_KEY] = pictures
+        structured_messages.append(current)
 
         # Return system prompt and structured messages
         # Note: Context pruning for tool results happens in function_calling.py during the agentic loop
@@ -3353,6 +3369,13 @@ class ChatStreamService:
                         )
                         chart_payload = {k: v for k, v in event.items() if k != "type"}
                         yield await generate_sse_event("chart", chart_payload)
+
+                    elif event["type"] == "blocks":
+                        # Already checked and rebuilt by tool_display. Kept whole for the saved message, so a
+                        # reopened conversation shows the answer as it first appeared.
+                        blocks = event.get("blocks") or []
+                        state.blocks_data = merge_blocks(state.blocks_data, blocks)
+                        yield await generate_sse_event("blocks", {"blocks": blocks})
 
                     elif event["type"] == "diagram":
                         diagram = event.get("diagram", {})

@@ -37,6 +37,14 @@ from src.services.agents.response_language import (
     normalize_language,
     translations_for,
 )
+from src.services.chat.widget_pictures import (
+    MAX_PICTURE_BASE64_CHARS,
+    MAX_PICTURES,
+    PictureError,
+    picture_links,
+    picture_settings,
+    store_pictures,
+)
 from src.services.security.advanced_prompt_scanner import advanced_prompt_scanner
 from src.services.security.input_sanitizer import sanitize_list_values, sanitize_suggestion_prompts
 
@@ -493,6 +501,8 @@ async def get_widget_config(
                 "accent_colors": _accent_colors(theme.get("accent_colors")),
                 "categories": _categories(text.get("categories") or theme.get("categories")),
             },
+            # whether a message may carry pictures, and the limits the client should hold to
+            "attachments": picture_settings(theme),
             "pre_chat_form": {
                 "enabled": bool(pre_chat.get("enabled", False)),
                 "show_name": bool(pre_chat.get("show_name", True)),
@@ -619,6 +629,14 @@ async def get_widget_chat_history(
                     "rating": (getattr(msg, "message_metadata", None) or {}).get("user_rating"),
                     # charts shown with this answer, so a reopened conversation shows them again
                     "charts": (getattr(msg, "message_metadata", None) or {}).get("charts") or [],
+                    # and the cards, map and other rich parts
+                    "blocks": (getattr(msg, "message_metadata", None) or {}).get("blocks") or [],
+                    # pictures the user sent with this message, each as a short-lived link
+                    "attachments": (
+                        await asyncio.to_thread(picture_links, msg.attachments)
+                        if getattr(msg, "attachments", None)
+                        else []
+                    ),
                 }
             )
 
@@ -637,6 +655,10 @@ async def get_widget_chat_history(
     except Exception as e:
         logger.error(f"Failed to get chat history: {e}", exc_info=True)
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to get chat history")
+
+
+# How much of a conversation's latest message its row in the list carries.
+_SESSION_PREVIEW_CHARS = 160
 
 
 def _page_label(message: Any) -> str | None:
@@ -724,8 +746,21 @@ async def list_widget_sessions(
             .order_by(Message.conversation_id, Message.created_at.asc())
         )
         first_msgs_by_conv = {msg.conversation_id: msg for msg in first_msgs_result.scalars().all()}
+        # The latest thing said in each, for the list's preview line: one more query, and only the
+        # start of the text.
+        last_msgs_result = await db.execute(
+            select(Message.conversation_id, Message.role, func.left(Message.content, _SESSION_PREVIEW_CHARS))
+            .distinct(Message.conversation_id)
+            .filter(
+                Message.conversation_id.in_(conv_ids),
+                Message.role.in_((MessageRole.USER, MessageRole.ASSISTANT, MessageRole.OPERATOR)),
+            )
+            .order_by(Message.conversation_id, Message.created_at.desc())
+        )
+        last_msgs_by_conv = {row[0]: (row[1], row[2]) for row in last_msgs_result.all()}
     else:
         first_msgs_by_conv = {}
+        last_msgs_by_conv = {}
 
     sessions = []
     for conv in conversations:
@@ -738,10 +773,14 @@ async def list_widget_sessions(
         first_message_preview = first_msg.content[:80] if first_msg.content else None
 
         is_closed = conv.closed_at is not None or conv.status != ConversationStatus.ACTIVE
+        last_role, last_text = last_msgs_by_conv.get(conv.id, (None, None))
         sessions.append(
             {
                 "id": str(conv.id),
                 "first_message": first_message_preview,
+                "last_message": last_text or None,
+                "last_message_role": str(getattr(last_role, "value", last_role)) if last_text else None,
+                "closed_at": conv.closed_at.isoformat() if conv.closed_at else None,
                 "context": _page_label(first_msg),
                 "last_activity_at": (
                     conv.last_activity_at.isoformat() if conv.last_activity_at else conv.created_at.isoformat()
@@ -1561,10 +1600,23 @@ def _cap_page_context(page_context: dict[str, Any] | None) -> dict[str, Any] | N
 
 
 # Widget Chat Endpoints
+class WidgetPicture(BaseModel):
+    """A picture sent with a widget message. Only ``data`` is used; see widget_pictures for how it is checked."""
+
+    data: str = Field(..., min_length=1, max_length=MAX_PICTURE_BASE64_CHARS, description="The picture, as base64")
+    name: str | None = Field(None, max_length=255, description="Not used: the stored picture gets its own name")
+    mime_type: str | None = Field(None, max_length=100, description="Not used: the type is read from the picture")
+
+
 class WidgetChatRequest(BaseModel):
     """Request model for widget chat."""
 
     message: str = Field(..., description="User message")
+    attachments: list[WidgetPicture] | None = Field(
+        None,
+        max_length=MAX_PICTURES,
+        description="Pictures sent with the message, where the widget allows them (allow_pictures)",
+    )
     session_id: str | None = Field(None, description="Session ID for conversation continuity")
     conversation_id: str | None = Field(None, description="Conversation ID if continuing existing chat")
     user: WidgetUserContext | None = Field(None, description="Identified user context from SaaS platform")
@@ -1816,6 +1868,12 @@ async def widget_chat(request: WidgetChatRequest, http_request: Request, db: Asy
                 status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail="Rate limit exceeded for this widget"
             )
 
+        # Pictures are off unless the workspace turned them on for this widget: refused before anything is decoded
+        if request.attachments and not picture_settings(widget.theme_config)["enabled"]:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST, detail="Pictures are not enabled for this widget"
+            )
+
         from src.services.security.widget_identity import (
             new_anonymous_session,
             verify_anonymous_session,
@@ -2051,6 +2109,21 @@ async def widget_chat(request: WidgetChatRequest, http_request: Request, db: Asy
                     logger.warning(f"Could not create anonymous conversation: {e}")
                     raise HTTPException(503, "Conversation storage is unavailable") from None
 
+        # Pictures sent with the message: checked, drawn again and stored with the conversation (widget_pictures).
+        # After the conversation is known to be this caller's, so nothing is stored for a conversation of another.
+        pictures: list[dict[str, Any]] | None = None
+        if request.attachments:
+            if not resolved_conversation_id:
+                raise HTTPException(503, "Conversation storage is unavailable")
+            try:
+                pictures = await store_pictures(
+                    [picture.data for picture in request.attachments],
+                    widget.tenant_id,
+                    uuid.UUID(resolved_conversation_id),
+                )
+            except PictureError as picture_error:
+                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(picture_error)) from None
+
         # Generate session ID if not provided
         session_id = request.session_id or str(uuid.uuid4())
 
@@ -2125,6 +2198,7 @@ async def widget_chat(request: WidgetChatRequest, http_request: Request, db: Asy
                         content=request.message,
                         status=_MS.COMPLETED,
                         message_metadata={"source": "widget"},
+                        attachments=pictures,
                     )
                     db.add(_user_msg)
                     _hc.increment_message_count()
@@ -2186,7 +2260,7 @@ async def widget_chat(request: WidgetChatRequest, http_request: Request, db: Asy
             request.message,
             conversation_history,
             resolved_conversation_id,
-            None,  # attachments
+            pictures,  # attachments
             None,  # llm_config_id
             db=None,
             shared_state=_widget_shared_state if _widget_shared_state else None,

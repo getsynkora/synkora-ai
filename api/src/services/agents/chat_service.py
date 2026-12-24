@@ -115,6 +115,7 @@ class ChatService:
         reasoning_content: str | None = None,
         tool_facts: list[str] | None = None,
         db: AsyncSession | None = None,
+        blocks: list[dict[str, Any]] | None = None,
     ) -> Message | None:
         """
         Save assistant message to conversation.
@@ -131,6 +132,7 @@ class ChatService:
             usage: Token usage (input_tokens, output_tokens, total_tokens)
             tool_facts: Ids and short values from this turn's tool results, replayed on later turns
             db: Database session
+            blocks: Rich parts shown with the answer (cards, a map…), already checked by tool_display
 
         Returns:
             Saved Message object or None if failed
@@ -161,6 +163,8 @@ class ChatService:
                 metadata["reasoning_content"] = reasoning_content
             if tool_facts:
                 metadata["tool_facts"] = tool_facts
+            if blocks:
+                metadata["blocks"] = blocks
 
             assistant_message = Message(
                 conversation_id=conversation_id,

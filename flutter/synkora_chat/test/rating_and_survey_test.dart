@@ -119,6 +119,14 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  // "Close" in the menu of the chat
+  Future<void> close(WidgetTester tester) async {
+    await tester.tap(find.byKey(const ValueKey('snkr-chat-menu')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('snkr-menu-close')));
+    await tester.pumpAndSettle();
+  }
+
   Future<void> finish(WidgetTester tester) async {
     await tester.pumpWidget(const SizedBox());
     controller.dispose();
@@ -154,8 +162,7 @@ void main() {
   testWidgets('closing the chat asks once how it went', (tester) async {
     await ask(tester);
 
-    await tester.tap(find.byTooltip('Close'));
-    await tester.pumpAndSettle();
+    await close(tester);
     expect(find.text('How satisfied are you with the support you received?'),
         findsOneWidget);
     expect(closed, 0);
@@ -166,8 +173,7 @@ void main() {
     expect(closed, 1);
 
     // not asked a second time
-    await tester.tap(find.byTooltip('Close'));
-    await tester.pumpAndSettle();
+    await close(tester);
     expect(find.text('Thank you'), findsNothing);
     expect(closed, 2);
     await finish(tester);
@@ -176,8 +182,7 @@ void main() {
   testWidgets('"Not now" closes without a rating', (tester) async {
     await ask(tester);
 
-    await tester.tap(find.byTooltip('Close'));
-    await tester.pumpAndSettle();
+    await close(tester);
     await tester.tap(find.text('Not now'));
     await tester.pumpAndSettle();
 

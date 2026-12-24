@@ -1388,6 +1388,57 @@ class TestStreamWithTools:
         assert "prefix" not in saved  # an empty one is not stored
 
     @pytest.mark.asyncio
+    async def test_rich_parts_are_sent_on_and_kept_for_the_saved_answer(
+        self,
+        mock_agent_loader,
+        mock_chat_service,
+        mock_output_sanitizer,
+        mock_db,
+        sample_db_agent,
+        sample_agent,
+    ):
+        from src.services.agents.chat_stream_service import ChatStreamService, StreamState, _delivers_reply
+
+        service = ChatStreamService(mock_agent_loader, mock_chat_service, output_sanitizer=mock_output_sanitizer)
+        state = StreamState(assistant_chunks=[], chart_data=[])
+        first = [{"type": "card", "title": "Trip #1"}, {"type": "progress", "id": "review", "title": "1 of 2"}]
+        second = [{"type": "progress", "id": "review", "title": "2 of 2"}]
+
+        with patch("src.services.agents.function_calling.FunctionCallingHandler") as mock_handler:
+
+            async def mock_stream(*args, **kwargs):
+                yield {"type": "blocks", "blocks": first}
+                yield {"type": "blocks", "blocks": second}
+
+            mock_handler_instance = Mock()
+            mock_handler_instance.generate_with_functions_stream = mock_stream
+            mock_handler.return_value = mock_handler_instance
+
+            sent = [
+                event
+                async for event in service._stream_with_tools(
+                    agent=sample_agent,
+                    db_agent=sample_db_agent,
+                    prompt="test",
+                    messages=[{"role": "user", "content": "test"}],
+                    tool_names=["any_tool"],
+                    trace_id=None,
+                    conversation_uuid=None,
+                    user_message_id=None,
+                    start_time=1000.0,
+                    state=state,
+                    db=mock_db,
+                )
+            ]
+
+        events = [json.loads(event[len("data: ") :]) for event in sent if '"type": "blocks"' in event]
+        assert [event["blocks"] for event in events] == [first, second]
+        # part of the reply: once one is sent, the message counts
+        assert all(_delivers_reply(event) for event in sent if '"type": "blocks"' in event)
+        # the later progress part took the earlier one's place
+        assert state.blocks_data == [first[0], second[0]]
+
+    @pytest.mark.asyncio
     async def test_stream_with_tools_forwards_card_set_event(
         self,
         mock_agent_loader,

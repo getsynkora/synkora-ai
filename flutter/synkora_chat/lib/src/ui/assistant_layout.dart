@@ -22,6 +22,9 @@ const _aSubtle = Color(0xFFA4A7AE);
 const _aBorder = Color(0xFFE9EAEB);
 const _aBorderStrong = Color(0xFFD5D7DA);
 const _aHover = Color(0xFFFAFAFA);
+// the quiet grey of the user's bubble and the round buttons
+const _aFill = Color(0xFFF2F4F7);
+const _aFillBorder = Color(0xFFE4E7EC);
 const _aStepBg = Color(0xFFEFEDFD);
 const _aStepFg = Color(0xFF5B4FD6);
 const _aChipBg = Color(0xFFF4F3FF);
@@ -40,18 +43,6 @@ const _aDefaultAccents = [
   Color(0xFFFF9A4D),
 ];
 
-/// The soft wash behind a finished answer.
-const _aWash = LinearGradient(
-  begin: Alignment.topLeft,
-  end: Alignment.bottomRight,
-  colors: [
-    Color(0xFFF3F9FF),
-    Color(0xFFF8F6FF),
-    Color(0xFFFFF5FA),
-    Color(0xFFFFF8F1)
-  ],
-  stops: [0, 0.4, 0.78, 1],
-);
 
 TextStyle _aText(double size,
         {FontWeight weight = FontWeight.w400,
@@ -125,6 +116,9 @@ class _AssistantLayout extends StatefulWidget {
   /// at over another screen.
   final bool askHowItWent;
 
+  /// Lets the user pick a picture for a message; null goes without the paperclip.
+  final SynkoraChatAttachmentPicker? pickAttachment;
+
   const _AssistantLayout({
     required this.controller,
     required this.baseUrl,
@@ -134,11 +128,14 @@ class _AssistantLayout extends StatefulWidget {
     this.pages = const [],
     this.home,
     this.askHowItWent = true,
+    this.pickAttachment,
   });
 
   @override
   State<_AssistantLayout> createState() => _AssistantLayoutState();
 }
+
+enum _AView { home, messages, chat }
 
 class _AssistantLayoutState extends State<_AssistantLayout> {
   final _input = TextEditingController();
@@ -151,10 +148,12 @@ class _AssistantLayoutState extends State<_AssistantLayout> {
   final _topicsLink = LayerLink();
   final _topicsGroup = Object();
   bool _scrollPending = false;
-  // With a home screen there are two tabs: Home, and the chat (its start screen with the
-  // message box, or the conversation). Home is in front until a chat is opened.
-  bool _onHome = true;
+  // With a home screen there are two tabs, Home and Messages (the user's conversations), and
+  // the chat itself, opened from either. Home is in front until a chat is opened.
+  _AView _view = _AView.home;
   bool _hadMessages = false;
+  // pictures picked for the next message
+  final List<ChatAttachment> _picked = [];
 
   SynkoraChatController get _c => widget.controller;
   WidgetTheme get _theme => _c.config?.theme ?? WidgetTheme.defaults;
@@ -171,7 +170,7 @@ class _AssistantLayoutState extends State<_AssistantLayout> {
     // Opened on a conversation that is already loaded (back from another screen): the controller
     // has nothing new to announce, so nothing else would move the list off its first message.
     _hadMessages = _c.messages.isNotEmpty;
-    _onHome = !_hadMessages;
+    _view = _hadMessages || widget.home == null ? _AView.chat : _AView.home;
     if (_hadMessages) _jumpToLatest();
   }
 
@@ -187,8 +186,8 @@ class _AssistantLayoutState extends State<_AssistantLayout> {
   void _onUpdate() {
     // a conversation arrived (the saved one, a picked one, a message the app sent in): show it
     final hasMessages = _c.messages.isNotEmpty;
-    if (hasMessages && !_hadMessages && _onHome && mounted) {
-      setState(() => _onHome = false);
+    if (hasMessages && !_hadMessages && _view == _AView.home && mounted) {
+      setState(() => _view = _AView.chat);
     }
     _hadMessages = hasMessages;
     if (_scrollPending || !hasMessages) return;
@@ -227,14 +226,99 @@ class _AssistantLayoutState extends State<_AssistantLayout> {
 
   void _ask(String text) {
     final question = text.trim();
-    if (question.isEmpty || _busy) return;
+    final pictures = List<ChatAttachment>.of(_picked);
+    if ((question.isEmpty && pictures.isEmpty) || _busy) return;
     _input.clear();
-    _onHome = false;
-    if (_c.shouldShowPreChatForm) {
+    _picked.clear();
+    _view = _AView.chat;
+    if (_c.shouldShowPreChatForm && pictures.isEmpty) {
       setState(() => _pendingText = question);
       return;
     }
-    _c.send(question);
+    _c.send(question, attachments: pictures);
+  }
+
+  bool get _canAttach =>
+      (_c.config?.attachments.enabled ?? false) && widget.pickAttachment != null;
+
+  // The pictures the user picks wait above the message box until the message is sent.
+  Future<void> _attach(SynkoraChatAttachmentSource source) async {
+    final rules = _c.config?.attachments;
+    final pick = widget.pickAttachment;
+    if (rules == null || !rules.enabled || pick == null || _busy) return;
+    final s = SynkoraChatStrings.of(context);
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    void say(String text) => messenger
+      ?..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(text)));
+    if (_picked.length >= rules.maxCount) {
+      say(s.attachTooMany(rules.maxCount));
+      return;
+    }
+    _focus.unfocus();
+    final ChatAttachment? picture;
+    try {
+      picture = await pick(context, source);
+    } catch (_) {
+      say(s.attachFailed);
+      return;
+    }
+    if (picture == null || !mounted) return;
+    final bytes = picture.bytes;
+    if (bytes == null || bytes.isEmpty || !picture.mimeType.startsWith('image/')) {
+      say(s.attachFailed);
+      return;
+    }
+    if (bytes.length > rules.maxBytes) {
+      say(s.attachTooLarge);
+      return;
+    }
+    setState(() {
+      _picked.add(picture!);
+      _view = _AView.chat;
+    });
+  }
+
+  // "Take photo" or "Choose a picture", from the paperclip.
+  Future<void> _chooseAttachment() async {
+    final s = SynkoraChatStrings.of(context);
+    _focus.unfocus();
+    final source = await showModalBottomSheet<SynkoraChatAttachmentSource>(
+      context: context,
+      backgroundColor: Colors.white,
+      shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
+      builder: (sheet) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 8),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              for (final (source, icon, label) in [
+                (
+                  SynkoraChatAttachmentSource.camera,
+                  Icons.photo_camera_outlined,
+                  s.attachTakePhoto
+                ),
+                (
+                  SynkoraChatAttachmentSource.library,
+                  Icons.photo_library_outlined,
+                  s.attachChoosePhoto
+                ),
+              ])
+                ListTile(
+                  key: ValueKey('snkr-attach-${source.name}'),
+                  leading: Icon(icon, color: _aInk),
+                  title: Text(label,
+                      style: _aText(15, weight: FontWeight.w500, color: _aInk)),
+                  onTap: () => Navigator.of(sheet).pop(source),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (source != null && mounted) await _attach(source);
   }
 
   void _finishPreChat({String? name, String? email, String? phone}) {
@@ -244,53 +328,48 @@ class _AssistantLayoutState extends State<_AssistantLayout> {
     if (pending != null) _c.send(pending);
   }
 
-  // A new chat opens on the start screen with the message box, not on Home.
+  // A new chat opens on the start screen with the message box.
   Future<void> _newChat() async {
     await _c.startNewSession();
     if (!mounted) return;
-    setState(() => _onHome = false);
+    setState(() {
+      _picked.clear();
+      _view = _AView.chat;
+    });
     _focus.requestFocus();
   }
 
-  void _showChat() => setState(() => _onHome = false);
+  void _showChat() => setState(() => _view = _AView.chat);
 
-  void _showHome() {
+  void _leaveChat(_AView to) {
     _focus.unfocus();
     if (_topicsMenu.isShowing) _topicsMenu.hide();
-    setState(() => _onHome = true);
+    setState(() => _view = to);
   }
 
-  // Recent chats in a drawer from the left edge; picking one opens it here.
-  Future<void> _openHistory() async {
-    _focus.unfocus();
+  void _showHome() => _leaveChat(_AView.home);
+
+  // The user's conversations: the Messages tab.
+  void _showMessages() {
     unawaited(_c.loadSessions());
-    final picked = await showGeneralDialog<String>(
-      context: context,
-      barrierDismissible: true,
-      barrierLabel: SynkoraChatStrings.of(context).close,
-      barrierColor: const Color(0x33181D27),
-      transitionDuration: const Duration(milliseconds: 250),
-      pageBuilder: (_, __, ___) => SynkoraChatStringsScope(
-        strings: _c.strings,
-        child: _HistoryDrawer(controller: _c),
-      ),
-      transitionBuilder: (_, animation, __, child) => SlideTransition(
-        position: Tween(begin: const Offset(-1, 0), end: Offset.zero).animate(
-            CurvedAnimation(
-                parent: animation,
-                curve: Curves.easeOut,
-                reverseCurve: Curves.easeIn)),
-        child: child,
-      ),
-    );
-    if (picked == null || !mounted || _busy) return;
-    if (picked == _HistoryDrawer.newChat) {
-      await _newChat();
-    } else if (picked != _c.conversationId) {
-      await _c.resumeSession(picked);
-    } else {
-      _showChat(); // the chat already open, picked from Home
+    _leaveChat(_AView.messages);
+  }
+
+  // A conversation picked in Messages opens in the chat.
+  Future<void> _openConversation(String id) async {
+    if (_busy) return;
+    if (id != _c.conversationId) {
+      _picked.clear();
+      await _c.resumeSession(id);
     }
+    if (mounted) _showChat();
+  }
+
+  // "End chat": asks how it went, then the conversation is closed and can only be read.
+  Future<void> _endChat() async {
+    if (_busy || _c.conversationId == null) return;
+    await _askHowItWent(always: true);
+    await _c.closeSession();
   }
 
   void _pickCategory(String id) {
@@ -340,14 +419,10 @@ class _AssistantLayoutState extends State<_AssistantLayout> {
   ({String title, String preview})? _openChatSummary(SynkoraChatStrings s) {
     final messages = _c.messages;
     if (messages.isEmpty) return null;
-    String plain(String text) => text
-        .replaceAllMapped(RegExp(r'\[([^\]]*)\]\([^)]*\)'), (m) => m[1]!)
-        .replaceAll(RegExp(r'[*_`#>|]'), '')
-        .replaceAll(RegExp(r'\s+'), ' ')
-        .trim();
     final asked = messages.where((m) => m.role == MessageRole.user);
-    final title = asked.isEmpty ? s.conversation : plain(asked.first.content);
-    final preview = plain(messages.last.content);
+    final title = asked.isEmpty ? s.conversation : _aPlain(asked.first.content);
+    // the words of the latest message, without the buttons and questions that close it
+    final preview = _aPlain(_AnswerParts.parse(messages.last.content).markdown);
     return (title: title.isEmpty ? s.conversation : title, preview: preview);
   }
 
@@ -363,17 +438,29 @@ class _AssistantLayoutState extends State<_AssistantLayout> {
         !_c.isHandoffActive &&
         _c.pendingApproval == null;
 
-    // the Home tab; the Messages tab is the chat: its start screen, or the conversation
+    // the Home tab and the Messages tab; the chat opens from either
     final home = widget.home;
-    if (home != null &&
-        config != null &&
-        !hasInitError &&
-        _pendingText == null &&
-        _onHome) {
+    final ready = config != null && !hasInitError && _pendingText == null;
+    if (ready && _view == _AView.messages) {
+      return _AssistantMessages(
+        controller: _c,
+        assistantName: title,
+        accent: _accents[1],
+        openChat: _openChatSummary(s),
+        tabs: home != null,
+        onBack: home != null ? _showHome : _showChat,
+        onHome: _showHome,
+        onOpen: _openConversation,
+        onNew: _newChat,
+      );
+    }
+    if (home != null && ready && _view == _AView.home) {
       final prompts = config.suggestionPrompts;
       return _AssistantHome(
         home: home,
         openChat: _openChatSummary(s),
+        unseen: _c.hasUnseenAnswer,
+        assistantName: title,
         onOpenChat: _showChat,
         welcome: s.homeWelcome(_firstName()),
         tiles: prompts.where((p) => p.category.isEmpty).take(6).toList(),
@@ -384,7 +471,7 @@ class _AssistantLayoutState extends State<_AssistantLayout> {
             home.headerColor ?? Color.lerp(Colors.white, _accents.first, 0.35)!,
         onAsk: _ask,
         onClose: widget.onClose,
-        onMessages: _showChat,
+        onMessages: _showMessages,
       );
     }
 
@@ -395,10 +482,7 @@ class _AssistantLayoutState extends State<_AssistantLayout> {
         bottom: false,
         child: Column(
           children: [
-            Container(
-                height: 3, decoration: BoxDecoration(gradient: _gradient)),
             _header(s, title),
-            const Divider(height: 1, thickness: 1, color: _aBorder),
             Expanded(
               child: hasInitError
                   ? _ConnectionErrorState(
@@ -419,65 +503,121 @@ class _AssistantLayoutState extends State<_AssistantLayout> {
     );
   }
 
+  // What the assistant is doing, under its name: answering, idle, closed.
+  String _status(SynkoraChatStrings s) {
+    if (_c.isCurrentSessionClosed) return s.chatClosed;
+    if (_c.isHandoffActive) return s.headerConnectedToSupport;
+    if (!_busy) return s.statusRepliesInstantly;
+    final steps = _c.activity;
+    final running = steps.isEmpty || steps.last.done ? '' : steps.last.label;
+    return running.isEmpty ? s.statusTyping : running;
+  }
+
   Widget _header(SynkoraChatStrings s, String title) {
+    final canEnd = _c.canListSessions &&
+        _c.conversationId != null &&
+        _c.messages.isNotEmpty &&
+        !_c.isCurrentSessionClosed;
+    final menu = <(String, IconData, String)>[
+      if (_c.messages.isNotEmpty)
+        ('new', Icons.add_rounded, s.startNewConversation),
+      if (widget.home == null && _c.canListSessions)
+        ('messages', Icons.chat_bubble_outline_rounded, s.homeTabMessages),
+      if (canEnd) ('end', Icons.check_circle_outline_rounded, s.endChat),
+      if (widget.home == null && widget.onClose != null)
+        ('close', Icons.close_rounded, s.close),
+    ];
     return SizedBox(
-      height: 56,
+      height: 64,
       child: Padding(
-        padding: EdgeInsets.only(left: widget.home != null ? 4 : 16, right: 8),
+        padding: const EdgeInsets.only(left: 12, right: 4),
         child: Row(
           children: [
             if (widget.home != null) ...[
-              _HeaderButton(
+              Semantics(
+                button: true,
+                label: s.homeTabHome,
+                child: InkWell(
                   key: const ValueKey('snkr-to-home'),
-                  icon: Icons.arrow_back_rounded,
-                  tooltip: s.homeTabHome,
-                  onTap: _showHome),
-              const SizedBox(width: 4),
-            ],
-            _AssistantMark(size: 24, colors: _accents),
-            const SizedBox(width: 8),
-            // The title takes all the free space, so the buttons sit at the right edge.
-            Expanded(
-              child: Row(
-                children: [
-                  Flexible(
-                    child: Text(title,
-                        overflow: TextOverflow.ellipsis,
-                        style:
-                            _aText(16, weight: FontWeight.w600, color: _aInk)),
+                  customBorder: const CircleBorder(),
+                  onTap: _showHome,
+                  child: Container(
+                    width: 40,
+                    height: 40,
+                    decoration: const BoxDecoration(
+                        color: _aFill, shape: BoxShape.circle),
+                    child: const Icon(Icons.chevron_left_rounded,
+                        size: 26, color: _aInk),
                   ),
-                  if (_theme.badge.isNotEmpty) ...[
-                    const SizedBox(width: 8),
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 8, vertical: 2),
-                      decoration: BoxDecoration(
-                          color: const Color(0xFFF5F5F5),
-                          borderRadius: BorderRadius.circular(999)),
-                      child: Text(_theme.badge,
-                          style: _aText(11,
-                              weight: FontWeight.w600,
-                              color: const Color(0xFF535862))),
-                    ),
-                  ],
+                ),
+              ),
+              const SizedBox(width: 10),
+            ] else
+              const SizedBox(width: 4),
+            // the mark turns while an answer is on its way
+            _AssistantMark(size: 30, colors: _accents, spinning: _busy),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: _aText(17,
+                          weight: FontWeight.w600, color: _aInk, height: 1.25)),
+                  Text('${s.assistantRole} · ${_status(s)}',
+                      key: const ValueKey('snkr-chat-status'),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: _aText(12.5, color: _aMuted, height: 1.3)),
                 ],
               ),
             ),
-            if (_c.canListSessions)
-              _HeaderButton(
-                  icon: Icons.history_rounded,
-                  tooltip: s.headerYourConversations,
-                  onTap: _busy ? null : _openHistory),
-            if (_c.messages.isNotEmpty)
-              _HeaderButton(
-                  icon: Icons.edit_outlined,
-                  tooltip: s.newChat,
-                  onTap: _busy ? null : _newChat),
-            if (widget.onClose != null)
-              _HeaderButton(
-                  icon: Icons.close_rounded,
-                  tooltip: s.close,
-                  onTap: _closeChat),
+            if (menu.isNotEmpty)
+              PopupMenuButton<String>(
+                key: const ValueKey('snkr-chat-menu'),
+                tooltip: s.moreOptions,
+                icon: const Icon(Icons.more_vert_rounded, color: _aInk),
+                color: Colors.white,
+                surfaceTintColor: Colors.white,
+                position: PopupMenuPosition.under,
+                shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(14)),
+                onSelected: (picked) {
+                  switch (picked) {
+                    case 'new':
+                      _newChat();
+                    case 'messages':
+                      _showMessages();
+                    case 'end':
+                      _endChat();
+                    case 'close':
+                      _closeChat();
+                  }
+                },
+                itemBuilder: (_) => [
+                  for (final (value, icon, label) in menu)
+                    PopupMenuItem<String>(
+                      key: ValueKey('snkr-menu-$value'),
+                      value: value,
+                      // nothing new starts or ends while an answer is arriving
+                      enabled: !_busy || value == 'close' || value == 'messages',
+                      child: Row(
+                        children: [
+                          Icon(icon, size: 20, color: _aBody),
+                          const SizedBox(width: 10),
+                          Flexible(
+                            child: Text(label,
+                                style: _aText(15,
+                                    weight: FontWeight.w500, color: _aInk)),
+                          ),
+                        ],
+                      ),
+                    ),
+                ],
+              ),
           ],
         ),
       ),
@@ -499,11 +639,26 @@ class _AssistantLayoutState extends State<_AssistantLayout> {
     final approval = _c.pendingApproval;
     final closed = _c.isCurrentSessionClosed;
     final extra = (approval != null ? 1 : 0) + (closed ? 1 : 0);
+    // a picture is on its way until the answer to it starts
+    final sendingId = _busy &&
+            messages.last.isStreaming &&
+            messages.last.content.isEmpty &&
+            messages.length > 1
+        ? messages[messages.length - 2].id
+        : null;
+    final lastAnswerId = messages
+        .lastWhere((m) => m.role != MessageRole.user, orElse: () => messages.first)
+        .id;
     return ListView.builder(
       controller: _scroll,
-      padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
-      itemCount: messages.length + extra,
-      itemBuilder: (context, i) {
+      padding: const EdgeInsets.fromLTRB(20, 8, 20, 8),
+      // the day the conversation began, then its messages
+      itemCount: messages.length + extra + 1,
+      itemBuilder: (context, at) {
+        if (at == 0) {
+          return _DateLine(date: messages.first.timestamp, label: _theme.badge);
+        }
+        final i = at - 1;
         if (i >= messages.length) {
           if (approval != null && i == messages.length) {
             return _ApprovalCard(
@@ -515,29 +670,41 @@ class _AssistantLayoutState extends State<_AssistantLayout> {
                   _c.respondApproval(approval.approvalId, 'rejected'),
             );
           }
-          return const _ChatClosedBanner();
+          return _ClosedLine(at: _closedAt());
         }
         final msg = messages[i];
         final plan = _c.planFor(msg.id);
+        final blocks = _c.blocksFor(msg.id);
         // the latest answer can be rated, and one already rated shows its mark
         final rateable = msg.role == MessageRole.assistant &&
             !msg.isStreaming &&
             msg.serverId != null &&
             plan == null &&
-            (msg.rating != null ||
-                msg.id ==
-                    messages
-                        .lastWhere((m) => m.role != MessageRole.user,
-                            orElse: () => msg)
-                        .id);
-        if (msg.content.isEmpty && !msg.isStreaming && plan == null)
+            (msg.rating != null || msg.id == lastAnswerId);
+        if (msg.content.isEmpty &&
+            msg.attachments.isEmpty &&
+            blocks.isEmpty &&
+            !msg.isStreaming &&
+            plan == null) {
           return const SizedBox.shrink();
+        }
         return RepaintBoundary(
           key: ValueKey(msg.id),
           child: msg.role == MessageRole.user
-              ? _UserRow(text: msg.content)
+              ? _UserRow(
+                  text: msg.content,
+                  pictures: msg.attachments,
+                  sending: msg.id == sendingId,
+                )
               : _AnswerRow(
                   message: msg,
+                  blocks: blocks,
+                  // a choice that asks for a picture, where pictures can be sent
+                  onAttach: _canAttach
+                      ? (source) => _attach(source == 'photo'
+                          ? SynkoraChatAttachmentSource.camera
+                          : SynkoraChatAttachmentSource.library)
+                      : null,
                   activity: msg.isStreaming ? _c.activity : _c.stepsFor(msg.id),
                   accents: _accents,
                   busy: _busy,
@@ -556,6 +723,14 @@ class _AssistantLayoutState extends State<_AssistantLayout> {
         );
       },
     );
+  }
+
+  // When the open conversation was closed, when the list of conversations knows.
+  DateTime? _closedAt() {
+    for (final session in _c.sessions) {
+      if (session.id == _c.conversationId) return session.closedAt;
+    }
+    return null;
   }
 
   Widget _welcome(SynkoraChatStrings s) {
@@ -715,22 +890,27 @@ class _AssistantLayoutState extends State<_AssistantLayout> {
     );
   }
 
+  // Asks once how the chat went. [always]: also over another screen, when the user ends
+  // the conversation there.
+  Future<void> _askHowItWent({bool always = false}) async {
+    if (!(always || widget.askHowItWent) || !_c.canRateConversation) return;
+    _c.markConversationSurveyed();
+    _focus.unfocus();
+    final score = await showModalBottomSheet<int>(
+      context: context,
+      backgroundColor: Colors.white,
+      shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
+      builder: (sheet) => SynkoraChatStringsScope(
+          strings: SynkoraChatStrings.of(context),
+          child: _SatisfactionSheet(accent: _accents[1])),
+    );
+    if (score != null) unawaited(_c.rateConversation(score));
+  }
+
   // Closing the chat: ask once how it went, then hand over to the host app
   Future<void> _closeChat() async {
-    if (widget.askHowItWent && _c.canRateConversation) {
-      _c.markConversationSurveyed();
-      _focus.unfocus();
-      final score = await showModalBottomSheet<int>(
-        context: context,
-        backgroundColor: Colors.white,
-        shape: const RoundedRectangleBorder(
-            borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
-        builder: (sheet) => SynkoraChatStringsScope(
-            strings: SynkoraChatStrings.of(context),
-            child: _SatisfactionSheet(accent: _accents[1])),
-      );
-      if (score != null) unawaited(_c.rateConversation(score));
-    }
+    await _askHowItWent();
     widget.onClose?.call();
   }
 
@@ -741,7 +921,39 @@ class _AssistantLayoutState extends State<_AssistantLayout> {
           padding: EdgeInsets.only(bottom: bottomInset),
           child: const _HandoffFooter());
     }
-    final canSend = canType && _input.text.trim().isNotEmpty && !_busy;
+    // a conversation that has ended can only be read
+    if (_c.isCurrentSessionClosed) {
+      return Container(
+        key: const ValueKey('snkr-chat-ended'),
+        width: double.infinity,
+        padding: EdgeInsets.fromLTRB(24, 22, 24, 22 + bottomInset),
+        decoration: const BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+          boxShadow: [
+            BoxShadow(
+                color: Color(0x140A0D12), blurRadius: 16, offset: Offset(0, -4))
+          ],
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(s.chatEnded,
+                textAlign: TextAlign.center,
+                style: _aText(18, weight: FontWeight.w600, color: _aInk)),
+            const SizedBox(height: 6),
+            Text(s.conversationReadOnly,
+                textAlign: TextAlign.center,
+                style: _aText(14, color: _aMuted, height: 1.4)),
+          ],
+        ),
+      );
+    }
+    final hasText = _input.text.trim().isNotEmpty;
+    final canSend = canType && (hasText || _picked.isNotEmpty) && !_busy;
+    final attach = _canAttach && canType;
+    // the paperclip until there is something to send
+    final showSend = !attach || hasText || _picked.isNotEmpty || _busy;
     final focused = _focus.hasFocus;
     return _TypingGlow(
       // a soft glow rises behind the input, and a little above it, while the
@@ -753,13 +965,29 @@ class _AssistantLayoutState extends State<_AssistantLayout> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           mainAxisSize: MainAxisSize.min,
           children: [
-            // one pill: the text, and the send button at its end
+            if (_picked.isNotEmpty) ...[
+              SizedBox(
+                height: 64,
+                child: ListView.separated(
+                  scrollDirection: Axis.horizontal,
+                  itemCount: _picked.length,
+                  separatorBuilder: (_, __) => const SizedBox(width: 8),
+                  itemBuilder: (_, i) => _PickedPicture(
+                    picture: _picked[i],
+                    removeLabel: s.attachRemove,
+                    onRemove: () => setState(() => _picked.removeAt(i)),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 8),
+            ],
+            // one pill: the text, and the paperclip or the send button at its end
             AnimatedContainer(
               duration: const Duration(milliseconds: 120),
-              padding: const EdgeInsets.fromLTRB(18, 5, 6, 5),
+              padding: const EdgeInsets.fromLTRB(22, 6, 8, 6),
               decoration: BoxDecoration(
                 color: Colors.white,
-                borderRadius: BorderRadius.circular(24),
+                borderRadius: BorderRadius.circular(28),
                 border: Border.all(
                     color: focused ? _accents[1] : _aBorderStrong,
                     width: focused ? 1.5 : 1),
@@ -782,42 +1010,63 @@ class _AssistantLayoutState extends State<_AssistantLayout> {
                       maxLines: 5,
                       textInputAction: TextInputAction.send,
                       onSubmitted: (_) => _ask(_input.text),
-                      style: _aText(15, color: _aInk, height: 1.4),
+                      style: _aText(16, color: _aInk, height: 1.4),
                       cursorColor: _accents[1],
                       decoration: InputDecoration(
                         isCollapsed: true,
                         border: InputBorder.none,
                         hintText: _placeholder(s),
-                        hintStyle: _aText(15, color: _aMuted, height: 1.4),
-                        contentPadding: const EdgeInsets.symmetric(vertical: 8),
+                        hintStyle: _aText(16, color: _aMuted, height: 1.4),
+                        contentPadding: const EdgeInsets.symmetric(vertical: 9),
                       ),
                     ),
                   ),
                   const SizedBox(width: 8),
-                  Semantics(
-                    button: true,
-                    label: s.send,
-                    child: GestureDetector(
-                      onTap: canSend ? () => _ask(_input.text) : null,
-                      child: AnimatedContainer(
-                        duration: const Duration(milliseconds: 120),
-                        width: 34,
-                        height: 34,
-                        decoration: BoxDecoration(
-                          shape: BoxShape.circle,
-                          gradient: canSend
-                              ? LinearGradient(
-                                  colors: _accents,
-                                  begin: Alignment.topLeft,
-                                  end: Alignment.bottomRight)
-                              : null,
-                          color: canSend ? null : _aBorderStrong,
+                  if (showSend)
+                    Semantics(
+                      button: true,
+                      label: s.send,
+                      child: GestureDetector(
+                        key: const ValueKey('snkr-send'),
+                        onTap: canSend ? () => _ask(_input.text) : null,
+                        child: AnimatedContainer(
+                          duration: const Duration(milliseconds: 120),
+                          width: 40,
+                          height: 40,
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            gradient: canSend
+                                ? LinearGradient(
+                                    colors: _accents,
+                                    begin: Alignment.topLeft,
+                                    end: Alignment.bottomRight)
+                                : null,
+                            // nothing to send yet: a pale tint of the accent
+                            color: canSend
+                                ? null
+                                : Color.lerp(Colors.white, _accents[1], 0.16),
+                          ),
+                          child: const Icon(Icons.arrow_upward_rounded,
+                              size: 20, color: Colors.white),
                         ),
-                        child: const Icon(Icons.arrow_upward_rounded,
-                            size: 18, color: Colors.white),
+                      ),
+                    )
+                  else
+                    Semantics(
+                      button: true,
+                      label: s.attachPicture,
+                      child: InkWell(
+                        key: const ValueKey('snkr-attach'),
+                        customBorder: const CircleBorder(),
+                        onTap: _chooseAttachment,
+                        child: const SizedBox(
+                          width: 40,
+                          height: 40,
+                          child: Icon(Icons.attach_file_rounded,
+                              size: 22, color: _aMuted),
+                        ),
                       ),
                     ),
-                  ),
                 ],
               ),
             ),
@@ -825,7 +1074,7 @@ class _AssistantLayoutState extends State<_AssistantLayout> {
               const SizedBox(height: 8),
               Text(_theme.disclaimer,
                   textAlign: TextAlign.center,
-                  style: _aText(11, color: _aSubtle, height: 1.45)),
+                  style: _aText(12, color: _aMuted, height: 1.45)),
             ],
             // which version of the chat this build has
             const SizedBox(height: 4),
@@ -844,223 +1093,124 @@ class _AssistantLayoutState extends State<_AssistantLayout> {
   }
 }
 
-class _HeaderButton extends StatelessWidget {
-  final IconData icon;
-  final String tooltip;
-  final VoidCallback? onTap;
-
-  const _HeaderButton(
-      {super.key, required this.icon, required this.tooltip, this.onTap});
+/// The day a conversation began, and what kind it is: "21 APR 2025 · SUPPORT".
+class _DateLine extends StatelessWidget {
+  final DateTime date;
+  final String label;
+  const _DateLine({required this.date, this.label = ''});
 
   @override
   Widget build(BuildContext context) {
-    return IconButton(
-      tooltip: tooltip,
-      onPressed: onTap,
-      icon: Icon(icon, size: 20),
-      color: const Color(0xFF535862),
-      disabledColor: _aSubtle,
-      style: IconButton.styleFrom(
-          shape:
-              RoundedRectangleBorder(borderRadius: BorderRadius.circular(8))),
+    final day = _aDay(context, date.toLocal());
+    final text = label.trim().isEmpty ? day : '$day · ${label.trim()}';
+    return Padding(
+      padding: const EdgeInsets.only(top: 6, bottom: 22),
+      child: Text(text.toUpperCase(),
+          key: const ValueKey('snkr-date-line'),
+          textAlign: TextAlign.center,
+          style: _aText(12, weight: FontWeight.w500, color: _aMuted)
+              .copyWith(letterSpacing: 0.6)),
     );
   }
 }
 
-// Recent chats, newest first, grouped by day: a drawer from the left edge.
-// Pops with the picked chat's id, or [newChat].
-class _HistoryDrawer extends StatelessWidget {
-  final SynkoraChatController controller;
-
-  const _HistoryDrawer({required this.controller});
-
-  static const newChat = '\u0000new';
-
-  static String ago(DateTime at, SynkoraChatStrings s) {
-    final diff = DateTime.now().difference(at);
-    if (diff.inMinutes < 1) return s.now;
-    if (diff.inMinutes < 60) return s.minutesAgo(diff.inMinutes);
-    if (diff.inHours < 24) return s.hoursAgo(diff.inHours);
-    if (diff.inDays < 7) return s.daysAgo(diff.inDays);
-    return s.weeksAgo(diff.inDays ~/ 7);
-  }
+/// The line that ends a closed conversation: "Chat closed · 9:15 AM".
+class _ClosedLine extends StatelessWidget {
+  final DateTime? at;
+  const _ClosedLine({this.at});
 
   @override
   Widget build(BuildContext context) {
     final s = SynkoraChatStrings.of(context);
-    final width = MediaQuery.of(context).size.width;
-    return Align(
-      alignment: Alignment.centerLeft,
-      child: Material(
-        color: Colors.white,
-        elevation: 0,
-        child: Container(
-          width: width < 360 ? width * 0.86 : 300,
-          height: double.infinity,
-          decoration: const BoxDecoration(
-            color: Colors.white,
-            border: Border(right: BorderSide(color: _aBorder)),
-            boxShadow: [
-              BoxShadow(
-                  color: Color(0x290A0D12),
-                  blurRadius: 28,
-                  offset: Offset(0, 12),
-                  spreadRadius: -6),
-            ],
-          ),
-          child: SafeArea(
-            right: false,
-            child: ListenableBuilder(
-              listenable: controller,
-              builder: (context, _) => Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  SizedBox(
-                    height: 56,
-                    child: Padding(
-                      padding: const EdgeInsets.only(left: 16, right: 8),
-                      child: Row(
-                        children: [
-                          const Icon(Icons.schedule_rounded,
-                              size: 18, color: _aMuted),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Text(s.assistantRecentChats,
-                                style: _aText(14,
-                                    weight: FontWeight.w600, color: _aInk)),
-                          ),
-                          _HeaderButton(
-                              icon: Icons.close_rounded,
-                              tooltip: s.close,
-                              onTap: () => Navigator.of(context).pop()),
-                        ],
-                      ),
-                    ),
-                  ),
-                  const Divider(height: 1, thickness: 1, color: _aBorder),
-                  Padding(
-                    padding: const EdgeInsets.all(8),
-                    child: OutlinedButton.icon(
-                      onPressed: controller.isStreaming
-                          ? null
-                          : () => Navigator.of(context).pop(newChat),
-                      icon: const Icon(Icons.edit_outlined,
-                          size: 16, color: Color(0xFF535862)),
-                      label: Text(s.newChat,
-                          style: _aText(13,
-                              weight: FontWeight.w500, color: _aInk)),
-                      style: OutlinedButton.styleFrom(
-                        backgroundColor: Colors.white,
-                        foregroundColor: _aInk,
-                        disabledForegroundColor: _aSubtle,
-                        minimumSize: const Size.fromHeight(38),
-                        side: const BorderSide(color: _aBorderStrong),
-                        shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(8)),
-                      ),
-                    ),
-                  ),
-                  Expanded(child: _list(context, s)),
-                ],
-              ),
-            ),
-          ),
-        ),
-      ),
+    final time = at == null ? '' : _aTime(context, at!.toLocal());
+    return Padding(
+      padding: const EdgeInsets.only(top: 8, bottom: 14),
+      child: Text(time.isEmpty ? s.chatClosed : '${s.chatClosed} · $time',
+          key: const ValueKey('snkr-closed-line'),
+          textAlign: TextAlign.center,
+          style: _aText(13, color: _aMuted)),
     );
   }
+}
 
-  Widget _list(BuildContext context, SynkoraChatStrings s) {
-    final sessions = controller.sessions;
-    if (sessions.isEmpty) {
-      if (controller.sessionsLoading) {
-        return const Center(
-            child: SizedBox(
-                width: 20,
-                height: 20,
-                child: CircularProgressIndicator(strokeWidth: 2)));
-      }
-      return Padding(
-        padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
-        child: Text(s.assistantNoChats, style: _aText(13, color: _aMuted)),
-      );
-    }
-    final now = DateTime.now();
-    bool isToday(DateTime at) {
-      final local = at.toLocal();
-      return local.year == now.year &&
-          local.month == now.month &&
-          local.day == now.day;
-    }
+/// A message as one line of plain words, for a preview: links as their text, no markdown marks.
+String _aPlain(String text) => text
+    .replaceAllMapped(RegExp(r'\[([^\]]*)\]\([^)]*\)'), (m) => m[1]!)
+    .replaceAll(RegExp(r'[*_`#>|]'), '')
+    .replaceAll(RegExp(r'\s+'), ' ')
+    .trim();
 
-    final groups = [
-      (s.assistantToday, sessions.where((x) => isToday(x.lastActivityAt))),
-      (s.assistantEarlier, sessions.where((x) => !isToday(x.lastActivityAt))),
-    ];
-    return ListView(
-      padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
-      children: [
-        for (final (label, items) in groups)
-          if (items.isNotEmpty) ...[
-            Padding(
-              padding: const EdgeInsets.fromLTRB(8, 8, 8, 4),
-              child: Text(label,
-                  style: _aText(12, weight: FontWeight.w500, color: _aMuted)),
-            ),
-            for (final session in items) _row(context, s, session),
-          ],
-      ],
-    );
+/// A day in the reader's language ("Apr 21, 2025"); the app's own date words when it has
+/// them, else numbers.
+String _aDay(BuildContext context, DateTime date) {
+  final words =
+      Localizations.of<MaterialLocalizations>(context, MaterialLocalizations);
+  if (words != null) return words.formatShortDate(date);
+  String two(int n) => n.toString().padLeft(2, '0');
+  return '${date.year}-${two(date.month)}-${two(date.day)}';
+}
+
+/// A time of day in the reader's language and clock ("8:45 PM", "20:45").
+String _aTime(BuildContext context, DateTime date) {
+  final words =
+      Localizations.of<MaterialLocalizations>(context, MaterialLocalizations);
+  if (words != null) {
+    return words.formatTimeOfDay(TimeOfDay.fromDateTime(date),
+        alwaysUse24HourFormat:
+            MediaQuery.maybeAlwaysUse24HourFormatOf(context) ?? false);
   }
+  String two(int n) => n.toString().padLeft(2, '0');
+  return '${two(date.hour)}:${two(date.minute)}';
+}
 
-  Widget _row(
-      BuildContext context, SynkoraChatStrings s, WidgetSession session) {
-    final current = session.id == controller.conversationId;
-    final preview = (session.firstMessage ?? '').trim();
-    final title = preview.isEmpty ? s.conversation : preview;
-    return Material(
-      color: current ? const Color(0xFFF5F5F5) : Colors.transparent,
-      borderRadius: BorderRadius.circular(8),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(8),
-        onTap: () => Navigator.of(context).pop(session.id),
-        child: Padding(
-          padding: const EdgeInsets.only(left: 8, top: 6, bottom: 6),
-          child: Row(
-            children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(title,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style:
-                            _aText(13, weight: FontWeight.w500, color: _aInk)),
-                    Text(ago(session.lastActivityAt, s),
-                        maxLines: 1, style: _aText(12, color: _aMuted)),
-                  ],
+/// A picture picked for the next message, with a way to take it off again.
+class _PickedPicture extends StatelessWidget {
+  final ChatAttachment picture;
+  final String removeLabel;
+  final VoidCallback onRemove;
+  const _PickedPicture(
+      {required this.picture, required this.removeLabel, required this.onRemove});
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      width: 64,
+      height: 64,
+      child: Stack(
+        children: [
+          Positioned.fill(
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(12),
+              child: Image.memory(picture.bytes!,
+                  fit: BoxFit.cover, gaplessPlayback: true),
+            ),
+          ),
+          Positioned(
+            top: 2,
+            right: 2,
+            child: Semantics(
+              button: true,
+              label: removeLabel,
+              child: GestureDetector(
+                key: const ValueKey('snkr-attach-remove'),
+                onTap: onRemove,
+                child: Container(
+                  width: 22,
+                  height: 22,
+                  decoration: const BoxDecoration(
+                      color: Color(0xCC181D27), shape: BoxShape.circle),
+                  child: const Icon(Icons.close_rounded,
+                      size: 14, color: Colors.white),
                 ),
               ),
-              IconButton(
-                tooltip: s.assistantDeleteChat(title),
-                onPressed: () => controller.deleteSession(session.id),
-                icon: const Icon(Icons.close_rounded, size: 16),
-                color: _aMuted,
-                visualDensity: VisualDensity.compact,
-                style: IconButton.styleFrom(
-                    shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(6))),
-              ),
-            ],
+            ),
           ),
-        ),
+        ],
       ),
     );
   }
 }
 
-/// The "+" after the topic chips; turns into an x while the list is open.
 class _MoreTopicsButton extends StatelessWidget {
   final bool open;
   final String tooltip;
@@ -1337,36 +1487,102 @@ class _CategoryChip extends StatelessWidget {
 
 class _UserRow extends StatelessWidget {
   final String text;
+  final List<ChatAttachment> pictures;
 
-  const _UserRow({required this.text});
+  /// The pictures are still on their way to the server.
+  final bool sending;
+  const _UserRow(
+      {required this.text, this.pictures = const [], this.sending = false});
+
+  static const _shape = BorderRadius.only(
+    topLeft: Radius.circular(18),
+    topRight: Radius.circular(18),
+    bottomLeft: Radius.circular(18),
+    bottomRight: Radius.circular(4),
+  );
 
   @override
   Widget build(BuildContext context) {
+    final s = SynkoraChatStrings.of(context);
+    final width = MediaQuery.of(context).size.width;
+    final words = text.trim().isEmpty
+        ? null
+        : SelectableText(text, style: _aText(15, color: _aInk, height: 1.4));
     return Padding(
-      padding: const EdgeInsets.only(bottom: 14),
+      padding: const EdgeInsets.only(bottom: 18),
       child: Align(
-        alignment: Alignment.centerRight,
+        alignment: AlignmentDirectional.centerEnd,
         child: ConstrainedBox(
-          constraints:
-              BoxConstraints(maxWidth: MediaQuery.of(context).size.width * 0.8),
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-            // the user's own words: white on the dark ink colour
-            decoration: const BoxDecoration(
-              color: _aInk,
-              borderRadius: BorderRadius.only(
-                topLeft: Radius.circular(14),
-                topRight: Radius.circular(4),
-                bottomLeft: Radius.circular(14),
-                bottomRight: Radius.circular(14),
-              ),
-            ),
-            child: SelectableText(text,
-                style: _aText(15, color: Colors.white, height: 1.4)),
-          ),
+          constraints: BoxConstraints(
+              maxWidth: pictures.isEmpty ? width * 0.8 : width * 0.62),
+          child: pictures.isEmpty
+              ? Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
+                  decoration: BoxDecoration(
+                    color: _aFill,
+                    borderRadius: _shape,
+                    border: Border.all(color: _aFillBorder),
+                  ),
+                  child: words,
+                )
+              : Column(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    // the pictures, then what the user wrote about them
+                    Container(
+                      key: const ValueKey('snkr-picture-message'),
+                      clipBehavior: Clip.antiAlias,
+                      decoration: BoxDecoration(
+                        color: _aFill,
+                        borderRadius: BorderRadius.circular(16),
+                        border: Border.all(color: _aFillBorder),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          for (final picture in pictures)
+                            AspectRatio(
+                              aspectRatio: 4 / 3,
+                              child: _picture(picture),
+                            ),
+                          if (words != null)
+                            Padding(
+                              padding:
+                                  const EdgeInsets.fromLTRB(12, 10, 12, 12),
+                              child: words,
+                            ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                        '${s.attachPhoto} · ${sending ? s.attachSending : s.attachDelivered}',
+                        style: _aText(11.5, color: _aMuted)),
+                  ],
+                ),
         ),
       ),
     );
+  }
+
+  Widget _picture(ChatAttachment picture) {
+    const missing = ColoredBox(
+        color: _aFillBorder,
+        child: Icon(Icons.image_outlined, color: _aSubtle, size: 28));
+    final bytes = picture.bytes;
+    if (bytes != null) {
+      return Image.memory(bytes,
+          fit: BoxFit.cover,
+          gaplessPlayback: true,
+          errorBuilder: (_, __, ___) => missing);
+    }
+    final url = picture.url;
+    if (url == null) return missing;
+    return Image.network(url,
+        fit: BoxFit.cover, errorBuilder: (_, __, ___) => missing);
   }
 }
 
@@ -1420,6 +1636,12 @@ class _AnswerParts {
 
 class _AnswerRow extends StatelessWidget {
   final ChatMessage message;
+
+  /// The cards, map, progress and choices of this answer.
+  final List<ChatBlock> blocks;
+
+  /// Asks for a picture (`photo` or `upload`); null where none can be sent.
+  final void Function(String source)? onAttach;
   final List<AgentStep> activity;
   final List<Color> accents;
   final bool busy;
@@ -1437,6 +1659,8 @@ class _AnswerRow extends StatelessWidget {
 
   const _AnswerRow({
     required this.message,
+    this.blocks = const [],
+    this.onAttach,
     this.activity = const [],
     required this.accents,
     required this.busy,
@@ -1454,28 +1678,61 @@ class _AnswerRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final streaming = message.isStreaming;
+    final waiting = streaming && message.content.isEmpty;
+    final before = [
+      for (final block in blocks)
+        if (block.beforeText) block
+    ];
+    final after = [
+      for (final block in blocks)
+        if (!block.beforeText) block
+    ];
     return Padding(
-      padding: const EdgeInsets.only(bottom: 14),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Padding(
-            padding: const EdgeInsets.only(top: 6),
-            child: streaming && message.content.isEmpty
-                ? const SizedBox(
-                    width: 26,
-                    height: 26,
-                    child: Center(child: _TypingShapes()))
-                : _AssistantMark(
-                    size: 26, colors: accents, spinning: streaming),
-          ),
-          const SizedBox(width: 8),
-          Flexible(
-            child: streaming && message.content.isEmpty
-                ? (activity.isEmpty
-                    ? const _AssistantTyping()
-                    : _AssistantSteps(steps: activity, accent: accents[1]))
-                : _withRating(_withSteps(_AnswerBubble(
+      padding: const EdgeInsets.only(bottom: 18),
+      child: waiting
+          ? Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                // what has arrived so far stays in view while the rest is worked on
+                if (blocks.isNotEmpty) ...[
+                  _blocks(blocks),
+                  const SizedBox(height: 12),
+                ],
+                // the shapes turn while the assistant works; the step it is on beside them
+                Row(
+                  children: [
+                    const SizedBox(
+                        width: 26,
+                        height: 22,
+                        child: Center(child: _TypingShapes())),
+                    const SizedBox(width: 8),
+                    Flexible(
+                      child: Text(
+                          activity.isEmpty || activity.last.done
+                              ? SynkoraChatStrings.of(context).statusWorking
+                              : activity.last.label,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: _aText(15, color: _aBody, height: 1.4)),
+                    ),
+                  ],
+                ),
+                if (activity.length > 1) ...[
+                  const SizedBox(height: 8),
+                  _AssistantSteps(steps: activity, accent: accents[1]),
+                ],
+              ],
+            )
+          : _withRating(_withSteps(Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (before.isNotEmpty) _blocks(before),
+                if (before.isNotEmpty &&
+                    (message.content.isNotEmpty || plan != null))
+                  const SizedBox(height: 12),
+                // an answer that is only cards has no text to show
+                if (message.content.isNotEmpty || plan != null)
+                  _AnswerBubble(
                     content: message.content,
                     accent: accents[1],
                     done: !streaming,
@@ -1484,12 +1741,27 @@ class _AnswerRow extends StatelessWidget {
                     onLinkTap: onLinkTap,
                     pagePaths: pagePaths,
                     footer: plan == null ? null : _planCards(plan!),
-                  ))),
-          ),
-        ],
-      ),
+                  ),
+                if (after.isNotEmpty &&
+                    (message.content.isNotEmpty ||
+                        plan != null ||
+                        before.isNotEmpty))
+                  const SizedBox(height: 12),
+                if (after.isNotEmpty) _blocks(after),
+              ],
+            ))),
     );
   }
+
+  Widget _blocks(List<ChatBlock> list) => SynkoraChatBlocksView(
+        blocks: list,
+        accents: accents,
+        busy: busy,
+        onAsk: onAsk,
+        onLinkTap: onLinkTap,
+        onAttach: onAttach,
+        pagePaths: pagePaths,
+      );
 
   // A drafted message the user can rewrite, then the card to confirm the change
   Widget _planCards(ChangePlan plan) {
@@ -1614,20 +1886,7 @@ class _AnswerBubbleState extends State<_AnswerBubble>
     final pop = CurvedAnimation(
         parent: _arrive,
         curve: const Interval(0.25, 1, curve: Curves.easeOutBack));
-    return Stack(
-      children: [
-        Positioned.fill(
-          child: FadeTransition(
-            opacity: _arrive,
-            child: Container(
-              decoration: BoxDecoration(
-                  gradient: _aWash, borderRadius: BorderRadius.circular(16)),
-            ),
-          ),
-        ),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
-          child: Column(
+    return Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               if (parts.markdown.isNotEmpty)
@@ -1706,7 +1965,7 @@ class _AnswerBubbleState extends State<_AnswerBubble>
                               child: Material(
                                 color: Colors.white,
                                 shape: const StadiumBorder(
-                                    side: BorderSide(color: _aBorderStrong)),
+                                    side: BorderSide(color: Color(0xFFE4E4F0))),
                                 clipBehavior: Clip.antiAlias,
                                 child: InkWell(
                                   onTap: widget.busy
@@ -1714,9 +1973,9 @@ class _AnswerBubbleState extends State<_AnswerBubble>
                                       : () => widget.onAsk(question),
                                   child: Padding(
                                     padding: const EdgeInsets.symmetric(
-                                        horizontal: 14, vertical: 9),
+                                        horizontal: 16, vertical: 10),
                                     child: Text(question,
-                                        style: _aText(14,
+                                        style: _aText(15,
                                             weight: FontWeight.w600,
                                             color: _aInk)),
                                   ),
@@ -1731,10 +1990,7 @@ class _AnswerBubbleState extends State<_AnswerBubble>
                   ),
                 ),
             ],
-          ),
-        ),
-      ],
-    );
+          );
   }
 
   MarkdownStyleSheet _answerStyle() {
@@ -2460,6 +2716,10 @@ class _AssistantHome extends StatefulWidget {
 
   /// The chat that is open, shown as a "Recent message" card that leads back to it.
   final ({String title, String preview})? openChat;
+
+  /// The open chat has an answer the user has not read.
+  final bool unseen;
+  final String assistantName;
   final VoidCallback onOpenChat;
   final String welcome;
   final List<SuggestionPrompt> tiles;
@@ -2474,6 +2734,8 @@ class _AssistantHome extends StatefulWidget {
   const _AssistantHome({
     required this.home,
     required this.openChat,
+    this.unseen = false,
+    required this.assistantName,
     required this.onOpenChat,
     required this.welcome,
     required this.tiles,
@@ -2606,7 +2868,13 @@ class _AssistantHomeState extends State<_AssistantHome> {
               ),
             ),
           ),
-          _tabs(s),
+          _AssistantTabs(
+            onMessages: false,
+            // the dot says a chat is open behind the tab
+            dot: widget.openChat != null,
+            accent: widget.accent,
+            onPick: widget.onMessages,
+          ),
         ],
       ),
     );
@@ -2633,15 +2901,16 @@ class _AssistantHomeState extends State<_AssistantHome> {
                 style: _aText(12, weight: FontWeight.w500, color: _aMuted)),
             const SizedBox(height: 8),
             Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Container(
-                  width: 32,
-                  height: 32,
+                  width: 36,
+                  height: 36,
                   alignment: Alignment.center,
                   decoration: const BoxDecoration(
                       color: _aInk, shape: BoxShape.circle),
-                  child: const Icon(Icons.chat_bubble_outline_rounded,
-                      size: 15, color: Colors.white),
+                  child: const Icon(Icons.sms_outlined,
+                      size: 17, color: Colors.white),
                 ),
                 const SizedBox(width: 10),
                 Expanded(
@@ -2654,16 +2923,33 @@ class _AssistantHomeState extends State<_AssistantHome> {
                           style: _aText(14,
                               weight: FontWeight.w600, color: _aInk)),
                       if (chat.preview.isNotEmpty)
-                        Text(chat.preview,
+                        Text('${widget.assistantName}: ${chat.preview}',
                             maxLines: 2,
                             overflow: TextOverflow.ellipsis,
-                            style: _aText(12, color: _aMuted, height: 1.35)),
+                            style: _aText(12.5, color: _aBody, height: 1.35)),
                     ],
                   ),
                 ),
-                const SizedBox(width: 6),
-                const Icon(Icons.chevron_right_rounded,
-                    size: 18, color: _aMuted),
+                const SizedBox(width: 8),
+                // the conversation is going on now
+                Padding(
+                  padding: const EdgeInsets.only(top: 2),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(s.timeNow,
+                          style: _aText(12,
+                              weight: FontWeight.w600, color: widget.accent)),
+                      const SizedBox(width: 6),
+                      Container(
+                        width: 8,
+                        height: 8,
+                        decoration: BoxDecoration(
+                            color: widget.accent, shape: BoxShape.circle),
+                      ),
+                    ],
+                  ),
+                ),
               ],
             ),
           ],
@@ -2908,64 +3194,6 @@ class _AssistantHomeState extends State<_AssistantHome> {
     );
   }
 
-  Widget _tabs(SynkoraChatStrings s) {
-    Widget tab(IconData icon, String label,
-            {required bool on, bool dot = false, VoidCallback? onTap}) =>
-        Expanded(
-          child: InkWell(
-            onTap: onTap,
-            child: Padding(
-              padding: const EdgeInsets.only(top: 8, bottom: 6),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Stack(
-                    clipBehavior: Clip.none,
-                    children: [
-                      Icon(icon, size: 22, color: on ? _aInk : _aSubtle),
-                      if (dot)
-                        Positioned(
-                          right: -2,
-                          top: -1,
-                          child: Container(
-                            key: const ValueKey('snkr-home-chat-dot'),
-                            width: 7,
-                            height: 7,
-                            decoration: BoxDecoration(
-                                color: widget.accent, shape: BoxShape.circle),
-                          ),
-                        ),
-                    ],
-                  ),
-                  const SizedBox(height: 2),
-                  Text(label,
-                      style: _aText(11,
-                          weight: on ? FontWeight.w600 : FontWeight.w400,
-                          color: on ? _aInk : _aSubtle)),
-                ],
-              ),
-            ),
-          ),
-        );
-    return DecoratedBox(
-      decoration: const BoxDecoration(
-          color: Colors.white,
-          border: Border(top: BorderSide(color: _aBorder))),
-      child: SafeArea(
-        top: false,
-        child: Row(
-          children: [
-            tab(Icons.home_outlined, s.homeTabHome, on: true),
-            // the dot says a chat is open behind the tab
-            tab(Icons.chat_bubble_outline_rounded, s.homeTabMessages,
-                on: false,
-                dot: widget.openChat != null,
-                onTap: widget.onMessages),
-          ],
-        ),
-      ),
-    );
-  }
 }
 
 /// "Rate this answer": a thumbs up and a thumbs down under an answer.
@@ -3161,13 +3389,6 @@ class _FacePainter extends CustomPainter {
 }
 
 /// Shown beside the typing shapes until the assistant's first step arrives.
-class _AssistantTyping extends StatelessWidget {
-  const _AssistantTyping();
-
-  @override
-  Widget build(BuildContext context) => const SizedBox(height: 38);
-}
-
 /// The typing animation: a square that turns a quarter, then a triangle and a
 /// circle that swell in turn, on a 0.9 second loop.
 class _TypingShapes extends StatefulWidget {

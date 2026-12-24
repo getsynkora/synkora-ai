@@ -28,7 +28,13 @@ from src.helpers.streaming_helpers import convert_to_json_serializable
 from src.services.agents.config import AgenticConfig
 from src.services.agents.error_tracker import FunctionCallingErrorTracker
 from src.services.agents.execution_budget import execution_deadline
-from src.services.agents.tool_display import chart_from_display
+from src.services.agents.message_pictures import (
+    PICTURES_KEY,
+    anthropic_messages,
+    google_parts,
+    openai_messages,
+)
+from src.services.agents.tool_display import blocks_from_display, chart_from_display
 from src.services.observability.langfuse_service import LangfuseService
 from src.services.security.output_sanitizer import escape_prompt_attr, neutralize_trust_tags
 
@@ -552,8 +558,12 @@ class FunctionCallingHandler:
             for msg in messages:
                 role = msg.get("role", "user")
                 content = msg.get("content", "")
-                if role in ["user", "assistant"] and content:
+                # pictures the user sent ride on their message (message_pictures); one may come without words
+                pictures = msg.get(PICTURES_KEY) if role == "user" else None
+                if role in ["user", "assistant"] and (content or pictures):
                     entry: dict = {"role": role, "content": content}
+                    if pictures:
+                        entry[PICTURES_KEY] = pictures
                     # DeepSeek reasoning models require reasoning_content to be echoed back
                     if role == "assistant":
                         rc = msg.get("reasoning_content")
@@ -950,6 +960,10 @@ class FunctionCallingHandler:
                 display_chart = chart_from_display(result) if exec_result.success else None
                 if display_chart:
                     yield {"type": "chart", "chart": display_chart}
+                # Cards, a map and other rich parts the tool asks to show (see tool_display)
+                display_blocks = blocks_from_display(result) if exec_result.success else None
+                if display_blocks:
+                    yield {"type": "blocks", "blocks": display_blocks}
 
                 # If this was a chart creation tool, also emit a chart event
                 # Handle internal_generate_chart, internal_query_and_chart, and generate_chart_from_data
@@ -1508,7 +1522,7 @@ class FunctionCallingHandler:
         self, conversation_history: list[dict[str, Any]], temperature: float, max_tokens: int | None
     ) -> Any:
         """Generate with OpenAI function calling."""
-        messages = self._convert_history_to_openai_format(conversation_history)
+        messages = openai_messages(self._convert_history_to_openai_format(conversation_history), self.llm_client)
         tools = self._convert_to_openai_format()
 
         # Check if tracing should be enabled
@@ -1645,7 +1659,7 @@ class FunctionCallingHandler:
         self, conversation_history: list[dict[str, Any]], temperature: float, max_tokens: int | None
     ) -> Any:
         """Generate with Anthropic Claude tool use."""
-        messages = self._convert_history_to_anthropic_format(conversation_history)
+        messages = anthropic_messages(self._convert_history_to_anthropic_format(conversation_history), self.llm_client)
         tools = self._convert_to_anthropic_format()
 
         # Extract system prompt from conversation history (Anthropic requires it top-level)
@@ -2229,6 +2243,8 @@ class FunctionCallingHandler:
                 names[call["id"]] = call["function"]["name"]
             if message.get("_google_parts"):
                 parts = message["_google_parts"]  # Keep provider thought signatures intact.
+            elif role == "user" and message.get(PICTURES_KEY):
+                parts = google_parts(message, self.llm_client)
             else:
                 parts = [types.Part(text=message["content"])] if message.get("content") else []
                 parts.extend(
@@ -2251,7 +2267,14 @@ class FunctionCallingHandler:
                 # System message (contains instructions/context)
                 messages.append({"role": "system", "content": msg["content"]})
             elif msg["role"] == "user":
-                messages.append({"role": "user", "content": msg["content"]})
+                # pictures stay on the message; they take the provider's shape right before the request
+                messages.append(
+                    {
+                        "role": "user",
+                        "content": msg["content"],
+                        **({PICTURES_KEY: msg[PICTURES_KEY]} if msg.get(PICTURES_KEY) else {}),
+                    }
+                )
             elif msg["role"] == "assistant":
                 # Check if this is a function call message
                 if "tool_calls" in msg:
@@ -2385,7 +2408,13 @@ class FunctionCallingHandler:
 
             elif role == "user":
                 content = msg.get("content", "")
-                messages.append({"role": "user", "content": content})
+                messages.append(
+                    {
+                        "role": "user",
+                        "content": content,
+                        **({PICTURES_KEY: msg[PICTURES_KEY]} if msg.get(PICTURES_KEY) else {}),
+                    }
+                )
                 i += 1
 
             else:

@@ -354,6 +354,30 @@ class TestHappyPath:
         assert prompt_kwargs["context_text"] == "CONTEXT"
         assert sorted(h.service._select_tools.call_args.args[3]) == ["mcp_tool", "platform_list_agents"]
 
+    async def test_pictures_among_the_attachments_ride_on_the_message(self):
+        h = Harness()
+        h.conversation()
+        attachments = [{"file_name": "p.jpg", "file_type": "image/jpeg", "s3_key": "k"}]
+        picture = {"mime_type": "image/jpeg", "data": "QQ=="}
+        with h.patched(), patch.object(mod, "load_pictures", new=AsyncMock(return_value=[picture])) as load:
+            events = [
+                _payload(e)
+                async for e in h.service.stream_agent_response(
+                    "helper", "what is this?", None, str(CONV_ID), attachments, None, db=h.db, tenant_id=TENANT_ID
+                )
+            ]
+        assert _types(events)[-1] == "done"
+        # read only from the agent's workspace and this conversation's own folder
+        load.assert_awaited_once_with(attachments, TENANT_ID, CONV_ID)
+        assert h.service._build_prompt.await_args.kwargs["pictures"] == [picture]
+
+    async def test_a_message_without_attachments_reads_no_pictures(self):
+        h = Harness()
+        with patch.object(mod, "load_pictures", new=AsyncMock()) as load:
+            await h.run()
+        load.assert_not_awaited()
+        assert h.service._build_prompt.await_args.kwargs["pictures"] == []
+
     async def test_hitl_config_handoff_and_pending_approval(self):
         db_agent = _db_agent(tools_config={"chat_hitl": {"enabled": True, "mode": "explicit", "tools": ["send"]}})
         h = Harness(load_result=_load_result(db_agent=db_agent))
