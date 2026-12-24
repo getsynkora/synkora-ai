@@ -22,7 +22,6 @@ const _aSubtle = Color(0xFFA4A7AE);
 const _aBorder = Color(0xFFE9EAEB);
 const _aBorderStrong = Color(0xFFD5D7DA);
 const _aHover = Color(0xFFFAFAFA);
-const _aUserBubble = Color(0xFFF5F5F5);
 const _aStepBg = Color(0xFFEFEDFD);
 const _aStepFg = Color(0xFF5B4FD6);
 const _aChipBg = Color(0xFFF4F3FF);
@@ -97,6 +96,11 @@ const _aIcons = <String, IconData>{
   'calendar': Icons.calendar_today_outlined,
   'bell': Icons.notifications_none_rounded,
   'lock': Icons.lock_outline_rounded,
+  'unlock': Icons.lock_open_rounded,
+  'battery': Icons.battery_std_outlined,
+  'alert': Icons.warning_amber_rounded,
+  'warning': Icons.warning_amber_rounded,
+  'more': Icons.more_horiz_rounded,
   'star': Icons.star_outline_rounded,
 };
 
@@ -147,6 +151,10 @@ class _AssistantLayoutState extends State<_AssistantLayout> {
   final _topicsLink = LayerLink();
   final _topicsGroup = Object();
   bool _scrollPending = false;
+  // With a home screen there are two tabs: Home, and the chat (its start screen with the
+  // message box, or the conversation). Home is in front until a chat is opened.
+  bool _onHome = true;
+  bool _hadMessages = false;
 
   SynkoraChatController get _c => widget.controller;
   WidgetTheme get _theme => _c.config?.theme ?? WidgetTheme.defaults;
@@ -162,7 +170,9 @@ class _AssistantLayoutState extends State<_AssistantLayout> {
     _focus.addListener(() => setState(() {}));
     // Opened on a conversation that is already loaded (back from another screen): the controller
     // has nothing new to announce, so nothing else would move the list off its first message.
-    if (_c.messages.isNotEmpty) _jumpToLatest();
+    _hadMessages = _c.messages.isNotEmpty;
+    _onHome = !_hadMessages;
+    if (_hadMessages) _jumpToLatest();
   }
 
   @override
@@ -175,7 +185,13 @@ class _AssistantLayoutState extends State<_AssistantLayout> {
   }
 
   void _onUpdate() {
-    if (_scrollPending || _c.messages.isEmpty) return;
+    // a conversation arrived (the saved one, a picked one, a message the app sent in): show it
+    final hasMessages = _c.messages.isNotEmpty;
+    if (hasMessages && !_hadMessages && _onHome && mounted) {
+      setState(() => _onHome = false);
+    }
+    _hadMessages = hasMessages;
+    if (_scrollPending || !hasMessages) return;
     _scrollPending = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _scrollPending = false;
@@ -213,6 +229,7 @@ class _AssistantLayoutState extends State<_AssistantLayout> {
     final question = text.trim();
     if (question.isEmpty || _busy) return;
     _input.clear();
+    _onHome = false;
     if (_c.shouldShowPreChatForm) {
       setState(() => _pendingText = question);
       return;
@@ -227,9 +244,20 @@ class _AssistantLayoutState extends State<_AssistantLayout> {
     if (pending != null) _c.send(pending);
   }
 
+  // A new chat opens on the start screen with the message box, not on Home.
   Future<void> _newChat() async {
     await _c.startNewSession();
+    if (!mounted) return;
+    setState(() => _onHome = false);
     _focus.requestFocus();
+  }
+
+  void _showChat() => setState(() => _onHome = false);
+
+  void _showHome() {
+    _focus.unfocus();
+    if (_topicsMenu.isShowing) _topicsMenu.hide();
+    setState(() => _onHome = true);
   }
 
   // Recent chats in a drawer from the left edge; picking one opens it here.
@@ -260,6 +288,8 @@ class _AssistantLayoutState extends State<_AssistantLayout> {
       await _newChat();
     } else if (picked != _c.conversationId) {
       await _c.resumeSession(picked);
+    } else {
+      _showChat(); // the chat already open, picked from Home
     }
   }
 
@@ -283,8 +313,10 @@ class _AssistantLayoutState extends State<_AssistantLayout> {
     final prompts = _c.config?.suggestionPrompts ?? const <SuggestionPrompt>[];
     final active = _activeCategoryId;
     if (active.isEmpty) return prompts;
+    // with a home screen, the questions without a topic are its tiles
+    final withoutTopic = widget.home == null;
     return prompts
-        .where((p) => p.category.isEmpty || p.category == active)
+        .where((p) => p.category == active || (withoutTopic && p.category.isEmpty))
         .toList();
   }
 
@@ -303,6 +335,22 @@ class _AssistantLayoutState extends State<_AssistantLayout> {
     return s.assistantGreeting(first);
   }
 
+  // The chat that is open, for Home's "Recent message" card: what the user asked first and
+  // the latest thing said. Null when no chat is open.
+  ({String title, String preview})? _openChatSummary(SynkoraChatStrings s) {
+    final messages = _c.messages;
+    if (messages.isEmpty) return null;
+    String plain(String text) => text
+        .replaceAllMapped(RegExp(r'\[([^\]]*)\]\([^)]*\)'), (m) => m[1]!)
+        .replaceAll(RegExp(r'[*_`#>|]'), '')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+    final asked = messages.where((m) => m.role == MessageRole.user);
+    final title = asked.isEmpty ? s.conversation : plain(asked.first.content);
+    final preview = plain(messages.last.content);
+    return (title: title.isEmpty ? s.conversation : title, preview: preview);
+  }
+
   @override
   Widget build(BuildContext context) {
     final s = SynkoraChatStrings.of(context);
@@ -315,16 +363,18 @@ class _AssistantLayoutState extends State<_AssistantLayout> {
         !_c.isHandoffActive &&
         _c.pendingApproval == null;
 
-    // the home screen stands in for the start screen until a chat starts
+    // the Home tab; the Messages tab is the chat: its start screen, or the conversation
     final home = widget.home;
     if (home != null &&
         config != null &&
         !hasInitError &&
         _pendingText == null &&
-        _c.messages.isEmpty) {
+        _onHome) {
       final prompts = config.suggestionPrompts;
       return _AssistantHome(
         home: home,
+        openChat: _openChatSummary(s),
+        onOpenChat: _showChat,
         welcome: s.homeWelcome(_firstName()),
         tiles: prompts.where((p) => p.category.isEmpty).take(6).toList(),
         categories: _theme.categories,
@@ -334,7 +384,7 @@ class _AssistantLayoutState extends State<_AssistantLayout> {
             home.headerColor ?? Color.lerp(Colors.white, _accents.first, 0.35)!,
         onAsk: _ask,
         onClose: widget.onClose,
-        onMessages: _openHistory,
+        onMessages: _showChat,
       );
     }
 
@@ -373,9 +423,17 @@ class _AssistantLayoutState extends State<_AssistantLayout> {
     return SizedBox(
       height: 56,
       child: Padding(
-        padding: const EdgeInsets.only(left: 16, right: 8),
+        padding: EdgeInsets.only(left: widget.home != null ? 4 : 16, right: 8),
         child: Row(
           children: [
+            if (widget.home != null) ...[
+              _HeaderButton(
+                  key: const ValueKey('snkr-to-home'),
+                  icon: Icons.arrow_back_rounded,
+                  tooltip: s.homeTabHome,
+                  onTap: _showHome),
+              const SizedBox(width: 4),
+            ],
             _AssistantMark(size: 24, colors: _accents),
             const SizedBox(width: 8),
             // The title takes all the free space, so the buttons sit at the right edge.
@@ -791,7 +849,8 @@ class _HeaderButton extends StatelessWidget {
   final String tooltip;
   final VoidCallback? onTap;
 
-  const _HeaderButton({required this.icon, required this.tooltip, this.onTap});
+  const _HeaderButton(
+      {super.key, required this.icon, required this.tooltip, this.onTap});
 
   @override
   Widget build(BuildContext context) {
@@ -1292,10 +1351,10 @@ class _UserRow extends StatelessWidget {
               BoxConstraints(maxWidth: MediaQuery.of(context).size.width * 0.8),
           child: Container(
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-            decoration: BoxDecoration(
-              color: _aUserBubble,
-              border: Border.all(color: _aBorder),
-              borderRadius: const BorderRadius.only(
+            // the user's own words: white on the dark ink colour
+            decoration: const BoxDecoration(
+              color: _aInk,
+              borderRadius: BorderRadius.only(
                 topLeft: Radius.circular(14),
                 topRight: Radius.circular(4),
                 bottomLeft: Radius.circular(14),
@@ -1303,7 +1362,7 @@ class _UserRow extends StatelessWidget {
               ),
             ),
             child: SelectableText(text,
-                style: _aText(15, color: _aInk, height: 1.4)),
+                style: _aText(15, color: Colors.white, height: 1.4)),
           ),
         ),
       ),
@@ -2393,10 +2452,15 @@ class _AssistantStepsState extends State<_AssistantSteps> {
   }
 }
 
-/// The home screen (see [SynkoraChatHome]): greeting, starter tiles, recent
-/// items, a help search over the topics, and Home / Messages tabs.
+/// The home screen (see [SynkoraChatHome]): greeting, the chat that is open,
+/// starter tiles, recent items, a help search over the topics, and Home /
+/// Messages tabs.
 class _AssistantHome extends StatefulWidget {
   final SynkoraChatHome home;
+
+  /// The chat that is open, shown as a "Recent message" card that leads back to it.
+  final ({String title, String preview})? openChat;
+  final VoidCallback onOpenChat;
   final String welcome;
   final List<SuggestionPrompt> tiles;
   final List<AssistantCategory> categories;
@@ -2409,6 +2473,8 @@ class _AssistantHome extends StatefulWidget {
 
   const _AssistantHome({
     required this.home,
+    required this.openChat,
+    required this.onOpenChat,
     required this.welcome,
     required this.tiles,
     required this.categories,
@@ -2522,6 +2588,10 @@ class _AssistantHomeState extends State<_AssistantHome> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
+                        if (widget.openChat != null) ...[
+                          _openChat(s, widget.openChat!),
+                          if (widget.tiles.isNotEmpty) const SizedBox(height: 12),
+                        ],
                         if (widget.tiles.isNotEmpty) _tiles(),
                         if (recent.isNotEmpty) ...[
                           const SizedBox(height: 12),
@@ -2538,6 +2608,66 @@ class _AssistantHomeState extends State<_AssistantHome> {
           ),
           _tabs(s),
         ],
+      ),
+    );
+  }
+
+  // the chat that is open; picking it goes back to it
+  Widget _openChat(
+      SynkoraChatStrings s, ({String title, String preview}) chat) {
+    return InkWell(
+      key: const ValueKey('snkr-home-open-chat'),
+      borderRadius: BorderRadius.circular(14),
+      onTap: widget.onOpenChat,
+      child: Container(
+        padding: const EdgeInsets.fromLTRB(14, 10, 10, 12),
+        decoration: BoxDecoration(
+          color: Color.lerp(Colors.white, widget.accent, 0.06),
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: Color.lerp(_aBorder, widget.accent, 0.25)!),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(s.recentMessage,
+                style: _aText(12, weight: FontWeight.w500, color: _aMuted)),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                Container(
+                  width: 32,
+                  height: 32,
+                  alignment: Alignment.center,
+                  decoration: const BoxDecoration(
+                      color: _aInk, shape: BoxShape.circle),
+                  child: const Icon(Icons.chat_bubble_outline_rounded,
+                      size: 15, color: Colors.white),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(chat.title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: _aText(14,
+                              weight: FontWeight.w600, color: _aInk)),
+                      if (chat.preview.isNotEmpty)
+                        Text(chat.preview,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: _aText(12, color: _aMuted, height: 1.35)),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 6),
+                const Icon(Icons.chevron_right_rounded,
+                    size: 18, color: _aMuted),
+              ],
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -2780,7 +2910,7 @@ class _AssistantHomeState extends State<_AssistantHome> {
 
   Widget _tabs(SynkoraChatStrings s) {
     Widget tab(IconData icon, String label,
-            {required bool on, VoidCallback? onTap}) =>
+            {required bool on, bool dot = false, VoidCallback? onTap}) =>
         Expanded(
           child: InkWell(
             onTap: onTap,
@@ -2789,7 +2919,24 @@ class _AssistantHomeState extends State<_AssistantHome> {
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Icon(icon, size: 22, color: on ? _aInk : _aSubtle),
+                  Stack(
+                    clipBehavior: Clip.none,
+                    children: [
+                      Icon(icon, size: 22, color: on ? _aInk : _aSubtle),
+                      if (dot)
+                        Positioned(
+                          right: -2,
+                          top: -1,
+                          child: Container(
+                            key: const ValueKey('snkr-home-chat-dot'),
+                            width: 7,
+                            height: 7,
+                            decoration: BoxDecoration(
+                                color: widget.accent, shape: BoxShape.circle),
+                          ),
+                        ),
+                    ],
+                  ),
                   const SizedBox(height: 2),
                   Text(label,
                       style: _aText(11,
@@ -2809,8 +2956,11 @@ class _AssistantHomeState extends State<_AssistantHome> {
         child: Row(
           children: [
             tab(Icons.home_outlined, s.homeTabHome, on: true),
+            // the dot says a chat is open behind the tab
             tab(Icons.chat_bubble_outline_rounded, s.homeTabMessages,
-                on: false, onTap: widget.onMessages),
+                on: false,
+                dot: widget.openChat != null,
+                onTap: widget.onMessages),
           ],
         ),
       ),
