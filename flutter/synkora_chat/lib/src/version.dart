@@ -1,4 +1,4 @@
 /// The version of this package, shown in the chat's footer so a build can be
 /// told apart from another. Kept equal to `version:` in pubspec.yaml (a test
 /// checks it).
-const synkoraChatVersion = '1.22.1';
+const synkoraChatVersion = '1.23.0';

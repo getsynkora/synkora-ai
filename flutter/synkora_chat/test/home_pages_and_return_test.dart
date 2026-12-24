@@ -5,8 +5,9 @@ import 'package:synkora_chat/src/cache/cache_database.dart';
 import 'package:synkora_chat/synkora_chat.dart';
 
 /// What the chat does with a widget key, a user and a page list: it opens on
-/// the home screen and opens a linked page itself on top of the chat. With
-/// the app's route observer it also offers a way back from that page.
+/// the home screen and opens a linked page itself. With the app's route
+/// observer it also offers a way back: a floating button over every screen,
+/// and the page takes the chat's place, so Back leaves the conversation.
 class _Client extends SynkoraClient {
   _Client({this.layout = 'assistant', List<List<SseEvent>>? replies})
       : replies = replies ??
@@ -224,8 +225,9 @@ void main() {
   });
 
   group('a link in an answer', () {
-    testWidgets('opens the page on top of the chat; Back returns to it',
-        (tester) async {
+    testWidgets(
+        'opens the page on top of a chat that is the app\'s first screen; '
+        'Back returns to it', (tester) async {
       await open(tester);
       await ask(tester);
 
@@ -350,8 +352,23 @@ void main() {
       await finish(tester);
     });
 
-    testWidgets('stays off a screen the user moved on to', (tester) async {
+    testWidgets('stays on a screen the user moved on to', (tester) async {
       await open(tester);
+      await toWallet(tester);
+      await tester.tap(find.text('Scan'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Scanner'), findsOneWidget);
+      expect(button, findsOneWidget, reason: 'a screen the chat did not open');
+
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(button, findsOneWidget, reason: 'back on the wallet');
+      await finish(tester);
+    });
+
+    testWidgets('stays off a screen the app names', (tester) async {
+      await open(tester, hideOnRoutes: const {'/scanner'});
       await toWallet(tester);
       await tester.tap(find.text('Scan'));
       await tester.pumpAndSettle();
@@ -363,6 +380,19 @@ void main() {
       await tester.pumpAndSettle();
       expect(button, findsOneWidget, reason: 'back on the wallet');
       await finish(tester);
+    });
+
+    testWidgets('goes when the app disposes the chat\'s controller',
+        (tester) async {
+      await open(tester);
+      await toWallet(tester);
+      expect(button, findsOneWidget);
+
+      await tester.pumpWidget(const SizedBox());
+      controller.dispose();
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+      expect(controller.awaitsReturn, isFalse);
     });
 
     testWidgets('is gone once the user is back in the chat', (tester) async {
@@ -443,15 +473,26 @@ void main() {
                     builder: (_) => const Scaffold(body: Text('Payment')))))),
       ));
       await tester.pumpAndSettle();
-      await toWallet(tester);
-      await tester.pumpAndSettle(const Duration(milliseconds: 100));
+      await ask(tester);
+      await tester.tap(find.text('Open Wallet'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 20));
+      expect(find.text('Payment'), findsNothing);
+      expect(button, findsNothing, reason: 'still in the chat');
 
+      await tester.pumpAndSettle(const Duration(milliseconds: 100));
       expect(find.text('Payment'), findsOneWidget);
       expect(button, findsOneWidget);
+
+      // back in the chat it goes
+      nav.currentState!.pop();
+      await tester.pumpAndSettle();
+      expect(button, findsNothing);
+      expect(controller.awaitsReturn, isFalse);
       await finish(tester);
     });
 
-    testWidgets('is never shown by an app that closes the chat for the page',
+    testWidgets('is also there when the app closes the chat for the page',
         (tester) async {
       final nav = GlobalKey<NavigatorState>();
       final chatRoutes = SynkoraChatRouteObserver();
@@ -482,15 +523,250 @@ void main() {
       await ask(tester);
 
       await tester.tap(find.text('Open Wallet'));
-      // every frame of the two transitions
-      for (var i = 0; i < 40; i++) {
-        await tester.pump(const Duration(milliseconds: 16));
-        expect(button, findsNothing);
-      }
       await tester.pumpAndSettle();
       expect(find.text('Payment'), findsOneWidget);
+      expect(button, findsOneWidget);
+
+      // the chat's screen is gone; the button still opens its conversation
+      await tester.tap(button);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Tap Top-up, then enter the amount.'),
+          findsOneWidget);
+      await finish(tester);
+    });
+  });
+
+  // The chat as most apps have it: a screen of its own, opened from another.
+  group('a chat on a screen of its own', () {
+    final nav = GlobalKey<NavigatorState>();
+    final answer = find.textContaining('Tap Top-up, then enter the amount.');
+
+    /// The app on its map; [chat] builds the chat screen pushed over it.
+    Future<void> openOverMap(
+        WidgetTester tester, Widget Function(BuildContext) chat) async {
+      chatRoutes = SynkoraChatRouteObserver();
+      await tester.binding.setSurfaceSize(const Size(400, 860));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.pumpWidget(MaterialApp(
+        navigatorKey: nav,
+        navigatorObservers: [chatRoutes],
+        onGenerateRoute: routes,
+        home: const Scaffold(body: Text('Map')),
+      ));
+      nav.currentState!.push(MaterialPageRoute<void>(
+          settings: const RouteSettings(name: '/chat'), builder: chat));
+      await tester.pumpAndSettle();
+    }
+
+    SynkoraChatController newController({bool? startWithNewChat}) =>
+        SynkoraChatController(
+            client: _Client(),
+            user: const WidgetUser(id: 'u1', name: 'Alex Rider'),
+            startWithNewChat: startWithNewChat,
+            cacheDatabase: CacheDatabase(NativeDatabase.memory()));
+
+    Widget Function(BuildContext) chatWith(
+            {bool keepChatUnderPage = false, bool ownController = true}) =>
+        (_) => SynkoraChatWidget(
+            controller: ownController ? controller : null,
+            user: const WidgetUser(id: 'u1', name: 'Alex Rider'),
+            widgetKey: 'wk_test',
+            baseUrl: 'https://example.test',
+            pages: _pages,
+            returnButton: SynkoraChatReturn(
+                observer: chatRoutes, keepChatUnderPage: keepChatUnderPage));
+
+    Future<void> toWallet(WidgetTester tester) async {
+      await ask(tester);
+      await tester.tap(find.text('Open Wallet'));
+      await tester.pumpAndSettle();
+      expect(find.text('Payment'), findsOneWidget);
+    }
+
+    testWidgets('Back from the page goes to the screen the chat was opened on',
+        (tester) async {
+      controller = newController();
+      await openOverMap(tester, chatWith());
+      await toWallet(tester);
+      expect(button, findsOneWidget);
+
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(find.text('Map'), findsOneWidget);
+      expect(answer, findsNothing, reason: 'not back into the conversation');
+      expect(nav.currentState!.canPop(), isFalse, reason: 'the chat is gone');
+
+      // the button is there on a screen the chat did not open, with the chat
+      expect(button, findsOneWidget);
+      expect(controller.awaitsReturn, isTrue);
+      await tester.tap(button);
+      await tester.pumpAndSettle();
+      expect(answer, findsOneWidget);
+      expect(find.text('Map'), findsOneWidget, reason: 'over the screen');
+      expect(button, findsNothing, reason: 'not over the open chat');
+
+      // a link in the sheet closes it and opens that page from here
+      await tester.tap(find.text('Open trip'));
+      await tester.pumpAndSettle();
+      expect(find.text('Trip'), findsOneWidget);
+      expect(tripArguments, {'tripId': 'ab12'});
+      expect(button, findsOneWidget);
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(find.text('Map'), findsOneWidget);
+      expect(button, findsOneWidget);
+      await finish(tester);
+    });
+
+    testWidgets('the button goes when the chat is opened again',
+        (tester) async {
+      // a chat that opens on its last conversation, so opening it starts
+      // nothing new
+      controller = newController(startWithNewChat: false);
+      await openOverMap(tester, chatWith());
+      await tester.tap(find.byKey(const ValueKey('snkr-to-home')));
+      await tester.pumpAndSettle();
+      await toWallet(tester);
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(button, findsOneWidget);
+
+      nav.currentState!.push(MaterialPageRoute<void>(builder: chatWith()));
+      await tester.pumpAndSettle();
+      expect(find.text('Map'), findsNothing, reason: 'the chat is in front');
+      expect(button, findsNothing);
+      expect(controller.awaitsReturn, isFalse);
+
+      // and stays away after the chat is closed
+      nav.currentState!.pop();
+      await tester.pumpAndSettle();
+      expect(find.text('Map'), findsOneWidget);
       expect(button, findsNothing);
       await finish(tester);
+    });
+
+    testWidgets('keepChatUnderPage leaves the chat under the page',
+        (tester) async {
+      controller = newController();
+      await openOverMap(tester, chatWith(keepChatUnderPage: true));
+      await toWallet(tester);
+      expect(button, findsOneWidget);
+
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(answer, findsOneWidget, reason: 'back in the conversation');
+      expect(button, findsNothing);
+      expect(controller.awaitsReturn, isFalse);
+      await finish(tester);
+    });
+
+    testWidgets('without a return button the page goes on top of the chat',
+        (tester) async {
+      controller = newController();
+      await openOverMap(
+          tester,
+          (_) => SynkoraChatWidget(
+              controller: controller,
+              widgetKey: 'wk_test',
+              baseUrl: 'https://example.test',
+              pages: _pages));
+      await toWallet(tester);
+
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(answer, findsOneWidget, reason: 'the only way back');
+      await finish(tester);
+    });
+
+    testWidgets('a chat in a sheet of the app gives way to the page too',
+        (tester) async {
+      controller = newController();
+      chatRoutes = SynkoraChatRouteObserver();
+      await tester.binding.setSurfaceSize(const Size(400, 860));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.pumpWidget(MaterialApp(
+        navigatorKey: nav,
+        navigatorObservers: [chatRoutes],
+        onGenerateRoute: routes,
+        home: const Scaffold(body: Text('Map')),
+      ));
+      showModalBottomSheet<void>(
+          context: nav.currentContext!,
+          isScrollControlled: true,
+          builder: chatWith());
+      await tester.pumpAndSettle();
+      await toWallet(tester);
+
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(find.text('Map'), findsOneWidget);
+      expect(answer, findsNothing);
+      expect(button, findsOneWidget);
+      await finish(tester);
+    });
+
+    testWidgets('a chat inside another navigator stays where it is',
+        (tester) async {
+      controller = newController();
+      chatRoutes = SynkoraChatRouteObserver();
+      await tester.binding.setSurfaceSize(const Size(400, 860));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final inner = GlobalKey<NavigatorState>();
+      await tester.pumpWidget(MaterialApp(
+        navigatorKey: nav,
+        navigatorObservers: [chatRoutes],
+        onGenerateRoute: routes,
+        // the app's shell, with a navigator of its own for the help tab
+        home: Navigator(
+          key: inner,
+          onGenerateRoute: (_) => MaterialPageRoute<void>(
+              builder: (_) => const Scaffold(body: Text('Help'))),
+        ),
+      ));
+      inner.currentState!.push(MaterialPageRoute<void>(builder: chatWith()));
+      await tester.pumpAndSettle();
+      await toWallet(tester);
+      expect(button, findsOneWidget);
+
+      // Back from the page: the shell is in front again, on the chat
+      nav.currentState!.pop();
+      await tester.pumpAndSettle();
+      expect(answer, findsOneWidget);
+      expect(button, findsNothing, reason: 'not over the chat itself');
+      expect(controller.awaitsReturn, isFalse);
+      await finish(tester);
+    });
+
+    testWidgets('a controller the chat built is kept until the return is over',
+        (tester) async {
+      controller = newController();
+      SynkoraChatWidget.debugBuildController = (_) => controller;
+      addTearDown(() => SynkoraChatWidget.debugBuildController = null);
+      await openOverMap(tester, chatWith(ownController: false));
+      await toWallet(tester);
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(find.text('Map'), findsOneWidget);
+
+      // the chat's screen is gone, its conversation is not
+      expect(button, findsOneWidget);
+      await tester.tap(button);
+      await tester.pumpAndSettle();
+      expect(answer, findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('snkr-chat-menu')).last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('snkr-menu-close')).last);
+      await tester.pumpAndSettle();
+      expect(button, findsOneWidget);
+
+      // once the return is over the controller goes with it
+      expect(controller.awaitsReturn, isTrue);
+      await tester.pump(const Duration(minutes: 11));
+      await tester.pump();
+      expect(button, findsNothing);
+      expect(() => controller.addListener(() {}), throwsFlutterError,
+          reason: 'disposed');
+      await tester.pumpWidget(const SizedBox());
     });
   });
 }

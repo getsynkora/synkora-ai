@@ -18,6 +18,7 @@ from src.middleware.widget_auth import WidgetAuthMiddleware
 from src.models.agent_approval import ApprovalStatus
 from src.models.agent_widget import WidgetAnalytics
 from src.models.conversation import Conversation, ConversationStatus
+from src.models.message import MessageRole
 from src.models.widget_agent_route import WidgetAgentRoute
 from src.models.widget_push_subscription import WidgetPushSubscription
 from src.services.auth_service import AuthService
@@ -539,7 +540,8 @@ class TestListSessions:
             SimpleNamespace(conversation_id=active.id, content="x" * 200),
             SimpleNamespace(conversation_id=closed.id, content=""),
         ]
-        db.execute.side_effect = [res(items=[active, closed, empty]), res(items=first_msgs)]
+        last_msgs = [(active.id, MessageRole.ASSISTANT, "Your refund is on its way."), (closed.id, "USER", "")]
+        db.execute.side_effect = [res(items=[active, closed, empty]), res(items=first_msgs), res(rows=last_msgs)]
         response = client.get("/widgets/sessions?page=2&page_size=5", headers={**KEY, "X-Widget-User-Id": "u1"})
 
         assert response.status_code == 200
@@ -553,6 +555,11 @@ class TestListSessions:
         assert second["first_message"] is None
         assert second["status"] == "closed"
         assert second["last_activity_at"] == (NOW + timedelta(hours=1)).isoformat()
+        # the latest thing said and who said it, for the list's preview line; when it was closed
+        assert (first["last_message"], first["last_message_role"]) == ("Your refund is on its way.", "ASSISTANT")
+        assert first["closed_at"] is None
+        assert (second["last_message"], second["last_message_role"]) == (None, None)
+        assert second["closed_at"] == NOW.isoformat()
 
     @pytest.mark.parametrize("session_status", ["active", "closed"])
     def test_status_filter_with_no_conversations(self, client, db, public, session_status):

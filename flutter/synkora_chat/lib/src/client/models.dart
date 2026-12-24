@@ -1,4 +1,9 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
 import 'package:flutter/material.dart';
+
+import 'blocks.dart';
 
 // ---------------------------------------------------------------------------
 // Widget config (from GET /api/v1/widgets/config)
@@ -182,6 +187,10 @@ class WidgetConfig {
   final List<SuggestionPrompt> suggestionPrompts;
   final PreChatFormConfig preChatForm;
 
+  /// Whether the user may add pictures to a message, and the limits. The server
+  /// says so; one that does not know about pictures leaves it off.
+  final AttachmentRules attachments;
+
   const WidgetConfig({
     required this.widgetId,
     required this.agentName,
@@ -190,6 +199,7 @@ class WidgetConfig {
     required this.theme,
     required this.suggestionPrompts,
     required this.preChatForm,
+    this.attachments = const AttachmentRules(),
   });
 
   factory WidgetConfig.fromJson(Map<String, dynamic> j) {
@@ -207,8 +217,77 @@ class WidgetConfig {
       theme: WidgetTheme.fromJson(themeJson),
       suggestionPrompts: prompts,
       preChatForm: PreChatFormConfig.fromJson(preChatJson),
+      attachments: AttachmentRules.fromJson(j['attachments']),
     );
   }
+}
+
+/// What the server accepts as pictures on a message.
+class AttachmentRules {
+  final bool enabled;
+
+  /// Largest picture, in bytes, after the device has scaled it down.
+  final int maxBytes;
+
+  /// Most pictures on one message.
+  final int maxCount;
+
+  const AttachmentRules({
+    this.enabled = false,
+    this.maxBytes = 4 * 1024 * 1024,
+    this.maxCount = 4,
+  });
+
+  factory AttachmentRules.fromJson(Object? j) {
+    if (j is! Map) return const AttachmentRules();
+    final bytes = (j['max_bytes'] as num?)?.toInt();
+    final count = (j['max_count'] as num?)?.toInt();
+    return AttachmentRules(
+      enabled: j['enabled'] == true,
+      maxBytes: bytes != null && bytes > 0 ? bytes : 4 * 1024 * 1024,
+      maxCount: count != null && count > 0 ? count : 4,
+    );
+  }
+}
+
+/// A picture on a message.
+class ChatAttachment {
+  final String name;
+
+  /// For example `image/jpeg`.
+  final String mimeType;
+
+  /// The picture itself: on the device that sent it, until the app restarts.
+  final Uint8List? bytes;
+
+  /// Where the server serves it, for a message loaded from history.
+  final String? url;
+
+  const ChatAttachment({
+    required this.name,
+    required this.mimeType,
+    this.bytes,
+    this.url,
+  });
+
+  /// Null for anything that is not a picture this chat can show.
+  static ChatAttachment? fromJson(Object? j) {
+    if (j is! Map) return null;
+    final url = j['url'];
+    final mime = j['mime_type'];
+    if (url is! String || !url.startsWith('https://')) return null;
+    if (mime is! String || !mime.startsWith('image/')) return null;
+    final name = j['name'];
+    return ChatAttachment(
+        name: name is String ? name : '', mimeType: mime, url: url);
+  }
+
+  /// As sent with a message.
+  Map<String, dynamic> toJson() => {
+        'name': name,
+        'mime_type': mimeType,
+        'data': base64Encode(bytes ?? const <int>[]),
+      };
 }
 
 class WidgetChatHistory {
@@ -243,6 +322,14 @@ class ChatMessage {
   /// null.
   final int? rating;
 
+  /// Pictures the user added to this message.
+  final List<ChatAttachment> attachments;
+
+  /// The rich parts the server saved with this answer (cards, a map, a
+  /// progress list…); see [ChatBlock]. Those of an answer that is arriving
+  /// are with the controller: `SynkoraChatController.blocksFor`.
+  final List<ChatBlock> blocks;
+
   const ChatMessage({
     required this.id,
     required this.role,
@@ -251,6 +338,8 @@ class ChatMessage {
     this.isStreaming = false,
     this.serverId,
     this.rating,
+    this.attachments = const [],
+    this.blocks = const [],
   });
 
   bool get isOperator => role == MessageRole.operator;
@@ -265,6 +354,8 @@ class ChatMessage {
         isStreaming: isStreaming ?? this.isStreaming,
         serverId: serverId ?? this.serverId,
         rating: rating ?? this.rating,
+        attachments: attachments,
+        blocks: blocks,
       );
 }
 
@@ -492,6 +583,13 @@ class ConfirmationRequiredEvent extends SseEvent {
   ConfirmationRequiredEvent(this.plan);
 }
 
+/// Rich parts for the answer that is arriving. More than one may come during
+/// an answer: see [ChatBlock.merge].
+class BlocksEvent extends SseEvent {
+  final List<ChatBlock> blocks;
+  BlocksEvent(this.blocks);
+}
+
 class TextChunkEvent extends SseEvent {
   final String content;
   TextChunkEvent(this.content);
@@ -590,13 +688,36 @@ class WidgetSession {
   final String status; // "active" | "closed"
   final DateTime createdAt;
 
+  /// The latest thing said in it, and whether the user said it; null when the
+  /// server does not send it.
+  final String? lastMessage;
+  final bool lastMessageByUser;
+
+  /// When it was closed, when that is known.
+  final DateTime? closedAt;
+
   const WidgetSession({
     required this.id,
     this.firstMessage,
     required this.lastActivityAt,
     required this.status,
     required this.createdAt,
+    this.lastMessage,
+    this.lastMessageByUser = false,
+    this.closedAt,
   });
+
+  /// This conversation, closed now.
+  WidgetSession closed() => WidgetSession(
+        id: id,
+        firstMessage: firstMessage,
+        lastActivityAt: lastActivityAt,
+        status: 'closed',
+        createdAt: createdAt,
+        lastMessage: lastMessage,
+        lastMessageByUser: lastMessageByUser,
+        closedAt: DateTime.now(),
+      );
 
   bool get isActive => status == 'active';
 
@@ -610,6 +731,10 @@ class WidgetSession {
       status: j['status'] as String? ?? 'active',
       createdAt:
           DateTime.tryParse(j['created_at'] as String? ?? '') ?? DateTime.now(),
+      lastMessage: j['last_message'] as String?,
+      lastMessageByUser:
+          (j['last_message_role'] as String?)?.toUpperCase() == 'USER',
+      closedAt: DateTime.tryParse(j['closed_at'] as String? ?? ''),
     );
   }
 }

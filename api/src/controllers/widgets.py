@@ -639,6 +639,10 @@ async def get_widget_chat_history(
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to get chat history")
 
 
+# How much of a conversation's latest message its row in the list carries.
+_SESSION_PREVIEW_CHARS = 160
+
+
 def _page_label(message: Any) -> str | None:
     """The page a question was asked on, as the widget labelled it (page_context.label), else None."""
     metadata = getattr(message, "message_metadata", None) or {}
@@ -724,8 +728,21 @@ async def list_widget_sessions(
             .order_by(Message.conversation_id, Message.created_at.asc())
         )
         first_msgs_by_conv = {msg.conversation_id: msg for msg in first_msgs_result.scalars().all()}
+        # The latest thing said in each, for the list's preview line: one more query, and only the
+        # start of the text.
+        last_msgs_result = await db.execute(
+            select(Message.conversation_id, Message.role, func.left(Message.content, _SESSION_PREVIEW_CHARS))
+            .distinct(Message.conversation_id)
+            .filter(
+                Message.conversation_id.in_(conv_ids),
+                Message.role.in_((MessageRole.USER, MessageRole.ASSISTANT, MessageRole.OPERATOR)),
+            )
+            .order_by(Message.conversation_id, Message.created_at.desc())
+        )
+        last_msgs_by_conv = {row[0]: (row[1], row[2]) for row in last_msgs_result.all()}
     else:
         first_msgs_by_conv = {}
+        last_msgs_by_conv = {}
 
     sessions = []
     for conv in conversations:
@@ -738,10 +755,14 @@ async def list_widget_sessions(
         first_message_preview = first_msg.content[:80] if first_msg.content else None
 
         is_closed = conv.closed_at is not None or conv.status != ConversationStatus.ACTIVE
+        last_role, last_text = last_msgs_by_conv.get(conv.id, (None, None))
         sessions.append(
             {
                 "id": str(conv.id),
                 "first_message": first_message_preview,
+                "last_message": last_text or None,
+                "last_message_role": str(getattr(last_role, "value", last_role)) if last_text else None,
+                "closed_at": conv.closed_at.isoformat() if conv.closed_at else None,
                 "context": _page_label(first_msg),
                 "last_activity_at": (
                     conv.last_activity_at.isoformat() if conv.last_activity_at else conv.created_at.isoformat()
