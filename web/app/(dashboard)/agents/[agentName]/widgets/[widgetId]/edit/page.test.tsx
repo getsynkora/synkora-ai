@@ -94,3 +94,43 @@ describe('widget edit page: Protection', () => {
     expect(api.request).not.toHaveBeenCalledWith('PUT', expect.anything(), expect.anything())
   })
 })
+
+describe('widget edit page: pictures on a message', () => {
+  beforeEach(() => {
+    Object.values(api).forEach(fn => fn.mockReset())
+    api.getWidgetRoutes.mockResolvedValue([])
+    api.getAgents.mockResolvedValue([])
+    api.updateWidget.mockResolvedValue({})
+    api.request.mockResolvedValue({ data: { enabled: false, per_hour: 40, handle_abuse: true } })
+  })
+
+  it('is off until it is ticked, and is saved with the assistant settings', async () => {
+    api.getWidget.mockResolvedValue({ ...widget, theme_config: { layout: 'assistant' } })
+    const view = await open()
+
+    const pictures = screen.getByLabelText(/Let users send pictures/) as HTMLInputElement
+    expect(pictures.checked).toBe(false)
+    fireEvent.click(pictures)
+    await act(async () => {
+      fireEvent.submit(view.container.querySelector('form')!)
+    })
+
+    const saved = api.updateWidget.mock.calls[0][1]
+    expect(saved.theme_config.allow_pictures).toBe(true)
+  })
+
+  it('shows what was saved', async () => {
+    api.getWidget.mockResolvedValue({ ...widget, theme_config: { layout: 'assistant', allow_pictures: true } })
+    await open()
+
+    expect((screen.getByLabelText(/Let users send pictures/) as HTMLInputElement).checked).toBe(true)
+  })
+
+  it('is not offered outside the assistant layout', async () => {
+    api.getWidget.mockResolvedValue(widget)
+    await open()
+
+    expect(screen.queryByLabelText(/Let users send pictures/)).toBeNull()
+  })
+})
+

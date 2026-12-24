@@ -15,6 +15,12 @@ from contextvars import ContextVar
 from typing import Any
 
 from src.services.agents.config import ModelConfig
+from src.services.agents.message_pictures import (
+    PICTURES_KEY,
+    anthropic_messages,
+    google_parts,
+    openai_messages,
+)
 from src.services.observability.langfuse_service import LangfuseService
 from src.services.performance.circuit_breaker import CircuitBreakerOpen, get_circuit_breaker
 from src.services.performance.metrics import get_metrics_collector
@@ -1157,6 +1163,12 @@ class MultiProviderLLMClient:
         if max_tok and max_tok > 100000:
             logger.info(f"📝 Using high max_tokens value: {max_tok} (ensure model supports this)")
 
+        # Pictures on a user's message take this provider's shape here, or become a note for a model that
+        # cannot view them (message_pictures). Google's are built with its own parts, below.
+        if self.provider not in ("google", "gemini"):
+            shape = anthropic_messages if self.provider in ("anthropic", "claude") else openai_messages
+            messages = shape(messages, self)
+
         # Wrap the streaming with timeout protection (both total and chunk timeout)
         async def _stream():
             # Provider is already normalized to lowercase in __init__
@@ -1246,7 +1258,11 @@ class MultiProviderLLMClient:
             role = msg.get("role", "user")
             content = msg.get("content") or ""
             gemini_role = "model" if role == "assistant" else "user"
-            gemini_contents.append(types.Content(role=gemini_role, parts=[types.Part(text=str(content))]))
+            if PICTURES_KEY in msg:
+                parts = google_parts(msg, self)
+            else:
+                parts = [types.Part(text=str(content))]
+            gemini_contents.append(types.Content(role=gemini_role, parts=parts))
 
         config_kwargs: dict[str, Any] = {
             "temperature": temperature,

@@ -471,6 +471,50 @@ class TestChatHistory:
 
         assert [m["charts"] for m in response.json()["data"]["messages"]] == [[], [chart]]
 
+    def test_an_answer_shown_with_rich_parts_comes_back_with_them(self, client, db, public, widget):
+        conversation = SimpleNamespace(id=uuid.uuid4())
+        blocks = [{"type": "card", "title": "Trip #1"}]
+        rich = SimpleNamespace(
+            id=uuid.uuid4(), role="assistant", content="done", created_at=NOW, message_metadata={"blocks": blocks}
+        )
+        plain = SimpleNamespace(id=uuid.uuid4(), role="assistant", content="hi", created_at=NOW, message_metadata=None)
+        db.execute.side_effect = [
+            res(items=[]),
+            res(rows=[(widget.agent_id,)]),
+            res(one=conversation),
+            res(items=[rich, plain]),
+        ]
+
+        response = client.get(f"/widgets/chat/history?conversation_id={conversation.id}", headers=KEY)
+
+        assert [m["blocks"] for m in response.json()["data"]["messages"]] == [[], blocks]
+
+    def test_a_message_sent_with_pictures_comes_back_with_links_to_them(self, client, db, public, widget, monkeypatch):
+        conversation = SimpleNamespace(id=uuid.uuid4())
+        stored = [{"file_name": "picture-1.jpg", "file_type": "image/jpeg", "s3_key": "tenants/t/1.jpg"}]
+        links = MagicMock(return_value=[{"name": "picture-1.jpg", "mime_type": "image/jpeg", "url": "https://f/1"}])
+        monkeypatch.setattr(widgets_mod, "picture_links", links)
+        with_picture = SimpleNamespace(
+            id=uuid.uuid4(), role="user", content="", created_at=NOW, message_metadata=None, attachments=stored
+        )
+        plain = SimpleNamespace(
+            id=uuid.uuid4(), role="user", content="hi", created_at=NOW, message_metadata=None, attachments=None
+        )
+        db.execute.side_effect = [
+            res(items=[]),
+            res(rows=[(widget.agent_id,)]),
+            res(one=conversation),
+            res(items=[with_picture, plain]),
+        ]
+
+        response = client.get(f"/widgets/chat/history?conversation_id={conversation.id}", headers=KEY)
+
+        messages = response.json()["data"]["messages"]
+        # a link, never where the picture is stored
+        assert [m["attachments"] for m in messages] == [[], links.return_value]
+        assert "s3_key" not in response.text
+        links.assert_called_once_with(stored)
+
     def test_an_answer_the_user_rated_comes_back_with_its_rating(self, client, db, public, widget):
         conversation = SimpleNamespace(id=uuid.uuid4())
         rated = SimpleNamespace(
@@ -1149,6 +1193,102 @@ class TestWidgetChatHandoff:
         assert response.status_code == 200
         chat.service.stream_agent_response.assert_called_once()
         assert [e["type"] for e in _events(response)] == ["session", "chunk", "done"]
+
+
+class TestWidgetChatPictures:
+    """Pictures sent with a message: only where the widget allows them, checked, then given to the chat."""
+
+    PICTURE = {"name": "../../etc/passwd", "mime_type": "text/html", "data": "QUJD"}
+    STORED = [{"file_name": "picture-1.jpg", "file_type": "image/jpeg", "s3_key": "tenants/t/1.jpg"}]
+
+    @pytest.fixture
+    def store(self, monkeypatch):
+        store = AsyncMock(return_value=self.STORED)
+        monkeypatch.setattr(widgets_mod, "store_pictures", store)
+        return store
+
+    @pytest.fixture
+    def allowed(self, widget):
+        widget.theme_config = {"layout": "assistant", "allow_pictures": True}
+
+    # a caller that names a conversation that is not theirs is given their own latest one
+    OTHER = {"session_token": "tok-1", "conversation_id": str(uuid.uuid4())}
+
+    def _existing(self, chat, db):
+        existing = SimpleNamespace(id=uuid.uuid4(), handoff_status="none")
+        db.execute.side_effect = [res(one=chat.agent), res(one=None), res(one=existing)]
+        return existing
+
+    def test_a_widget_that_has_not_turned_pictures_on_refuses_them(self, client, chat, db, store):
+        response = _post_chat(client, {"message": "see", "session_token": "tok-1", "attachments": [self.PICTURE]})
+
+        assert response.status_code == 400
+        assert response.json()["detail"] == "Pictures are not enabled for this widget"
+        store.assert_not_awaited()
+        chat.service.stream_agent_response.assert_not_called()
+
+    def test_pictures_are_stored_with_the_callers_conversation_and_given_to_the_chat(
+        self, client, chat, db, widget, store, allowed
+    ):
+        existing = self._existing(chat, db)
+
+        response = _post_chat(client, {"message": "", **self.OTHER, "attachments": [self.PICTURE]})
+
+        assert response.status_code == 200
+        # only the data is passed on: the name and type the client sent are not used
+        store.assert_awaited_once_with(["QUJD"], widget.tenant_id, existing.id)
+        args = chat.service.stream_agent_response.call_args.args
+        assert (args[1], args[3], args[4]) == ("", str(existing.id), self.STORED)
+
+    def test_a_message_without_pictures_gives_the_chat_none(self, client, chat, db, store, allowed):
+        self._existing(chat, db)
+
+        response = _post_chat(client, {"message": "hi", **self.OTHER})
+
+        assert response.status_code == 200
+        store.assert_not_awaited()
+        assert chat.service.stream_agent_response.call_args.args[4] is None
+
+    def test_a_picture_that_is_not_acceptable_is_refused_with_its_reason(self, client, chat, db, store, allowed):
+        self._existing(chat, db)
+        store.side_effect = widgets_mod.PictureError("That picture could not be read.")
+
+        response = _post_chat(client, {"message": "see", **self.OTHER, "attachments": [self.PICTURE]})
+
+        assert response.status_code == 400
+        assert response.json()["detail"] == "That picture could not be read."
+        chat.service.stream_agent_response.assert_not_called()
+
+    def test_more_pictures_than_the_limit_never_reach_the_endpoint(self, client, chat, store, allowed):
+        too_many = [self.PICTURE] * (widgets_mod.MAX_PICTURES + 1)
+
+        response = _post_chat(client, {"message": "see", "session_token": "tok-1", "attachments": too_many})
+
+        assert response.status_code == 422
+        chat.validate.assert_not_awaited()
+        store.assert_not_awaited()
+
+    def test_a_picture_over_the_size_limit_never_reaches_the_endpoint(self, client, chat, store, allowed):
+        huge = {"data": "A" * (widgets_mod.MAX_PICTURE_BASE64_CHARS + 1)}
+
+        response = _post_chat(client, {"message": "see", "session_token": "tok-1", "attachments": [huge]})
+
+        assert response.status_code == 422
+        store.assert_not_awaited()
+
+    def test_during_a_handoff_the_operator_gets_the_pictures(self, client, chat, db, store, allowed, monkeypatch):
+        conversation = MagicMock(id=uuid.uuid4(), handoff_status="active", agent_id=chat.agent.id)
+        db.execute.side_effect = [res(one=chat.agent), res(one=conversation)]
+        monkeypatch.setattr("src.services.outbound_webhooks.emit_event", AsyncMock())
+        from src.core.websocket import connection_manager
+
+        monkeypatch.setattr(connection_manager, "broadcast", AsyncMock())
+
+        response = _post_chat(client, {"message": "here", "session_token": "tok-1", "attachments": [self.PICTURE]})
+
+        assert response.status_code == 200
+        assert db.add.call_args.args[0].attachments == self.STORED
+        chat.service.stream_agent_response.assert_not_called()
 
 
 # ── HITL approvals ──────────────────────────────────────────────────────────────

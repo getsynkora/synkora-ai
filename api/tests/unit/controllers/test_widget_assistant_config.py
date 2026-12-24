@@ -139,3 +139,12 @@ def test_the_agent_is_told_how_to_link_to_one_record_only_when_such_a_page_exist
     assert "braces" not in lists_only
     assert "never guess or shorten an id" in with_record
     assert "- `/trips/{id}` Trip: id is the trip_id" in with_record
+
+
+@pytest.mark.unit
+async def test_pictures_are_off_until_the_widget_turns_them_on():
+    off = (await _config(theme={"layout": "assistant"}))["attachments"]
+    on = (await _config(theme={"layout": "assistant", "allow_pictures": True}))["attachments"]
+
+    assert off == {"enabled": False, "max_bytes": 2 * 1024 * 1024, "max_count": 3}
+    assert on == {"enabled": True, "max_bytes": 2 * 1024 * 1024, "max_count": 3}

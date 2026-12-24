@@ -13,6 +13,7 @@ from sqlalchemy.orm import selectinload
 
 from src.models.conversation import Conversation, ConversationStatus
 from src.models.message import Message
+from src.services.agents.message_pictures import picture_count
 from src.services.cache.conversation_cache_service import get_conversation_cache
 
 logger = logging.getLogger(__name__)
@@ -299,6 +300,9 @@ class ConversationService:
                 pc = msg.message_metadata.get("page_context")
                 if pc:
                     entry["page_context"] = pc
+            # How many pictures came with a user's message: replayed as a line of text (message_pictures)
+            if role == "user" and (count := picture_count(getattr(msg, "attachments", None))):
+                entry["pictures"] = count
             messages.append(entry)
 
         # Cache for future requests
