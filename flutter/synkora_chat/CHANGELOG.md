@@ -1,3 +1,27 @@
+## 1.22.1
+
+Home and the chat are now the two tabs of the assistant layout, and you can
+move between them. No change is needed in your app.
+
+- **Fixed:** "New chat" opened the home screen again, which has no message
+  box, so a user could not start a chat by typing. It now opens the chat's
+  start screen with the message box.
+- **Changed:** the Messages tab opens the chat itself: its start screen with
+  the topics and the message box, or the conversation that is open. Earlier
+  chats stay behind the clock button in the chat's header. Before, the tab
+  opened the list of earlier chats over the home screen.
+- **New:** an arrow at the start of the chat's header goes back to Home. While
+  a chat is open, Home shows it on a "Recent message" card (what was asked
+  first and the latest thing said) that leads back into it, and the Messages
+  tab carries a dot. A question picked on Home joins the open chat.
+- **Changed:** with the home screen, starter questions without a topic are
+  its tiles only; the chat's start screen lists the questions of the chosen
+  topic. Without the home screen nothing changes.
+- **Changed:** the user's own message is white on a dark bubble again, as it
+  was before 1.18.1, instead of dark on light grey.
+- **New:** icon names `battery`, `unlock`, `alert` (or `warning`) and `more`
+  for topics and starter questions.
+
 ## 1.22.0
 
 The assistant layout now needs no code in your app beyond the widget and its

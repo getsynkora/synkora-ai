@@ -56,6 +56,14 @@ class _Client extends SynkoraClient {
       const WidgetChatHistory(conversationId: null, messages: []);
 
   @override
+  Future<List<WidgetSession>> listSessions({
+    required String userId,
+    int page = 1,
+    int pageSize = 20,
+  }) async =>
+      const [];
+
+  @override
   Stream<SseEvent> sendMessage(
     String message, {
     String? conversationId,
@@ -83,16 +91,22 @@ void main() {
     await tester.binding.setSurfaceSize(const Size(400, 860));
     addTearDown(() => tester.binding.setSurfaceSize(null));
     client = _Client([
-      [TextChunkEvent('Sure.'), DoneEvent('c1', messageId: 'm1')]
+      [
+        TextChunkEvent('Sure, **here** is [how](/wallet).'),
+        DoneEvent('c1', messageId: 'm1')
+      ]
     ]);
+    const user = WidgetUser(id: 'u1', name: 'Alex Rider');
     controller = SynkoraChatController(
-        client: client, cacheDatabase: CacheDatabase(NativeDatabase.memory()));
+        client: client,
+        user: user,
+        cacheDatabase: CacheDatabase(NativeDatabase.memory()));
     await tester.pumpWidget(MaterialApp(
       home: SynkoraChatWidget(
         controller: controller,
         widgetKey: 'wk_test',
         baseUrl: 'https://example.test',
-        user: const WidgetUser(id: 'u1', name: 'Alex Rider'),
+        user: user,
         showHome: home,
         home: home
             ? SynkoraChatHome(
@@ -130,6 +144,7 @@ void main() {
     expect(find.text('Payments'), findsOneWidget);
     expect(find.text('Home'), findsOneWidget);
     expect(find.text('Messages'), findsOneWidget);
+    expect(find.byKey(const ValueKey('snkr-home-chat-dot')), findsNothing);
 
     await tester.tap(find.text('View all'));
     expect(viewAll, 1);
@@ -144,7 +159,119 @@ void main() {
 
     expect(client.sent, ['I want to report an issue']);
     expect(find.byKey(const ValueKey('snkr-home')), findsNothing);
-    expect(find.text('Sure.'), findsOneWidget);
+    expect(find.textContaining('Sure,', findRichText: true), findsWidgets);
+    await finish(tester);
+  });
+
+  testWidgets('Messages is the chat: its start screen with the message box',
+      (tester) async {
+    await open(tester);
+
+    await tester.tap(find.text('Messages'));
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const ValueKey('snkr-home')), findsNothing);
+    expect(find.text('Hi Alex, how can I help?'), findsOneWidget);
+    // the chosen topic's questions; the ones without a topic are Home's tiles
+    expect(find.text('Where is my driver?'), findsOneWidget);
+    expect(find.text('Report an issue'), findsNothing);
+    await tester.enterText(find.byType(TextField), 'My scooter will not start');
+    await tester.testTextInput.receiveAction(TextInputAction.send);
+    await tester.pumpAndSettle();
+    expect(client.sent, ['My scooter will not start']);
+    await finish(tester);
+  });
+
+  testWidgets('New chat in the list of chats opens the start screen, not Home',
+      (tester) async {
+    await open(tester);
+    await tester.tap(find.text('Messages'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byIcon(Icons.history_rounded));
+    await tester.pumpAndSettle();
+    expect(find.text('Recent chats'), findsOneWidget);
+    await tester.tap(find.text('New chat'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Recent chats'), findsNothing);
+    expect(find.byKey(const ValueKey('snkr-home')), findsNothing);
+    expect(find.byType(TextField), findsOneWidget);
+    await finish(tester);
+  });
+
+  testWidgets('the arrow in the chat goes back to Home, which leads back in',
+      (tester) async {
+    await open(tester);
+    await tester.tap(find.text('Report an issue'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const ValueKey('snkr-to-home')));
+    await tester.pumpAndSettle();
+
+    // Home, with the open chat on a card: what was asked, and the answer as plain text
+    expect(find.byKey(const ValueKey('snkr-home')), findsOneWidget);
+    expect(find.text('Recent message'), findsOneWidget);
+    expect(find.byKey(const ValueKey('snkr-home-chat-dot')), findsOneWidget);
+    expect(find.text('I want to report an issue'), findsOneWidget);
+    expect(find.text('Sure, here is how.'), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('snkr-home-open-chat')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('snkr-home')), findsNothing);
+    expect(find.text('I want to report an issue'), findsOneWidget);
+    await finish(tester);
+  });
+
+  testWidgets('a question picked on Home joins the open chat', (tester) async {
+    await open(tester);
+    await tester.tap(find.text('Report an issue'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('snkr-to-home')));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Lost item'));
+    await tester.pumpAndSettle();
+
+    expect(client.sent, ['I want to report an issue', 'I lost an item']);
+    expect(find.byKey(const ValueKey('snkr-home')), findsNothing);
+    expect(find.text('I want to report an issue'), findsOneWidget);
+    await finish(tester);
+  });
+
+  testWidgets('New chat in a conversation opens the start screen, not Home',
+      (tester) async {
+    await open(tester);
+    await tester.tap(find.text('Report an issue'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byTooltip('New chat'));
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const ValueKey('snkr-home')), findsNothing);
+    expect(find.text('I want to report an issue'), findsNothing);
+    expect(find.byType(TextField), findsOneWidget);
+
+    // and Home no longer shows a chat that is not open
+    await tester.tap(find.byKey(const ValueKey('snkr-to-home')));
+    await tester.pumpAndSettle();
+    expect(find.text('Recent message'), findsNothing);
+    await finish(tester);
+  });
+
+  testWidgets("the user's own message is white on a dark bubble",
+      (tester) async {
+    await open(tester);
+    await tester.tap(find.text('Report an issue'));
+    await tester.pumpAndSettle();
+
+    final message = find.byWidgetPredicate(
+        (w) => w is SelectableText && w.data == 'I want to report an issue');
+    expect(tester.widget<SelectableText>(message).style?.color, Colors.white);
+    final bubble = tester.widget<Container>(
+        find.ancestor(of: message, matching: find.byType(Container)).first);
+    expect((bubble.decoration! as BoxDecoration).color,
+        const Color(0xFF181D27));
     await finish(tester);
   });
 
@@ -202,6 +329,7 @@ void main() {
 
     expect(find.byKey(const ValueKey('snkr-home')), findsNothing);
     expect(find.text('How can I help you today?'), findsNothing);
+    expect(find.byKey(const ValueKey('snkr-to-home')), findsNothing);
     await finish(tester);
   });
 }

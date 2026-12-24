@@ -92,8 +92,12 @@ SynkoraChatWidget(
 ```
 
 The chat opens on its home screen: a greeting, the starter questions as tiles,
-a search over the help topics, and Home / Messages tabs. Earlier chats are
-under Messages.
+a search over the help topics, and Home / Messages tabs. Messages is the chat:
+its start screen with the topics and the message box, or the conversation
+that is open; earlier chats and "New chat" are behind the clock button in its
+header. The arrow in that header goes back to Home, which then shows the open
+chat on a "Recent message" card. Starter questions without a topic are the
+home screen's tiles; the ones with a topic are listed under it.
 
 | To change | Pass |
 |---|---|
