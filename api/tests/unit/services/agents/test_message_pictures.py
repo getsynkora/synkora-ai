@@ -21,8 +21,6 @@ from src.services.agents.message_pictures import (
     load_pictures,
     model_sees_pictures,
     openai_messages,
-    picture_count,
-    with_earlier_pictures,
 )
 
 pytestmark = pytest.mark.unit
@@ -282,23 +280,6 @@ class TestLoadPictures:
         storage.download_file.assert_not_called()
 
 
-class TestEarlierPictures:
-    def test_pictures_are_counted_among_attachments(self):
-        attachments = [{"file_type": "image/jpeg"}, {"file_type": "application/pdf"}, {"file_type": "image/png"}, "x"]
-        assert picture_count(attachments) == 2
-
-    @pytest.mark.parametrize("attachments", [None, [], {}, "image/png", [{"file_name": "a"}]])
-    def test_nothing_to_count(self, attachments):
-        assert picture_count(attachments) == 0
-
-    def test_an_earlier_message_says_it_came_with_pictures(self):
-        assert (
-            with_earlier_pictures("look", 1)
-            == "look\n\n[The user sent 1 picture with this message; not shown again here.]"
-        )
-        assert with_earlier_pictures("", 2) == "[The user sent 2 pictures with this message; not shown again here.]"
-
-
 # --- the tool loop -------------------------------------------------------------------------------------------
 
 
@@ -551,64 +532,43 @@ class TestThePromptCarriesPictures:
     async def test_a_message_without_pictures_is_unchanged(self):
         assert await self._build(pictures=[]) == [{"role": "user", "content": "what is this?"}]
 
-    async def test_an_earlier_message_says_it_came_with_pictures_and_does_not_carry_them(self):
+    async def test_a_picture_sent_without_words_goes_with_the_files_only_message(self):
+        from src.helpers.chat_helpers import FILES_ONLY_MESSAGE
+        from src.services.agents import chat_stream_service as stream
+
+        service = stream.ChatStreamService.__new__(stream.ChatStreamService)
+        db_agent = SimpleNamespace(id=uuid4(), tenant_id=uuid4(), agent_metadata={}, system_prompt="", agent_name="a")
+        with patch("src.services.agents.prompt_builder.SystemPromptBuilder") as builder:
+            builder.return_value.build_enhanced_prompt = AsyncMock(return_value="SYSTEM")
+            _prompt, messages = await service._build_prompt(
+                db=MagicMock(),
+                db_agent=db_agent,
+                conversation_history=None,
+                attachment_context="# Attached Files",
+                context_text="",
+                message="",
+                perf_config={},
+                pictures=[PICTURE],
+            )
+
+        assert messages == [{"role": "user", "content": FILES_ONLY_MESSAGE, PICTURES_KEY: [PICTURE]}]
+
+    async def test_an_earlier_message_that_came_with_pictures_says_so_and_does_not_carry_them(self):
+        from src.helpers.chat_helpers import with_earlier_attachments
+
         history = [
-            {"role": "user", "content": "look", "pictures": 2},
+            {"role": "user", "content": "look", "attachment_count": 2},
             {"role": "assistant", "content": "A scooter."},
-            {"role": "user", "content": "", "pictures": 1},
+            {"role": "user", "content": "", "attachment_count": 1},
             {"role": "assistant", "content": "A receipt."},
         ]
         messages = await self._build(history=history, message="and now?")
 
         assert [m["role"] for m in messages] == ["user", "assistant", "user", "assistant", "user"]
-        assert messages[0]["content"] == with_earlier_pictures("look", 2)
+        assert messages[0]["content"] == with_earlier_attachments("look", 2)
         # a picture sent without words is still a turn of the conversation
-        assert messages[2]["content"] == with_earlier_pictures("", 1)
+        assert messages[2]["content"] == with_earlier_attachments("", 1)
         assert not _carries_picture_key(messages)
-
-
-class TestHistoryRemembersPictures:
-    async def test_history_from_the_database_counts_each_messages_pictures(self):
-        from src.services.conversation_service import ConversationService
-
-        cache = MagicMock(get_conversation_history=AsyncMock(return_value=None), set_conversation_history=AsyncMock())
-        rows = [
-            SimpleNamespace(
-                role="USER",
-                content="look",
-                message_metadata={},
-                attachments=[{"file_type": "image/jpeg"}, {"file_type": "application/pdf"}],
-            ),
-            SimpleNamespace(
-                role="ASSISTANT", content="ok", message_metadata={}, attachments=[{"file_type": "image/png"}]
-            ),
-            SimpleNamespace(role="USER", content="thanks", message_metadata={}, attachments=None),
-        ]
-        with (
-            patch("src.services.conversation_service.get_conversation_cache", return_value=cache),
-            patch.object(ConversationService, "get_conversation_messages", AsyncMock(return_value=rows)),
-        ):
-            history = await ConversationService.get_conversation_history_cached(db=AsyncMock(), conversation_id="c1")
-
-        assert history == [
-            {"role": "user", "content": "look", "pictures": 1},
-            {"role": "assistant", "content": "ok"},
-            {"role": "user", "content": "thanks"},
-        ]
-
-    async def test_a_saved_message_is_cached_with_its_picture_count(self):
-        import asyncio
-
-        from src.services.agents import chat_service
-
-        cache = MagicMock(append_message=AsyncMock())
-        with patch.object(chat_service, "get_conversation_cache", return_value=cache):
-            chat_service.ChatService._append_message_to_cache("c1", "user", "look", pictures=2)
-            chat_service.ChatService._append_message_to_cache("c1", "user", "plain")
-            await asyncio.gather(*list(chat_service._bg_cache_tasks))
-
-        sent = [call.kwargs["message"] for call in cache.append_message.call_args_list]
-        assert sent == [{"role": "user", "content": "look", "pictures": 2}, {"role": "user", "content": "plain"}]
 
 
 class TestWhatThePromptSaysAboutAPicture:

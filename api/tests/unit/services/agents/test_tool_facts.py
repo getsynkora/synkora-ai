@@ -196,6 +196,27 @@ async def test_history_loaded_from_the_database_carries_the_facts():
 
 
 @pytest.mark.unit
+async def test_history_loaded_from_the_database_counts_each_user_messages_files():
+    cache = MagicMock(get_conversation_history=AsyncMock(return_value=None), set_conversation_history=AsyncMock())
+    rows = [
+        SimpleNamespace(role="USER", content="", message_metadata={}, attachments=[{"file_name": "a.md"}]),
+        SimpleNamespace(role="ASSISTANT", content="A note.", message_metadata={}, attachments=[{"x": 1}]),
+        SimpleNamespace(role="USER", content="thanks", message_metadata={}, attachments=None),
+    ]
+    with (
+        patch("src.services.conversation_service.get_conversation_cache", return_value=cache),
+        patch.object(ConversationService, "get_conversation_messages", AsyncMock(return_value=rows)),
+    ):
+        history = await ConversationService.get_conversation_history_cached(db=AsyncMock(), conversation_id="c1")
+
+    assert history == [
+        {"role": "user", "content": "", "attachment_count": 1},
+        {"role": "assistant", "content": "A note."},
+        {"role": "user", "content": "thanks"},
+    ]
+
+
+@pytest.mark.unit
 def test_module_limits_stay_small():
     # A turn's facts and the replayed turns bound what every later prompt pays for
     assert tool_facts.MAX_TURN_CHARS * tool_facts.REPLAY_TURNS <= 2500

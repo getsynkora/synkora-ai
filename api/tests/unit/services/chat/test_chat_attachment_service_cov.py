@@ -25,11 +25,12 @@ def _docx_bytes() -> bytes:
 
 
 @pytest.fixture
-def magic_mod():
+def magic_mod(monkeypatch):
     fake = MagicMock()
     fake.from_buffer.return_value = "text/plain"
-    with patch.dict(sys.modules, {"magic": fake}):
-        yield fake
+    # only this one entry: replacing the whole module table would un-load whatever a test imports first
+    monkeypatch.setitem(sys.modules, "magic", fake)
+    return fake
 
 
 @pytest.fixture
@@ -62,15 +63,16 @@ class TestUpload:
         assert key.endswith("_r_sum_.docx")
         assert s3.upload_file.call_args.kwargs["metadata"]["original_filename"] == "r_sum_.docx"
 
-    async def test_docx_file_object_is_rewound_after_archive_check(self, service, s3, magic_mod):
+    async def test_a_file_object_is_read_whole_wherever_it_was_left(self, service, s3, magic_mod):
         magic_mod.from_buffer.return_value = DOCX_TYPE
         raw = _docx_bytes()
         file_obj = io.BytesIO(raw)
+        file_obj.seek(10)
 
         result = await service.upload_attachment(file_obj, "doc.docx", DOCX_TYPE, uuid4(), uuid4())
 
         assert result["file_size"] == len(raw)
-        assert s3.upload_file.call_args.kwargs["file_content"] is file_obj
+        assert s3.upload_file.call_args.kwargs["file_content"] == raw
 
     async def test_image_gets_thumbnail_and_no_text(self, service, magic_mod):
         magic_mod.from_buffer.return_value = "image/png"
@@ -92,7 +94,8 @@ class TestExtractText:
         assert await service._extract_text(b"\x89PNG", "image/png", "p.png") is None
 
     async def test_errors_return_none(self, service):
-        assert await service._extract_text(b"\xff\xfe\xff", "text/plain", "bad.txt") is None
+        with patch.object(service, "_extract_text_sync", side_effect=RuntimeError("parser crashed")):
+            assert await service._extract_text(b"text", "text/plain", "bad.txt") is None
 
     def test_sync_text_is_bounded(self, service, monkeypatch):
         monkeypatch.setattr(mod, "MAX_ATTACHMENT_TEXT_CHARS", 4)

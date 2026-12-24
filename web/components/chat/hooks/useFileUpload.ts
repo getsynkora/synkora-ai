@@ -22,26 +22,17 @@ interface UseFileUploadReturn {
 const MAX_FILE_SIZE = 10 * 1024 * 1024 // 10MB
 const MAX_FILES = 5
 
-const ALLOWED_TYPES = [
-  // Images
-  'image/jpeg',
-  'image/png',
-  'image/gif',
-  'image/webp',
-  // Documents
-  'application/pdf',
-  'application/vnd.openxmlformats-officedocument.wordprocessingml.document', // DOCX
-  'text/plain',
-  'text/markdown',
-  'text/csv',
-  // Code files
-  'text/javascript',
-  'text/typescript',
-  'text/x-python',
-  'application/json',
-  'text/html',
-  'text/css',
-]
+// The files a chat attachment may be: documents and pictures, nothing that runs. The server decides (by the
+// file's name and its content together); this list only saves the user an upload that would be refused.
+const ACCEPTED_EXTENSIONS = ['pdf', 'docx', 'xlsx', 'csv', 'md', 'markdown', 'txt', 'jpg', 'jpeg', 'png', 'gif', 'webp']
+export const ACCEPTED_FILES = ACCEPTED_EXTENSIONS.map((extension) => `.${extension}`).join(',')
+export const SUPPORTED_FILES =
+  'PDF, Word (.docx), Excel (.xlsx), CSV, Markdown (.md), text (.txt) and images (JPEG, PNG, GIF, WebP)'
+
+export function isAcceptedFile(fileName: string): boolean {
+  const dot = fileName.lastIndexOf('.')
+  return dot >= 0 && ACCEPTED_EXTENSIONS.includes(fileName.slice(dot + 1).toLowerCase())
+}
 
 export function useFileUpload(): UseFileUploadReturn {
   const [uploadProgress, setUploadProgress] = useState<UploadProgress[]>([])
@@ -52,8 +43,8 @@ export function useFileUpload(): UseFileUploadReturn {
       return `File "${file.name}" exceeds 10MB limit`
     }
 
-    if (!ALLOWED_TYPES.includes(file.type) && !file.name.match(/\.(js|ts|py|md|txt|csv)$/i)) {
-      return `File type "${file.type}" is not supported`
+    if (!isAcceptedFile(file.name)) {
+      return `"${file.name}" is not a supported file. Supported files: ${SUPPORTED_FILES}.`
     }
 
     return null

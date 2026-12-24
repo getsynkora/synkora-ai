@@ -191,6 +191,25 @@ def build_message_metadata(
     return convert_to_json_serializable(metadata)
 
 
+# A message may be files alone, with no words. The model still needs a user turn to answer: providers refuse a
+# conversation that does not end with one, and an empty turn is not one.
+FILES_ONLY_MESSAGE = "[The user sent the attached files without a message.]"
+
+
+def attachment_count(attachments: Any) -> int:
+    """How many files came with a message."""
+    return len(attachments) if isinstance(attachments, list) else 0
+
+
+def with_earlier_attachments(text: str, count: int) -> str:
+    """
+    The text of an earlier message that came with files, as it is replayed in a later turn. The files' content is
+    in the prompt only on the turn they were sent, so the turn says they existed (and is never empty).
+    """
+    note = f"[The user attached {count} file{'s' if count != 1 else ''} to this message; not included again here.]"
+    return f"{text}\n\n{note}" if text else note
+
+
 def format_attachment_context(attachments: list[dict[str, Any]]) -> str:
     """
     Format file attachments into context string.

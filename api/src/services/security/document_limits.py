@@ -52,6 +52,45 @@ def docx_text(content: bytes, max_chars: int, max_unpacked: int = MAX_UNPACKED_B
     return "\n\n".join(parts)[:max_chars]
 
 
+MAX_SHEET_ROWS = 50_000
+
+
+def xlsx_text(content: bytes, max_chars: int, max_unpacked: int = MAX_UNPACKED_BYTES) -> str:
+    """
+    Text of an Excel workbook (XLSX): each sheet's rows, cells joined with " | ". Checked first, read as a stream
+    and stopped at ``max_chars`` or ``MAX_SHEET_ROWS`` rows, so a sheet that declares a million rows costs nothing.
+    Formulas are not evaluated: a formula cell gives the value the file was saved with.
+    """
+    check_office_archive(content, max_unpacked)
+    import openpyxl
+
+    workbook = openpyxl.load_workbook(io.BytesIO(content), read_only=True, data_only=True)
+    try:
+        parts: list[str] = []
+        size = 0
+        rows = 0
+        for sheet in workbook.worksheets:
+            parts.append(f"--- Sheet: {sheet.title} ---")
+            for row in sheet.iter_rows(values_only=True):
+                rows += 1
+                if rows > MAX_SHEET_ROWS:
+                    break
+                cells = ["" if cell is None else str(cell) for cell in row]
+                while cells and not cells[-1]:
+                    cells.pop()
+                if not cells:
+                    continue
+                parts.append(" | ".join(cells))
+                size += len(parts[-1]) + 1
+                if size >= max_chars:
+                    break
+            if size >= max_chars or rows > MAX_SHEET_ROWS:
+                break
+        return "\n".join(parts)[:max_chars]
+    finally:
+        workbook.close()
+
+
 def pdf_text_pymupdf(content: bytes, max_pages: int, max_chars: int) -> str:
     """Text of a PDF with PyMuPDF, refusing more than ``max_pages`` pages and stopping at ``max_chars``."""
     import fitz

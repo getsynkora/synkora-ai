@@ -57,6 +57,18 @@ class TestSaveUserMessage:
         assert await ChatService.save_user_message(CONV_ID, "hi", db) is None
         db.rollback.assert_awaited_once()
 
+    async def test_a_saved_message_is_cached_with_how_many_files_came_with_it(self, cache):
+        db = _db(_conversation())
+        db.get = AsyncMock(return_value=_conversation())
+        files = [{"file_name": "a.md"}, {"file_name": "b.png"}]
+
+        assert await ChatService.save_user_message(CONV_ID, "", db, attachments=files) is not None
+        assert await ChatService.save_user_message(CONV_ID, "plain", db) is not None
+        await _drain_background_tasks()
+
+        sent = [call.kwargs["message"] for call in cache.append_message.call_args_list]
+        assert sent == [{"role": "user", "content": "", "attachment_count": 2}, {"role": "user", "content": "plain"}]
+
 
 class TestSaveAssistantMessage:
     async def test_missing_conversation(self, cache):

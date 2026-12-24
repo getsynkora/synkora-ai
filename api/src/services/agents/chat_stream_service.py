@@ -16,10 +16,12 @@ from sqlalchemy.orm import selectinload
 from src.config.settings import settings
 from src.core.database import get_async_read_session_factory, get_async_session_factory
 from src.helpers.chat_helpers import (
+    FILES_ONLY_MESSAGE,
     calculate_time_metrics,
     estimate_tokens,
     format_attachment_context,
     validate_conversation_id,
+    with_earlier_attachments,
 )
 from src.helpers.streaming_helpers import (
     extract_user_friendly_error,
@@ -41,7 +43,7 @@ from src.services.agents.chat_service import ChatService
 from src.services.agents.context_manager import ContextConfig, ContextManager, ContextStrategy
 from src.services.agents.context_window_guard import get_context_guard
 from src.services.agents.execution_budget import chat_execution_deadline
-from src.services.agents.message_pictures import PICTURES_KEY, load_pictures, with_earlier_pictures
+from src.services.agents.message_pictures import PICTURES_KEY, load_pictures
 from src.services.agents.response_language import language_instruction
 from src.services.agents.token_counter import TokenCounter
 from src.services.agents.tool_display import merge_blocks
@@ -2953,8 +2955,9 @@ class ChatStreamService:
                     for msg in context_part["content"]:
                         role = msg.get("role", "user").lower()
                         content = msg.get("content", "")
-                        if role == "user" and msg.get("pictures"):
-                            content = with_earlier_pictures(content, msg["pictures"])
+                        attached = msg.get("attachment_count")
+                        if role == "user" and isinstance(attached, int) and attached > 0:
+                            content = with_earlier_attachments(content, attached)
                         if role in ["user", "assistant"] and content:
                             if role == "user" and msg.get("page_context"):
                                 content = _format_page_context_prefix(msg["page_context"]) + content
@@ -2973,6 +2976,8 @@ class ChatStreamService:
 
         # Add current user message to structured messages (NOT to prompt_parts)
         current_message = message
+        if not current_message.strip() and attachment_context:
+            current_message = FILES_ONLY_MESSAGE
         if page_context:
             current_message = _format_page_context_prefix(page_context) + current_message
         current: dict[str, Any] = {"role": "user", "content": current_message}

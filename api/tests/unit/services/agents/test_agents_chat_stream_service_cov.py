@@ -454,6 +454,60 @@ class TestBuildPrompt:
         assert messages[0]["content"].endswith("How many orders?")
         assert "/orders" in messages[0]["content"]
 
+    async def _messages(self, service, message, attachment_context, history=None):
+        with (
+            self._builder() as builder,
+            patch.object(mod, "get_conversation_cache") as get_cache,
+            patch.object(mod, "ContextManager") as context_cls,
+        ):
+            builder.return_value.build_enhanced_prompt = AsyncMock(return_value="SYSTEM")
+            get_cache.return_value.get_conversation_summary = AsyncMock(return_value="summary")
+            context_cls.return_value.build_context.return_value = {
+                "strategy_used": "combined",
+                "estimated_tokens": 10,
+                "compression_applied": False,
+                "context_parts": [{"type": "recent_messages", "content": history or []}],
+            }
+            _prompt, messages = await service._build_prompt(
+                db=MagicMock(),
+                db_agent=_db_agent(),
+                conversation_history=history,
+                attachment_context=attachment_context,
+                context_text="",
+                message=message,
+                perf_config={},
+                conversation_id=str(uuid.uuid4()) if history else None,
+            )
+        return messages
+
+    @pytest.mark.parametrize("message", ["", "   ", "\n"])
+    async def test_files_sent_without_a_message_still_make_a_user_turn(self, service, message):
+        # a provider refuses a conversation that does not end with a user turn, and an empty one is dropped
+        messages = await self._messages(service, message, "# Attached Files\n...")
+        assert messages == [{"role": "user", "content": mod.FILES_ONLY_MESSAGE}]
+
+    async def test_a_message_with_files_keeps_its_own_words(self, service):
+        messages = await self._messages(service, "summarise this", "# Attached Files\n...")
+        assert messages == [{"role": "user", "content": "summarise this"}]
+
+    async def test_an_earlier_turn_that_came_with_files_is_replayed_and_says_so(self, service):
+        history = [
+            {"role": "user", "content": "", "attachment_count": 1},
+            {"role": "assistant", "content": "It is a security note."},
+            {"role": "user", "content": "and this one", "attachment_count": 2},
+            {"role": "assistant", "content": "A trip export."},
+            # a count that is not a positive number (history may come from the client) changes nothing
+            {"role": "user", "content": "plain", "attachment_count": "many"},
+            {"role": "assistant", "content": "ok", "attachment_count": 3},
+        ]
+        messages = await self._messages(service, "thanks", "", history=history)
+
+        assert [m["role"] for m in messages] == ["user", "assistant", "user", "assistant", "user", "assistant", "user"]
+        assert messages[0]["content"] == "[The user attached 1 file to this message; not included again here.]"
+        assert messages[2]["content"].startswith("and this one\n\n[The user attached 2 files")
+        assert messages[4]["content"] == "plain"
+        assert messages[5]["content"] == "ok"
+
     async def test_database_connection_lookup_failure_is_tolerated(self, service):
         db = MagicMock()
         db.execute = AsyncMock(side_effect=RuntimeError("db down"))

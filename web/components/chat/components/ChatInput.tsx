@@ -20,7 +20,7 @@ import {
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { VoiceInputModal } from './VoiceInputModal'
-import { useFileUpload } from '../hooks/useFileUpload'
+import { ACCEPTED_FILES, useFileUpload } from '../hooks/useFileUpload'
 import { useDataFileUpload } from '../hooks/useDataFileUpload'
 import { Attachment } from '../types'
 
@@ -398,6 +398,7 @@ export function ChatInput({
                 ref={fileInputRef}
                 type="file"
                 multiple
+                accept={ACCEPTED_FILES}
                 className="hidden"
                 onChange={handleFileSelect}
               />

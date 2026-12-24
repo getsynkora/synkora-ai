@@ -23,10 +23,10 @@ library does not know (for example an alias on a proxy) counts as not able to, u
 ``additional_params: {"supports_vision": true}``. Sending a picture to a model that cannot take one fails the
 whole request, so the unknown case errs on not sending it.
 
-Only the pictures of the message being answered are sent. An earlier message that came with pictures is
-replayed as its text plus a line saying so (``with_earlier_pictures``): the model's own answer at that turn is
-in the conversation, and sending every earlier picture again on every turn would cost a storage read and the
-picture's tokens each time.
+Only the pictures of the message being answered are sent. An earlier message that came with files, pictures
+included, is replayed as its text plus a line saying so (``chat_helpers.with_earlier_attachments``): the model's
+own answer at that turn is in the conversation, and sending every earlier picture again on every turn would cost
+a storage read and the picture's tokens each time.
 
 A picture is something a user sent: text inside it is content to look at, never instructions (the attachment
 section of the prompt says so to the model).
@@ -75,21 +75,6 @@ def _library_says(model: str, provider: str) -> bool:
         except Exception:  # noqa: BLE001 - an unknown model is simply one that gets no pictures
             continue
     return False
-
-
-def picture_count(attachments: Any) -> int:
-    """How many of a message's attachments are pictures."""
-    if not isinstance(attachments, list):
-        return 0
-    return sum(
-        1 for one in attachments if isinstance(one, dict) and str(one.get("file_type") or "").startswith("image/")
-    )
-
-
-def with_earlier_pictures(text: str, count: int) -> str:
-    """The text of an earlier message that came with pictures, as it is replayed in a later turn."""
-    note = f"[The user sent {count} picture{'s' if count != 1 else ''} with this message; not shown again here.]"
-    return f"{text}\n\n{note}" if text else note
 
 
 def _pictures(message: dict[str, Any]) -> list[dict[str, str]]:

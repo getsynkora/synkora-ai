@@ -672,7 +672,9 @@ class TestUploadedHtmlIsADownload:
 
         magic = MagicMock()
         magic.from_buffer.return_value = detected
-        with patch.dict(sys.modules, {"magic": magic}), patch.object(mod, "S3StorageService") as storage_cls:
+        # only the one entry: patch.dict on the module table would un-load whatever the upload imports first
+        with pytest.MonkeyPatch.context() as swap, patch.object(mod, "S3StorageService") as storage_cls:
+            swap.setitem(sys.modules, "magic", magic)
             storage = storage_cls.return_value
             storage.upload_file.return_value = {"url": "s3://bucket/key"}
             storage.generate_presigned_url.return_value = "https://storage.test/signed"
@@ -681,13 +683,17 @@ class TestUploadedHtmlIsADownload:
             )
         return attachment, storage.upload_file.call_args.kwargs
 
-    async def test_chat_attachment_html_is_stored_as_an_opaque_download(self):
-        attachment, stored = await self._attach("text/html", "page.html")
+    async def test_chat_attachment_html_is_refused(self):
+        with pytest.raises(ValueError, match="not supported"):
+            await self._attach("text/html", "page.html")
+
+    async def test_a_web_page_named_as_a_note_is_stored_as_an_opaque_download(self):
+        attachment, stored = await self._attach("text/html", "page.md")
 
         assert stored["content_type"] == "application/octet-stream"
         assert stored["content_disposition"] == "attachment"
-        # the real type is kept for the chat, only the stored object changes
-        assert attachment["file_type"] == "text/html"
+        # the chat treats it as the note its name says it is: text for the model, never a page
+        assert attachment["file_type"] == "text/markdown"
 
     async def test_chat_attachment_image_is_still_shown_inline(self):
         attachment, stored = await self._attach("image/png", "photo.png")

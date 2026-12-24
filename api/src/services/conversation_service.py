@@ -11,9 +11,9 @@ from sqlalchemy import and_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from src.helpers.chat_helpers import attachment_count
 from src.models.conversation import Conversation, ConversationStatus
 from src.models.message import Message
-from src.services.agents.message_pictures import picture_count
 from src.services.cache.conversation_cache_service import get_conversation_cache
 
 logger = logging.getLogger(__name__)
@@ -300,9 +300,9 @@ class ConversationService:
                 pc = msg.message_metadata.get("page_context")
                 if pc:
                     entry["page_context"] = pc
-            # How many pictures came with a user's message: replayed as a line of text (message_pictures)
-            if role == "user" and (count := picture_count(getattr(msg, "attachments", None))):
-                entry["pictures"] = count
+            # How many files came with a user's message: replayed as a line of text (with_earlier_attachments)
+            if role == "user" and (attached := attachment_count(getattr(msg, "attachments", None))):
+                entry["attachment_count"] = attached
             messages.append(entry)
 
         # Cache for future requests
