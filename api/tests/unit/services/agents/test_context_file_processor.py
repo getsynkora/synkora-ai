@@ -148,7 +148,7 @@ class TestAgentContextFileProcessor:
     async def test_get_download_url(self, processor):
         mock_file = MagicMock(spec=AgentContextFile)
         mock_file.s3_key = "key"
-        processor.s3_storage.generate_presigned_url = AsyncMock(return_value="url")
+        processor.s3_storage.generate_presigned_url = MagicMock(return_value="url")
 
         url = await processor.get_download_url(mock_file)
         assert url == "url"

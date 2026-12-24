@@ -264,11 +264,12 @@ export default function ContextFilesUpload({ agentName, onUploadComplete }: Cont
 
   const handleDownload = async (fileId: string) => {
     try {
-      const response = await apiClient.request('GET', `/api/v1/agents/context-files/${fileId}/download`)
-      const downloadUrl = response.download_url
+      // the link is inside the reply's data
+      const { download_url: downloadUrl } = await apiClient.downloadAgentContextFile(fileId)
+      if (!downloadUrl) throw new Error('The reply has no download link')
 
       // Open download URL in new tab
-      window.open(downloadUrl, '_blank')
+      window.open(downloadUrl, '_blank', 'noopener,noreferrer')
     } catch (error) {
       console.error('Failed to download file:', error)
       toast.error('Failed to download file')
