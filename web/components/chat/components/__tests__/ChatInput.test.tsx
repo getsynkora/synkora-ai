@@ -11,7 +11,8 @@ vi.mock("../VoiceInputModal", () => ({
 }));
 
 // Stub out the file-upload hook so ChatInput renders without network calls
-vi.mock("../../hooks/useFileUpload", () => ({
+vi.mock("../../hooks/useFileUpload", async (original) => ({
+  ...(await original<typeof import("../../hooks/useFileUpload")>()),
   useFileUpload: () => ({
     uploadFiles: vi.fn().mockResolvedValue([]),
     uploadProgress: [],

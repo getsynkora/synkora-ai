@@ -6,6 +6,7 @@ import uuid
 from unittest.mock import patch
 
 import numpy as np
+import pytest
 
 from src.helpers import chat_helpers as mod
 
@@ -134,6 +135,22 @@ class TestFormatAttachmentContext:
         assert '<context-document source="a.txt" trust="low">\nhello world\n</context-document>' in out
         assert "## File 2: Unknown" in out
         assert "Text extraction failed for this file" in out
+
+
+class TestMessagesThatCameWithFiles:
+    @pytest.mark.parametrize(("attachments", "count"), [([{}, {}], 2), ([], 0), (None, 0), ("x", 0), ({"a": 1}, 0)])
+    def test_files_are_counted(self, attachments, count):
+        assert mod.attachment_count(attachments) == count
+
+    def test_an_earlier_message_says_it_came_with_files(self):
+        assert mod.with_earlier_attachments("see this", 1) == (
+            "see this\n\n[The user attached 1 file to this message; not included again here.]"
+        )
+
+    def test_an_earlier_message_of_files_alone_is_not_empty(self):
+        assert mod.with_earlier_attachments("", 2) == (
+            "[The user attached 2 files to this message; not included again here.]"
+        )
 
 
 class TestCalculateTimeMetrics:

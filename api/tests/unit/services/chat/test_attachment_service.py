@@ -20,12 +20,13 @@ mock_magic_module = MockMagic()
 
 class TestAttachmentService:
     @pytest.fixture
-    def mock_magic(self):
+    def mock_magic(self, monkeypatch):
         """Mock the magic module that's imported inside upload_attachment."""
         mock_magic = MagicMock()
         mock_magic.from_buffer.return_value = "text/plain"
-        with patch.dict(sys.modules, {"magic": mock_magic}):
-            yield mock_magic
+        # only this one entry: replacing the whole module table would un-load whatever a test imports first
+        monkeypatch.setitem(sys.modules, "magic", mock_magic)
+        return mock_magic
 
     @pytest.fixture
     def mock_s3(self):
@@ -83,7 +84,7 @@ class TestAttachmentService:
         from src.services.chat.attachment_service import AttachmentService
 
         service = AttachmentService()
-        with pytest.raises(ValueError, match="Unsupported file type"):
+        with pytest.raises(ValueError, match="not supported"):
             await service.upload_attachment(
                 file_content=b"test",
                 filename="test.exe",

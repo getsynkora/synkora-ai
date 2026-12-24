@@ -135,13 +135,16 @@ async def upload_chat_attachment(
         file_content = await read_bounded_upload(file, 10 * 1024 * 1024)
 
         # Upload attachment
-        attachment = await attachment_service.upload_attachment(
-            file_content=file_content,
-            filename=file.filename,
-            content_type=file.content_type,
-            tenant_id=tenant_id,
-            conversation_id=conversation_uuid,
-        )
+        try:
+            attachment = await attachment_service.upload_attachment(
+                file_content=file_content,
+                filename=(file.filename or "").strip()[:255],
+                content_type=file.content_type,
+                tenant_id=tenant_id,
+                conversation_id=conversation_uuid,
+            )
+        except ValueError as err:  # a file that is not accepted, or too large: the messages are ours to show
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(err)) from err
 
         return AgentResponse(
             success=True, message=f"File '{file.filename}' uploaded successfully", data={"attachment": attachment}
@@ -809,7 +812,8 @@ async def chat_websocket(websocket: WebSocket) -> None:
         agent_slug: str = frame.get("agent_slug", "")
         message: str = frame.get("message", "")
 
-        if not agent_slug or not message:
+        # files may be sent without words; the same message is accepted by the streaming endpoint
+        if not agent_slug or not (message or frame.get("attachments")):
             await websocket.send_json({"type": "error", "error": "agent_slug and message are required"})
             continue
 

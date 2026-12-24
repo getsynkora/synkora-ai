@@ -148,12 +148,14 @@ def extract_user_friendly_error(error: Exception) -> str:
     # Check for model not found errors
     model_patterns = [
         r"model.*not.*found",
-        r"invalid.*model",
+        # Not "invalid ... model": every provider's "invalid_request_error" that mentions the model in its text
+        # (a refused message order, an unsupported parameter) would be reported as a missing model.
+        r"invalid[\s_-]?model",
         r"does not exist",
         r"no such model",
         r"not_found_error",  # Anthropic 404: {'type': 'not_found_error', 'message': 'model: ...'}
         r"\"type\":\s*\"not_found_error\"",
-        r"404",
+        r"\b404\b",  # the status code, not the same digits inside a request id
     ]
     for pattern in model_patterns:
         if re.search(pattern, error_str, re.IGNORECASE):

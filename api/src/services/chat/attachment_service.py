@@ -3,6 +3,7 @@
 import asyncio
 import io
 import logging
+import zipfile
 from datetime import UTC, datetime
 from typing import BinaryIO
 from uuid import UUID, uuid4
@@ -10,12 +11,17 @@ from uuid import UUID, uuid4
 import docx
 import pypdf
 
-from src.services.security.document_limits import check_office_archive, pdf_text_pypdf
+from src.services.security.document_limits import check_office_archive, pdf_text_pypdf, xlsx_text
 from src.services.storage.s3_storage import S3StorageService
 
 logger = logging.getLogger(__name__)
 
-# Supported file types
+# What a chat attachment may be: documents and pictures, nothing that runs. A file is accepted only when its name
+# ends in one of these AND its content is that kind of file (``attachment_type``). The name alone is whatever the
+# sender typed; the content alone cannot tell a script from a note, since both are plain text.
+DOCX_TYPE = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+XLSX_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
 SUPPORTED_IMAGE_TYPES = {
     "image/jpeg",
     "image/jpg",
@@ -23,31 +29,32 @@ SUPPORTED_IMAGE_TYPES = {
     "image/gif",
     "image/webp",
 }
+TEXT_TYPES = {"text/plain", "text/markdown", "text/csv"}
+SUPPORTED_DOCUMENT_TYPES = {"application/pdf", DOCX_TYPE, XLSX_TYPE} | TEXT_TYPES
 
-SUPPORTED_DOCUMENT_TYPES = {
-    "application/pdf",
-    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",  # DOCX
-    "text/plain",
-    "text/markdown",
-    "text/csv",
+# File name ending -> the type recorded for it
+ATTACHMENT_KINDS = {
+    "pdf": "application/pdf",
+    "docx": DOCX_TYPE,
+    "xlsx": XLSX_TYPE,
+    "csv": "text/csv",
+    "md": "text/markdown",
+    "markdown": "text/markdown",
+    "txt": "text/plain",
+    "jpg": "image/jpeg",
+    "jpeg": "image/jpeg",
+    "png": "image/png",
+    "gif": "image/gif",
+    "webp": "image/webp",
 }
+SUPPORTED_FILES = "PDF, Word (.docx), Excel (.xlsx), CSV, Markdown (.md), text (.txt) and images (JPEG, PNG, GIF, WebP)"
 
-SUPPORTED_CODE_TYPES = {
-    "text/javascript",
-    "text/x-python",
-    "text/x-java",
-    "text/x-c",
-    "text/x-c++",
-    "text/x-go",
-    "text/x-rust",
-    "text/x-typescript",
-    "application/json",
-    "application/xml",
-    "text/html",
-    "text/css",
-}
-
-ALL_SUPPORTED_TYPES = SUPPORTED_IMAGE_TYPES | SUPPORTED_DOCUMENT_TYPES | SUPPORTED_CODE_TYPES
+# What the content detector may report for a text file. Plain text has no signature, so it guesses from the first
+# lines; these are all still text.
+_TEXT_DETECTED = ("application/csv", "application/json")
+# What it may report for a Word or Excel file, which is a zip. The parts inside are checked as well.
+_OFFICE_DETECTED = ("application/zip", "application/octet-stream")
+_OFFICE_MAIN_PART = {DOCX_TYPE: "word/document.xml", XLSX_TYPE: "xl/workbook.xml"}
 
 # File size limits
 MAX_FILE_SIZE = 10 * 1024 * 1024  # 10MB
@@ -56,8 +63,68 @@ MAX_FILE_SIZE = 10 * 1024 * 1024  # 10MB
 MAX_ATTACHMENT_UNPACKED_BYTES = 15 * 1024 * 1024
 MAX_ATTACHMENT_PDF_PAGES = 300
 MAX_ATTACHMENT_TEXT_CHARS = 200_000
-DOCX_TYPE = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 MAX_FILES_PER_MESSAGE = 5
+
+
+def _text_of(content: bytes) -> str:
+    """The text of a text file. UTF-8 first; a file from a spreadsheet program is often UTF-16 or Windows-1252."""
+    if content.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return content.decode("utf-16", errors="replace")
+    try:
+        return content.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return content.decode("cp1252", errors="replace")
+
+
+def attachment_type(filename: str, content: bytes) -> str:
+    """The type of an uploaded chat attachment, or ValueError when it is not accepted (see ``_checked``)."""
+    return _checked(filename, content)[0]
+
+
+def _checked(filename: str, content: bytes) -> tuple[str, str]:
+    """
+    (the type of an uploaded chat attachment, what the content detector reported), or ValueError (with a message
+    for the sender) when the file is not accepted.
+
+    SECURITY: the type the client sends is never used. The file's name must end in an accepted kind and the content
+    must be that kind: a renamed program is refused by its content, a script is refused by its name, and a Word or
+    Excel file that carries macros or ActiveX controls is refused whatever it is called.
+    """
+    import magic
+
+    unsupported = ValueError(f"This file type is not supported. Supported files: {SUPPORTED_FILES}.")
+    extension = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
+    expected = ATTACHMENT_KINDS.get(extension)
+    if expected is None:
+        raise unsupported
+    if not content:
+        raise ValueError("The file is empty.")
+    detected = magic.from_buffer(content, mime=True)
+    mismatch = ValueError(f"The file's content is not a .{extension} file.")
+
+    if expected in TEXT_TYPES:
+        if not (detected.startswith("text/") or detected in _TEXT_DETECTED):
+            raise mismatch
+        if "\x00" in _text_of(content):
+            raise mismatch
+        return expected, detected
+
+    if expected in _OFFICE_MAIN_PART:
+        if detected != expected and detected not in _OFFICE_DETECTED:
+            raise mismatch
+        # refuses a damaged file, and one that would unpack to too much data, before anything opens it
+        check_office_archive(content, MAX_ATTACHMENT_UNPACKED_BYTES)
+        with zipfile.ZipFile(io.BytesIO(content)) as archive:
+            parts = [name.lower() for name in archive.namelist()]
+        if _OFFICE_MAIN_PART[expected] not in parts:
+            raise mismatch
+        if any(part.endswith("vbaproject.bin") or "/activex/" in f"/{part}" for part in parts):
+            raise ValueError("Files with macros or ActiveX controls are not accepted.")
+        return expected, expected
+
+    if detected != expected:
+        raise mismatch
+    return expected, detected
 
 
 class AttachmentService:
@@ -91,48 +158,18 @@ class AttachmentService:
         Raises:
             ValueError: If file type not supported or file too large
         """
-        # SECURITY: Validate actual file content type using magic bytes, not just client-provided header
-        # This prevents content-type spoofing attacks (e.g., uploading executable as image/png)
-        import magic
-
-        if isinstance(file_content, bytes):
-            actual_content_type = magic.from_buffer(file_content, mime=True)
-        else:
-            # Read first 2048 bytes for magic detection
+        if not isinstance(file_content, bytes):
             file_content.seek(0)
-            header = file_content.read(2048)
-            file_content.seek(0)
-            actual_content_type = magic.from_buffer(header, mime=True)
+            file_content = file_content.read()
 
-        # Use the actual detected content type, not the client-provided one
-        if actual_content_type not in ALL_SUPPORTED_TYPES:
+        if len(file_content) > MAX_FILE_SIZE:
             raise ValueError(
-                f"Unsupported file type: {actual_content_type}. "
-                f"Supported types: images (JPEG, PNG, GIF, WebP), "
-                f"documents (PDF, DOCX, TXT, MD, CSV), and code files."
+                f"File size ({len(file_content)} bytes) exceeds maximum allowed size ({MAX_FILE_SIZE} bytes)"
             )
+        file_size = len(file_content)
 
-        # Update content_type to the verified one
-        content_type = actual_content_type
-
-        # Validate file size
-        if isinstance(file_content, bytes):
-            file_size = len(file_content)
-        else:
-            # For file-like objects, seek to end to get size
-            file_content.seek(0, 2)
-            file_size = file_content.tell()
-            file_content.seek(0)
-
-        if file_size > MAX_FILE_SIZE:
-            raise ValueError(f"File size ({file_size} bytes) exceeds maximum allowed size ({MAX_FILE_SIZE} bytes)")
-
-        # An Office document is a zip: refuse one that would unpack to too much data before anything parses it
-        if content_type == DOCX_TYPE:
-            raw = file_content if isinstance(file_content, bytes) else file_content.read()
-            if not isinstance(file_content, bytes):
-                file_content.seek(0)
-            check_office_archive(raw, MAX_ATTACHMENT_UNPACKED_BYTES)
+        # SECURITY: the type comes from the file's name and content together, never from the client's header
+        content_type, detected = _checked(filename, file_content)
 
         # Generate unique file ID
         file_id = str(uuid4())
@@ -150,7 +187,8 @@ class AttachmentService:
         # the attachment keeps the real type for text extraction.
         from src.controllers.files import stored_content_type
 
-        storage_content_type, storage_disposition = stored_content_type(safe_filename, content_type)
+        # by what the content looks like, not by its name: a .md that is really a web page is still not served as one
+        storage_content_type, storage_disposition = stored_content_type(safe_filename, detected)
 
         # Upload to S3
         logger.info(f"Uploading chat attachment: {filename} ({content_type})")
@@ -174,7 +212,7 @@ class AttachmentService:
         if content_type in SUPPORTED_DOCUMENT_TYPES:
             try:
                 extracted_text = await self._extract_text(
-                    file_content=file_content if isinstance(file_content, bytes) else file_content.read(),
+                    file_content=file_content,
                     content_type=content_type,
                     filename=filename,
                 )
@@ -236,13 +274,15 @@ class AttachmentService:
 
     def _extract_text_sync(self, file_content: bytes, content_type: str) -> str | None:
         """Bounded text extraction; runs in a worker thread."""
-        if content_type in ("text/plain", "text/markdown", "text/csv"):
-            return file_content.decode("utf-8")[:MAX_ATTACHMENT_TEXT_CHARS]
+        if content_type in TEXT_TYPES:
+            return _text_of(file_content)[:MAX_ATTACHMENT_TEXT_CHARS]
         if content_type == "application/pdf":
             return pdf_text_pypdf(file_content, MAX_ATTACHMENT_PDF_PAGES, MAX_ATTACHMENT_TEXT_CHARS)
         if content_type == DOCX_TYPE:
             check_office_archive(file_content, MAX_ATTACHMENT_UNPACKED_BYTES)
             return self._extract_text_from_docx(file_content)[:MAX_ATTACHMENT_TEXT_CHARS]
+        if content_type == XLSX_TYPE:
+            return xlsx_text(file_content, MAX_ATTACHMENT_TEXT_CHARS, MAX_ATTACHMENT_UNPACKED_BYTES)
         return None
 
     def _extract_text_from_pdf(self, file_content: bytes) -> str:

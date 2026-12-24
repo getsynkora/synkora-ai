@@ -1,6 +1,7 @@
 """Coverage tests for src/controllers/agents/chat.py (pre-flight branches, WS pipeline, WS endpoint)."""
 
 import json
+import sys
 import uuid
 from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -150,6 +151,37 @@ class TestUploadAttachment:
         resp = self._post(client, str(uuid.uuid4()))
         assert resp.status_code == 500
         assert resp.json()["detail"] == "Failed to upload attachment"
+
+    def _own_conversation(self, db):
+        db.execute = AsyncMock(side_effect=[_result(MagicMock(agent_id=uuid.uuid4())), _result(MagicMock())])
+
+    def test_a_file_that_is_not_accepted_is_refused_with_the_reason(self, ctx):
+        client, db, *_ = ctx
+        self._own_conversation(db)
+        with patch("src.services.chat.attachment_service.S3StorageService") as storage:
+            resp = client.post(
+                "/chat/upload-attachment",
+                data={"conversation_id": str(uuid.uuid4())},
+                files={"file": ("run.exe", b"MZ", "text/plain")},
+            )
+        assert resp.status_code == 400
+        assert resp.json()["detail"].startswith("This file type is not supported. Supported files: PDF")
+        storage.return_value.upload_file.assert_not_called()
+
+    def test_an_accepted_file_is_uploaded(self, ctx, monkeypatch):
+        client, db, *_ = ctx
+        self._own_conversation(db)
+        # the content detector needs a system library the test machine may not have
+        monkeypatch.setitem(sys.modules, "magic", MagicMock(from_buffer=MagicMock(return_value="text/plain")))
+        with patch("src.services.chat.attachment_service.S3StorageService") as storage:
+            storage.return_value.upload_file.return_value = {"url": "s3://bucket/key"}
+            storage.return_value.generate_presigned_url.return_value = "https://storage.test/signed"
+            resp = self._post(client, str(uuid.uuid4()))
+        assert resp.status_code == 200
+        attachment = resp.json()["data"]["attachment"]
+        assert attachment["file_name"] == "a.txt"
+        assert attachment["file_type"] == "text/plain"
+        assert attachment["extracted_text"] == "hello"
 
 
 # ---------------------------------------------------------------------------
@@ -554,6 +586,8 @@ class TestChatWebsocket:
             ws.send_json({"type": "ping"})
             ws.send_json({"type": "chat", "agent_slug": "", "message": "hi"})
             assert ws.receive_json() == {"type": "error", "error": "agent_slug and message are required"}
+            ws.send_json({"type": "chat", "agent_slug": "a", "message": "", "attachments": []})
+            assert ws.receive_json() == {"type": "error", "error": "agent_slug and message are required"}
             ws.send_json({"type": "chat", "agent_slug": "a", "message": "x" * 32001})
             assert "maximum length" in ws.receive_json()["error"]
 
@@ -582,6 +616,24 @@ class TestChatWebsocket:
         # token re-validated for the chat turn in addition to the handshake
         assert auth.await_count == 2
         assert all(call.args[0] == "tok" for call in auth.await_args_list)
+
+    def test_files_may_be_sent_without_a_message(self, ws_ctx):
+        client, _auth, _account, _tenant_id, _session = ws_ctx
+        captured = {}
+
+        async def fake_pipeline(**kwargs):
+            captured.update(kwargs)
+            yield '{"type": "done"}'
+
+        files = [{"file_name": "notes.md", "file_type": "text/markdown"}]
+        with patch.object(ctl, "_ws_chat_pipeline", fake_pipeline), client.websocket_connect("/chat/ws") as ws:
+            ws.send_json({"type": "auth", "token": "tok"})
+            assert ws.receive_json() == {"type": "auth_ok"}
+            ws.send_json({"type": "chat", "agent_slug": "my-agent", "message": "", "attachments": files})
+            assert ws.receive_json() == {"type": "done"}
+
+        assert captured["message"] == ""
+        assert captured["attachments"] == files
 
     def test_token_revoked_between_turns(self, ws_ctx):
         client, auth, account, tenant_id, _ = ws_ctx

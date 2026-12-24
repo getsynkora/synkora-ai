@@ -18,7 +18,7 @@ _bg_cache_tasks: set[asyncio.Task] = set()
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.helpers.chat_helpers import build_message_metadata
+from src.helpers.chat_helpers import attachment_count, build_message_metadata
 from src.models.agent import Agent
 from src.models.conversation import Conversation
 from src.models.message import Message, MessageRole, MessageStatus
@@ -81,7 +81,11 @@ class ChatService:
             # cache HIT, not just on the cache-miss DB-load path.
             page_context = (metadata or {}).get("page_context")
             ChatService._append_message_to_cache(
-                conversation_id=str(conversation_id), role="user", content=message, page_context=page_context
+                conversation_id=str(conversation_id),
+                role="user",
+                content=message,
+                page_context=page_context,
+                attached=attachment_count(attachments),
             )
 
             logger.info(f"Saved user message to conversation {conversation_id}")
@@ -209,6 +213,7 @@ class ChatService:
         reasoning_content: str | None = None,
         page_context: dict[str, Any] | None = None,
         tool_facts: list[str] | None = None,
+        attached: int = 0,
     ) -> None:
         """
         Append a message to the conversation cache.
@@ -222,6 +227,7 @@ class ChatService:
                 mirrored from message_metadata so cached history stays consistent with the
                 DB-load extraction in ConversationService.get_conversation_history_cached
             tool_facts: Ids and short values from the turn's tool results, mirrored the same way
+            attached: How many files came with a user's message, mirrored the same way
         """
         try:
             cache_service = get_conversation_cache()
@@ -232,6 +238,8 @@ class ChatService:
                 message["page_context"] = page_context
             if tool_facts:
                 message["tool_facts"] = tool_facts
+            if attached:
+                message["attachment_count"] = attached
             # Run cache update in background; store a strong ref so GC
             # cannot collect the task before it completes.
             task = asyncio.create_task(cache_service.append_message(conversation_id=conversation_id, message=message))

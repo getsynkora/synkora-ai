@@ -68,6 +68,22 @@ class TestExtractUserFriendlyError:
             ("context_length exceeded", "Message too long"),
             ("prompt is too long", "Message too long"),
             ("The model `gpt-9` does not exist", "configured AI model is not available"),
+            ("Error code: 404 - no route", "configured AI model is not available"),
+            ("invalid model: gpt-9", "configured AI model is not available"),
+            ("{'code': 'invalid_model'}", "configured AI model is not available"),
+            # A request the provider refused for another reason is not a missing model, though its error type says
+            # "invalid" and its text says "model"; the provider's own words are shown.
+            (
+                "Error code: 400 - {'type': 'error', 'error': {'type': 'invalid_request_error', 'message': "
+                "'This model does not support assistant message prefill. The conversation must end with a user "
+                "message.'}, 'request_id': 'req_011CiLpm3yPeqUAVJwHHVBoo'}",
+                "The conversation must end with a user message",
+            ),
+            # the digits of a status code inside a request id are not a status code
+            (
+                "Error code: 400 - {'error': {'message': 'Unsupported parameter given'}, 'request_id': 'req_a404b'}",
+                "Unsupported parameter given",
+            ),
             ("{'type': 'not_found_error', 'message': 'model: claude-9'}", "Model 'claude-9' not found"),
             ("violates our content policy", "blocked by content policy"),
             ("the provider refused", "blocked by content policy"),
