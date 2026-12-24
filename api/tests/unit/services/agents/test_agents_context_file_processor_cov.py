@@ -34,7 +34,7 @@ def processor(db):
     with patch.object(mod, "S3StorageService") as storage_cls:
         storage = storage_cls.return_value
         storage.upload_file = MagicMock()
-        storage.generate_presigned_url = AsyncMock(return_value="https://s3.test/signed")
+        storage.generate_presigned_url = MagicMock(return_value="https://s3.test/signed")
         storage.bucket_name = "bucket"
         yield AgentContextFileProcessor(db)
 
@@ -185,7 +185,7 @@ class TestDeleteAndDownload:
         context_file = MagicMock(s3_key="k", filename="a.txt")
 
         assert await processor.get_download_url(context_file) == "https://s3.test/signed"
-        processor.s3_storage.generate_presigned_url.assert_awaited_once_with(key="k", expiration=3600)
+        processor.s3_storage.generate_presigned_url.assert_called_once_with(key="k", expiration=3600)
 
     async def test_download_url_failure_is_reraised(self, processor):
         processor.s3_storage.generate_presigned_url.side_effect = RuntimeError("no creds")

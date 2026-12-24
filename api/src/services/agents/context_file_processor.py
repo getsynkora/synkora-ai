@@ -369,11 +369,12 @@ class AgentContextFileProcessor:
             Presigned download URL
         """
         try:
-            url = await self.s3_storage.generate_presigned_url(
+            # The storage client is blocking and its method is not a coroutine: run it off the event loop
+            return await asyncio.to_thread(
+                self.s3_storage.generate_presigned_url,
                 key=context_file.s3_key,
                 expiration=3600,  # 1 hour
             )
-            return url
 
         except Exception as e:
             logger.error(f"Error generating download URL for {context_file.filename}: {e}")
