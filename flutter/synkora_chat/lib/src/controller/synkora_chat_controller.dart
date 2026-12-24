@@ -8,6 +8,7 @@ import 'package:path_provider/path_provider.dart';
 
 import '../cache/cache_database.dart';
 import '../cache/local_cache.dart';
+import '../client/blocks.dart';
 import '../client/models.dart';
 import '../client/synkora_client.dart';
 import '../l10n/synkora_chat_strings.dart';
@@ -464,8 +465,12 @@ class SynkoraChatController extends ChangeNotifier {
 
   /// Send [text]. A [quiet] message (an answer to a confirmation card) gets no
   /// chat bubble of its own.
-  Future<void> send(String text, {bool quiet = false}) async {
-    if (_isStreaming || text.trim().isEmpty) return;
+  /// [attachments]: pictures to go with the message; with one, [text] may be
+  /// empty.
+  Future<void> send(String text,
+      {bool quiet = false,
+      List<ChatAttachment> attachments = const []}) async {
+    if (_isStreaming || (text.trim().isEmpty && attachments.isEmpty)) return;
     _lastMessage = text;
     _error = null;
     _resetInactivityTimer();
@@ -477,6 +482,7 @@ class SynkoraChatController extends ChangeNotifier {
       role: MessageRole.user,
       content: text,
       timestamp: DateTime.now(),
+      attachments: attachments,
     );
     // Unique even for two replies in the same millisecond (steps and cards are kept by id)
     final streamingId =
@@ -520,17 +526,31 @@ class SynkoraChatController extends ChangeNotifier {
       final shouldForceNew = _forceNewOnNextSend;
       _forceNewOnNextSend = false;
 
-      final stream = _client.sendMessage(
-        text,
-        conversationId: _conversationId,
-        sessionId: sessionId,
-        user: effectiveUser,
-        userHash: userHash,
-        forceNew: shouldForceNew,
-        userEmail: _preChatEmail,
-        userPhone: _preChatPhone,
-        pages: _assistantLayout ? _pages : const [],
-      );
+      final pages = _assistantLayout ? _pages : const <SitePage>[];
+      final stream = attachments.isEmpty
+          ? _client.sendMessage(
+              text,
+              conversationId: _conversationId,
+              sessionId: sessionId,
+              user: effectiveUser,
+              userHash: userHash,
+              forceNew: shouldForceNew,
+              userEmail: _preChatEmail,
+              userPhone: _preChatPhone,
+              pages: pages,
+            )
+          : _client.sendMessageWithPictures(
+              text,
+              attachments,
+              conversationId: _conversationId,
+              sessionId: sessionId,
+              user: effectiveUser,
+              userHash: userHash,
+              forceNew: shouldForceNew,
+              userEmail: _preChatEmail,
+              userPhone: _preChatPhone,
+              pages: pages,
+            );
 
       await for (final event in stream) {
         if (event is TextChunkEvent) {
@@ -623,6 +643,11 @@ class SynkoraChatController extends ChangeNotifier {
           // shown on a card under this answer
           _plans[streamingId] = event.plan;
           _notify();
+        } else if (event is BlocksEvent) {
+          // cards, a map, a progress list… shown with this answer
+          _blocks[streamingId] =
+              ChatBlock.merge(_blocks[streamingId] ?? const [], event.blocks);
+          _notify();
         } else if (event is OperatorMessageEvent) {
           // Operator messages pushed via SSE during handoff (deduped by message_id).
           if (event.messageId.isNotEmpty &&
@@ -666,6 +691,20 @@ class SynkoraChatController extends ChangeNotifier {
       _notify();
     }
   }
+
+  /// The rich parts of the assistant message [messageId] (cards, a map, a
+  /// progress list…): those that arrived with it here, else those the server
+  /// saved with it.
+  List<ChatBlock> blocksFor(String messageId) {
+    final arrived = _blocks[messageId];
+    if (arrived != null) return arrived;
+    for (final message in _messages) {
+      if (message.id == messageId) return message.blocks;
+    }
+    return const [];
+  }
+
+  final Map<String, List<ChatBlock>> _blocks = {};
 
   /// The confirmation card shown under the assistant message [messageId], if any.
   ChangePlan? planFor(String messageId) => _plans[messageId];
@@ -924,6 +963,7 @@ class SynkoraChatController extends ChangeNotifier {
 
   void _removeMessage(String id) {
     _messages = _messages.where((m) => m.id != id).toList();
+    _blocks.remove(id);
   }
 
   void _appendSystemMessage(String id, String content, MessageRole role) {
@@ -1017,19 +1057,20 @@ class SynkoraChatController extends ChangeNotifier {
 
     await _client.closeSession(sessionId: target, userId: uid);
 
-    // Update local sessions list
-    _sessions = _sessions.map((s) {
-      if (s.id == target) {
-        return WidgetSession(
-          id: s.id,
-          firstMessage: s.firstMessage,
-          lastActivityAt: s.lastActivityAt,
-          status: 'closed',
-          createdAt: s.createdAt,
-        );
-      }
-      return s;
-    }).toList();
+    // Update local sessions list; a chat closed before the list was loaded is
+    // noted too, so it reads as closed straight away
+    final now = DateTime.now();
+    _sessions = _sessions.any((s) => s.id == target)
+        ? [for (final s in _sessions) s.id == target ? s.closed() : s]
+        : [
+            WidgetSession(
+                id: target,
+                lastActivityAt: now,
+                status: 'closed',
+                createdAt: now,
+                closedAt: now),
+            ..._sessions,
+          ];
     _notify();
   }
 
@@ -1295,6 +1336,8 @@ class SynkoraChatController extends ChangeNotifier {
 
   @override
   void dispose() {
+    // a floating button still offering the way back hears that it is over
+    endReturn();
     _disposed = true;
     _returnTimer?.cancel();
     _inactivityTimer?.cancel();

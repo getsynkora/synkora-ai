@@ -1,3 +1,70 @@
+## 1.23.0
+
+The assistant layout follows the new screens: a chat header that says what the
+assistant is doing, a menu in place of the header buttons, a Messages tab that
+lists the conversations, pictures on a message, rich answers (cards, a map,
+progress, a fare summary, choices), and a floating button that can be dragged
+away. Apps that use the defaults need no change; see "Upgrade notes" below.
+
+- **Changed:** the chat's header shows the assistant's mark and name with a
+  line under it: "AI assistant · Typing…", the step that is running, "Replies
+  instantly" or "Chat closed". The edit and clock buttons and the close cross
+  are gone. A menu at its end holds "Start new conversation", "End chat" and,
+  where the chat has no home screen, "Messages" and "Close".
+- **New:** "End chat" asks how it went and closes the conversation. A closed
+  conversation can be read but not written to: "Chat ended, the conversation is
+  read only" takes the place of the message box, and a line under the last
+  message says when it was closed.
+- **Changed:** the Messages tab is a screen of its own that lists the
+  conversations: the ones going on, then the ended ones, each with what was
+  asked first, the latest thing said and when, and a "Start new conversation"
+  button. The drawer of earlier chats is gone. Deleting a conversation is no
+  longer offered there; `SynkoraChatController.deleteSession` is unchanged.
+- **Changed:** the user's own message is dark on a light grey bubble, answers
+  are plain text without a bubble or an avatar, and the day the conversation
+  began stands above the first message. While an answer is on its way the
+  place where it will be shows what the assistant is working on.
+- **Changed:** the message box is one rounded line with the send button
+  inside it.
+- **New:** pictures on a message, where the widget's settings on the server
+  allow them (`attachments.enabled`): a paperclip in the message box, the
+  picked pictures above it, and the picture in the sent message. See "Pictures
+  on a message" in the README. `SynkoraChatWidget.pickAttachment` takes a
+  picker of your own, or null for none. New dependency: `image_picker`.
+- **New:** rich answers. The server can send cards, a carousel, a map, a
+  details list, a progress list, a summary and choices with an answer; see
+  "Rich answers" in the README. `SynkoraChatWidget.mapBuilder` draws maps with
+  your app's own map, and `SynkoraChatBlocksView` shows the parts in a chat
+  screen of your own.
+- **New:** the floating button can be dragged to a close target at the bottom
+  of the screen. A bar then says the assistant was closed, with "Undo".
+- **Changed:** the floating button now shows on every screen after an answer
+  opened a page (not only on that page), except the screens named in
+  `hideOnRoutes`, until the user is back in the chat, closes it, or the
+  conversation ends.
+- **Changed:** a page opened from an answer takes the chat's place, so Back on
+  that page goes to the screen the chat was opened from and not back into the
+  conversation. `SynkoraChatReturn(keepChatUnderPage: true)` keeps the chat
+  under the page as before.
+- **Changed:** the chat sheet that the floating button opens is taller: it
+  reaches up to just under the page's top bar (it took 0.78 of the screen
+  under the status bar). `showSynkoraChatSheet(heightFactor:)` still sets a
+  height of your own.
+- **Fixed:** an answer no longer fails when a character arrives split between
+  two network chunks.
+- **New:** the list of conversations reads `last_message`,
+  `last_message_role` and `closed_at` when the server sends them.
+
+### Upgrade notes
+
+- **iOS:** for "Take a photo", add `NSCameraUsageDescription` to `Info.plist`
+  if your app does not have it. Without pictures (`pickAttachment: null`, or
+  the server setting off) nothing is needed.
+- **A controller of your own:** it has to outlive the chat screen for the
+  floating button to stay; a controller disposed with the screen ends it.
+- **Your own `onLinkTap` navigation:** to have Back skip the chat, open the
+  page in the chat's place (`pushReplacementNamed`).
+
 ## 1.22.1
 
 Home and the chat are now the two tabs of the assistant layout, and you can

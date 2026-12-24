@@ -4,21 +4,26 @@ import 'dart:ui' show PlatformDispatcher;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
+import 'package:flutter/services.dart' show HapticFeedback;
 import 'package:flutter_markdown/flutter_markdown.dart';
 import 'package:lottie/lottie.dart';
 
+import '../client/blocks.dart';
 import '../client/models.dart';
 import '../client/synkora_client.dart';
 import '../controller/synkora_chat_controller.dart';
 import '../l10n/synkora_chat_strings.dart';
 import '../theme/chat_text_styles.dart';
 import '../version.dart';
+import 'attachment_picker.dart';
 import 'chat_home.dart';
 import 'markdown_segments.dart';
 import 'message_bubble.dart';
 // suggestion_chips.dart intentionally kept for custom emptyStateWidget use
 
+part 'assistant_blocks.dart';
 part 'assistant_layout.dart';
+part 'assistant_messages.dart';
 part 'page_opening.dart';
 part 'return_button.dart';
 
@@ -80,9 +85,10 @@ class SynkoraChatWidget extends StatefulWidget {
 
   /// Pages of your app this user can open. In the assistant layout the agent
   /// links its answers to them, and only those links become buttons. Tapping
-  /// one opens the page on top of the chat: the route named like the page's
-  /// path, or what [SitePage.route] says. With [onLinkTap] your app opens it
-  /// instead.
+  /// one opens the page: the route named like the page's path, or what
+  /// [SitePage.route] says. It goes on top of the chat, or with a
+  /// [returnButton] in the chat's place (see [SynkoraChatReturn]). With
+  /// [onLinkTap] your app opens it instead.
   ///
   /// A page of one record names the record's id in braces, for example
   /// `SitePage(path: '/trip_details/{id}', title: 'Trip details')`; a link to
@@ -103,10 +109,21 @@ class SynkoraChatWidget extends StatefulWidget {
   /// widget builds; a [controller] of your own says it itself.
   final bool? startWithNewChat;
 
-  /// The floating way back to the chat on a page an answer opened. Give a
-  /// [SynkoraChatReturn] with the observer of your app's navigator to have
-  /// it; leave null to go without.
+  /// The floating way back to the chat once an answer has opened a page: a
+  /// button over every screen of your app that the user can drag, and drag
+  /// away to close. Give a [SynkoraChatReturn] with the observer of your
+  /// app's navigator to have it; leave null to go without.
   final SynkoraChatReturn? returnButton;
+
+  /// Lets the user pick a picture for a message, where the widget's settings
+  /// on the server allow pictures. The chat's own picker opens the phone's
+  /// camera or photo library; pass your own to use another screen, or null to
+  /// go without pictures.
+  final SynkoraChatAttachmentPicker? pickAttachment;
+
+  /// Draws the map of a rich answer with your app's own map (see
+  /// [ChatMapBlock]). Without one the chat draws the route as a plain line.
+  final SynkoraChatMapBuilder? mapBuilder;
 
   const SynkoraChatWidget({
     super.key,
@@ -129,7 +146,9 @@ class SynkoraChatWidget extends StatefulWidget {
     this.home,
     this.showHome = true,
     this.returnButton,
+    this.pickAttachment = pickSynkoraChatImage,
     this.startWithNewChat,
+    this.mapBuilder,
   }) : _overScreen = false;
 
   /// A second view of a chat that is already open, for [showSynkoraChatSheet]:
@@ -145,6 +164,8 @@ class SynkoraChatWidget extends StatefulWidget {
     this.strings,
     this.layout,
     this.pages,
+    this.mapBuilder,
+    this.pickAttachment = pickSynkoraChatImage,
   })  : userId = null,
         sessionId = null,
         user = null,
@@ -158,6 +179,12 @@ class SynkoraChatWidget extends StatefulWidget {
         _overScreen = true;
 
   final bool _overScreen;
+
+  /// For tests: builds the controller of a widget that is given none, in
+  /// place of the one that talks to the server.
+  @visibleForTesting
+  static SynkoraChatController Function(SynkoraChatWidget widget)?
+      debugBuildController;
 
   @override
   State<SynkoraChatWidget> createState() => _SynkoraChatWidgetState();
@@ -200,18 +227,19 @@ class _SynkoraChatWidgetState extends State<SynkoraChatWidget>
       _controller = widget.controller!;
     } else {
       _ownsController = true;
-      _controller = SynkoraChatController(
-        client: SynkoraClient(
-          widgetKey: widget.widgetKey,
-          baseUrl: widget.baseUrl,
-        ),
-        userId: widget.user?.id ?? widget.userId,
-        sessionId: widget.sessionId,
-        user: widget.user,
-        userHash: widget.userHash,
-        identityToken: widget.identityToken,
-        startWithNewChat: widget.startWithNewChat,
-      );
+      _controller = SynkoraChatWidget.debugBuildController?.call(widget) ??
+          SynkoraChatController(
+            client: SynkoraClient(
+              widgetKey: widget.widgetKey,
+              baseUrl: widget.baseUrl,
+            ),
+            userId: widget.user?.id ?? widget.userId,
+            sessionId: widget.sessionId,
+            user: widget.user,
+            userHash: widget.userHash,
+            identityToken: widget.identityToken,
+            startWithNewChat: widget.startWithNewChat,
+          );
     }
     // Before init(), so the first config request already asks for the right language.
     _syncLanguage(useContext: false);
@@ -232,21 +260,22 @@ class _SynkoraChatWidgetState extends State<SynkoraChatWidget>
     _messageTriggerSub = _controller.messageTriggerStream.listen(_sendPrompt);
   }
 
-  // Whether this chat's screen was the one in front, last time we looked.
-  bool _inFront = true;
+  // Whether this chat's screen was the one in front, last time we looked;
+  // null before the first look.
+  bool? _inFront;
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
     _syncLanguage();
     if (widget._overScreen) return;
-    // Back in the chat from a screen an answer opened: the way back is no
-    // longer needed.
+    // In the chat, opened again or back from a screen an answer opened: the
+    // way back is no longer needed.
     _chatRoute = ModalRoute.of(context);
     final inFront = _chatRoute?.isCurrent ?? true;
-    if (inFront && !_inFront && _controller.awaitsReturn) {
+    if (inFront && _inFront != true) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _controller.endReturn();
+        if (mounted && (_chatRoute?.isCurrent ?? true)) _endReturns();
       });
     }
     _inFront = inFront;
@@ -355,9 +384,11 @@ class _SynkoraChatWidgetState extends State<SynkoraChatWidget>
   @override
   void dispose() {
     _messageTriggerSub?.cancel();
-    _disposePageOpening();
     _controller.removeListener(_onControllerUpdate);
-    if (_ownsController) _controller.dispose();
+    // A chat that sent the user to a screen is still open from the floating
+    // button; the controller this widget built is then kept for it.
+    final kept = _leaveToReturn(builtByChat: _ownsController);
+    if (_ownsController && !kept) _controller.dispose();
     _inputController.dispose();
     _scrollController.dispose();
     _focusNode.dispose();
@@ -469,18 +500,22 @@ class _SynkoraChatWidgetState extends State<SynkoraChatWidget>
         if (layout == SynkoraChatLayout.assistant) {
           return SynkoraChatStringsScope(
             strings: _controller.strings,
-            child: _AssistantLayout(
-              controller: _controller,
-              baseUrl: widget.baseUrl,
-              // an app that builds its own controller gives the user there
-              userName: widget.user?.name ?? _controller.user?.name,
-              onClose: widget.onClose,
-              onLinkTap: _linkTap,
-              pages: _controller.pages,
-              home: widget.showHome
-                  ? widget.home ?? const SynkoraChatHome()
-                  : null,
-              askHowItWent: !widget._overScreen,
+            child: _MapBuilderScope(
+              builder: widget.mapBuilder,
+              child: _AssistantLayout(
+                controller: _controller,
+                baseUrl: widget.baseUrl,
+                // an app that builds its own controller gives the user there
+                userName: widget.user?.name ?? _controller.user?.name,
+                onClose: widget.onClose,
+                onLinkTap: _linkTap,
+                pages: _controller.pages,
+                home: widget.showHome
+                    ? widget.home ?? const SynkoraChatHome()
+                    : null,
+                askHowItWent: !widget._overScreen,
+                pickAttachment: widget.pickAttachment,
+              ),
             ),
           );
         }

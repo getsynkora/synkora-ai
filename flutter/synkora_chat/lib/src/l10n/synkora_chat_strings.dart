@@ -175,6 +175,12 @@ class SynkoraChatStrings {
       : _t('assistant_guides', {'n': '$count'});
   String assistantRows(int count) =>
       count == 1 ? _t('assistant_row') : _t('assistant_rows', {'n': '$count'});
+  // Rich answers: the step a progress list is at ("3 of 4"), also read out for
+  // the card a carousel shows, and the switch that unfolds a finished list.
+  String blockStepOf(int step, int total) =>
+      _t('block_step_of', {'n': '$step', 'total': '$total'});
+  String get blockDetails => _t('block_details');
+  String get blockHideDetails => _t('block_hide_details');
   String get assistantRateAnswer => _t('assistant_rate_answer');
   String get assistantRateUp => _t('assistant_rate_up');
   String get assistantRatedUp => _t('assistant_rated_up');
@@ -191,8 +197,36 @@ class SynkoraChatStrings {
   String get homeTitle => _t('home_title');
   String get homeSearch => _t('home_search');
   String get returnToChat => _t('return_to_chat');
+  String get returnDragToClose => _t('return_drag_to_close');
+  String get returnReleaseToClose => _t('return_release_to_close');
+  String get returnClosed => _t('return_closed');
+  String get returnUndo => _t('return_undo');
   String get homeTabHome => _t('home_tab_home');
   String get homeTabMessages => _t('home_tab_messages');
+  String get assistantRole => _t('assistant_role');
+  String get statusTyping => _t('status_typing');
+  String get statusRepliesInstantly => _t('status_replies_instantly');
+  String get statusWorking => _t('status_working');
+  String get endChat => _t('end_chat');
+  String get moreOptions => _t('more_options');
+  String get chatEnded => _t('chat_ended');
+  String get messagesActive => _t('messages_active');
+  String get messagesResolved => _t('messages_resolved');
+  String get messagesViewAllResolved => _t('messages_view_all_resolved');
+  String get timeNow => _t('time_now');
+  String timeMinutes(int n) => _t('time_minutes', {'n': '$n'});
+  String timeHours(int n) => _t('time_hours', {'n': '$n'});
+  String get timeYesterday => _t('time_yesterday');
+  String get attachPicture => _t('attach_picture');
+  String get attachTakePhoto => _t('attach_take_photo');
+  String get attachChoosePhoto => _t('attach_choose_photo');
+  String get attachRemove => _t('attach_remove');
+  String get attachPhoto => _t('attach_photo');
+  String get attachSending => _t('attach_sending');
+  String get attachDelivered => _t('attach_delivered');
+  String get attachTooLarge => _t('attach_too_large');
+  String attachTooMany(int n) => _t('attach_too_many', {'n': '$n'});
+  String get attachFailed => _t('attach_failed');
   String homeAsk(String text) => _t('home_ask', {'text': text});
   String get assistantMessage => _t('assistant_message');
   String get assistantDraftHint => _t('assistant_draft_hint');
@@ -294,6 +328,9 @@ class SynkoraChatStrings {
     'assistant_guide': '1 guide',
     'assistant_rows': '{n} rows',
     'assistant_row': '1 row',
+    'block_step_of': '{n} of {total}',
+    'block_details': 'Details',
+    'block_hide_details': 'Hide details',
     'assistant_rate_answer': 'Rate this answer',
     'assistant_rate_up': 'Helpful',
     'assistant_rated_up': 'Thanks, glad that helped!',
@@ -309,8 +346,36 @@ class SynkoraChatStrings {
     'home_title': 'How can I help you today?',
     'home_search': 'Search for help',
     'return_to_chat': 'Back to the chat',
+    'return_drag_to_close': 'Drag here to close',
+    'return_release_to_close': 'Release to close',
+    'return_closed': 'AI assistant closed',
+    'return_undo': 'Undo',
     'home_tab_home': 'Home',
     'home_tab_messages': 'Messages',
+    'assistant_role': 'AI assistant',
+    'status_typing': 'Typing…',
+    'status_replies_instantly': 'Replies instantly',
+    'status_working': 'Analyzing data sources…',
+    'end_chat': 'End chat',
+    'more_options': 'More options',
+    'chat_ended': 'Chat ended',
+    'messages_active': 'Active',
+    'messages_resolved': 'Resolved',
+    'messages_view_all_resolved': 'View all resolved',
+    'time_now': 'Now',
+    'time_minutes': '{n}m',
+    'time_hours': '{n}h',
+    'time_yesterday': 'Yesterday',
+    'attach_picture': 'Add a picture',
+    'attach_take_photo': 'Take photo',
+    'attach_choose_photo': 'Choose from library',
+    'attach_remove': 'Remove picture',
+    'attach_photo': 'Photo',
+    'attach_sending': 'Sending…',
+    'attach_delivered': 'Delivered',
+    'attach_too_large': 'That picture is too large.',
+    'attach_too_many': 'You can add up to {n} pictures.',
+    'attach_failed': 'Could not add the picture.',
     'home_ask': 'Ask "{text}"',
     'assistant_message': 'Message',
     'assistant_draft_hint': 'Change the text here before you send it.',
@@ -414,6 +479,9 @@ class SynkoraChatStrings {
     'assistant_guide': '1 Anleitung',
     'assistant_rows': '{n} Zeilen',
     'assistant_row': '1 Zeile',
+    'block_step_of': '{n} von {total}',
+    'block_details': 'Details',
+    'block_hide_details': 'Details ausblenden',
     'assistant_rate_answer': 'Antwort bewerten',
     'assistant_rate_up': 'Hilfreich',
     'assistant_rated_up': 'Danke, schön, dass es geholfen hat!',
@@ -431,8 +499,36 @@ class SynkoraChatStrings {
     'home_title': 'Wie kann ich Ihnen heute helfen?',
     'home_search': 'Hilfe durchsuchen',
     'return_to_chat': 'Zurück zum Chat',
+    'return_drag_to_close': 'Zum Schließen hierher ziehen',
+    'return_release_to_close': 'Zum Schließen loslassen',
+    'return_closed': 'KI-Assistent geschlossen',
+    'return_undo': 'Rückgängig',
     'home_tab_home': 'Start',
     'home_tab_messages': 'Nachrichten',
+    'assistant_role': 'KI-Assistent',
+    'status_typing': 'Schreibt…',
+    'status_replies_instantly': 'Antwortet sofort',
+    'status_working': 'Datenquellen werden analysiert…',
+    'end_chat': 'Chat beenden',
+    'more_options': 'Weitere Optionen',
+    'chat_ended': 'Chat beendet',
+    'messages_active': 'Aktiv',
+    'messages_resolved': 'Erledigt',
+    'messages_view_all_resolved': 'Alle erledigten anzeigen',
+    'time_now': 'Jetzt',
+    'time_minutes': '{n} Min.',
+    'time_hours': '{n} Std.',
+    'time_yesterday': 'Gestern',
+    'attach_picture': 'Bild hinzufügen',
+    'attach_take_photo': 'Foto aufnehmen',
+    'attach_choose_photo': 'Aus Mediathek wählen',
+    'attach_remove': 'Bild entfernen',
+    'attach_photo': 'Foto',
+    'attach_sending': 'Wird gesendet…',
+    'attach_delivered': 'Zugestellt',
+    'attach_too_large': 'Dieses Bild ist zu groß.',
+    'attach_too_many': 'Du kannst bis zu {n} Bilder hinzufügen.',
+    'attach_failed': 'Das Bild konnte nicht hinzugefügt werden.',
     'home_ask': '„{text}“ fragen',
     'assistant_message': 'Nachricht',
     'assistant_draft_hint': 'Ändern Sie den Text hier, bevor Sie ihn senden.',

@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:dio/dio.dart';
 
 import '../l10n/synkora_chat_strings.dart';
+import 'blocks.dart';
 import 'models.dart';
 
 /// Low-level API client.
@@ -88,11 +89,38 @@ class SynkoraClient {
     String? userEmail,
     String? userPhone,
     List<SitePage> pages = const [],
+  }) =>
+      sendMessageWithPictures(
+        message,
+        const [],
+        conversationId: conversationId,
+        sessionId: sessionId,
+        user: user,
+        userHash: userHash,
+        forceNew: forceNew,
+        userEmail: userEmail,
+        userPhone: userPhone,
+        pages: pages,
+      );
+
+  /// [sendMessage] with pictures the user added; [message] may be empty then.
+  Stream<SseEvent> sendMessageWithPictures(
+    String message,
+    List<ChatAttachment> attachments, {
+    String? conversationId,
+    String? sessionId,
+    WidgetUser? user,
+    String? userHash,
+    bool forceNew = false,
+    String? userEmail,
+    String? userPhone,
+    List<SitePage> pages = const [],
   }) {
     final controller = StreamController<SseEvent>();
 
     _streamChat(
       message: message,
+      attachments: attachments,
       conversationId: conversationId,
       sessionId: sessionId,
       user: user,
@@ -118,6 +146,7 @@ class SynkoraClient {
     String? userEmail,
     String? userPhone,
     List<SitePage> pages = const [],
+    List<ChatAttachment> attachments = const [],
     bool retried = false,
   }) async {
     final cancelToken = CancelToken();
@@ -142,6 +171,8 @@ class SynkoraClient {
         if (language != null) 'language': language,
         if (pages.isNotEmpty)
           'pages': [for (final page in pages) page.toJson()],
+        if (attachments.isNotEmpty)
+          'attachments': [for (final a in attachments) a.toJson()],
       };
 
       final response = await _dio.post<ResponseBody>(
@@ -156,8 +187,10 @@ class SynkoraClient {
 
       final buffer = StringBuffer();
 
-      await for (final bytes in response.data!.stream) {
-        buffer.write(utf8.decode(bytes));
+      // The network cuts the stream wherever it likes, also in the middle of
+      // a character; the decoder keeps such a half until the rest arrives.
+      await for (final text in utf8.decoder.bind(response.data!.stream)) {
+        buffer.write(text);
         final raw = buffer.toString();
 
         // Split on double newline (SSE message separator)
@@ -218,6 +251,7 @@ class SynkoraClient {
           userEmail: userEmail,
           userPhone: userPhone,
           pages: pages,
+          attachments: attachments,
           retried: true,
         ));
         return;
@@ -280,6 +314,9 @@ class SynkoraClient {
         );
       case 'status':
         return StatusEvent(json['content'] as String? ?? '');
+      case 'blocks':
+        final blocks = ChatBlock.listFromJson(json['blocks']);
+        return blocks.isEmpty ? null : BlocksEvent(blocks);
       case 'confirmation_required':
         final title = json['title'] as String? ?? '';
         final steps = [
@@ -590,6 +627,11 @@ class SynkoraClient {
           DateTime.tryParse(j['created_at'] as String? ?? '') ?? DateTime.now(),
       serverId: j['id'] as String? ?? j['message_id'] as String?,
       rating: (j['rating'] as num?)?.toInt(),
+      attachments: [
+        for (final a in j['attachments'] as List<dynamic>? ?? const [])
+          if (ChatAttachment.fromJson(a) case final picture?) picture,
+      ],
+      blocks: ChatBlock.listFromJson(j['blocks']),
     );
   }
 

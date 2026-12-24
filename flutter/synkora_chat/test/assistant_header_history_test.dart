@@ -102,37 +102,44 @@ void main() {
     await tester.pumpAndSettle();
   }
 
-  testWidgets('the header buttons sit at the right edge', (tester) async {
-    await pump(tester);
+  Future<void> openMenu(WidgetTester tester) async {
+    await tester.tap(find.byKey(const ValueKey('snkr-chat-menu')));
+    await tester.pumpAndSettle();
+  }
 
-    final close = tester.getRect(find.byIcon(Icons.close_rounded));
-    final history = tester.getRect(find.byIcon(Icons.history_rounded));
-    expect(close.right, greaterThan(400 - 40));
-    expect(history.right, lessThanOrEqualTo(close.left));
-    expect(history.left, greaterThan(400 / 2));
-    await finish(tester, controller);
-  });
-
-  testWidgets('history lists past chats and opens the one picked',
+  testWidgets('one menu at the right edge, in place of the header buttons',
       (tester) async {
     await pump(tester);
 
-    await tester.tap(find.byIcon(Icons.history_rounded));
+    final menu = tester.getRect(find.byKey(const ValueKey('snkr-chat-menu')));
+    expect(menu.right, greaterThan(400 - 40));
+    // no cross, no history clock, no pencil
+    expect(find.byIcon(Icons.close_rounded), findsNothing);
+    expect(find.byIcon(Icons.history_rounded), findsNothing);
+    expect(find.byIcon(Icons.edit_outlined), findsNothing);
+
+    await openMenu(tester);
+    expect(find.text('Messages'), findsOneWidget);
+    expect(find.text('Close'), findsOneWidget);
+    // nothing to end or start again before a conversation exists
+    expect(find.text('End chat'), findsNothing);
+    expect(find.text('Start new conversation'), findsNothing);
+    await finish(tester, controller);
+  });
+
+  testWidgets('Messages lists the conversations and opens the one picked',
+      (tester) async {
+    await pump(tester);
+    await openMenu(tester);
+    await tester.tap(find.text('Messages'));
     await tester.pumpAndSettle();
-    expect(find.text('Recent chats'), findsOneWidget);
-    expect(find.text('How do I top up my wallet?'), findsOneWidget);
-    // grouped by day, newest first
-    final today = tester.getTopLeft(find.text('Today')).dy;
-    final earlier = tester.getTopLeft(find.text('Earlier')).dy;
-    expect(
-        today,
-        lessThan(
-            tester.getTopLeft(find.text('How do I top up my wallet?')).dy));
-    expect(earlier, greaterThan(today));
-    expect(tester.getTopLeft(find.text('I was charged twice')).dy,
-        greaterThan(earlier));
-    // a drawer from the left edge
-    expect(tester.getTopLeft(find.text('Recent chats')).dx, lessThan(60));
+
+    // a screen of its own: no drawer
+    expect(find.byKey(const ValueKey('snkr-messages')), findsOneWidget);
+    expect(find.text('Active'), findsOneWidget);
+    // newest first
+    expect(tester.getTopLeft(find.text('How do I top up my wallet?')).dy,
+        lessThan(tester.getTopLeft(find.text('I was charged twice')).dy));
 
     await tester.tap(find.text('I was charged twice'));
     await tester.pumpAndSettle();
@@ -140,40 +147,42 @@ void main() {
     expect(client.loaded.last, 'c1');
     expect(controller.conversationId, 'c1');
     expect(controller.messages.single.content, 'I was charged twice');
-    expect(find.text('Recent chats'), findsNothing);
+    expect(find.byKey(const ValueKey('snkr-messages')), findsNothing);
     await finish(tester, controller);
   });
 
-  testWidgets('a chat can be deleted from the list', (tester) async {
-    await pump(tester);
-    await tester.tap(find.byIcon(Icons.history_rounded));
-    await tester.pumpAndSettle();
-
-    await tester.tap(find.byTooltip('Delete chat: I was charged twice'));
-    await tester.pumpAndSettle();
-
-    expect(client.deleted, ['c1']);
-    expect(find.text('I was charged twice'), findsNothing);
-    expect(find.text('How do I top up my wallet?'), findsOneWidget);
-    await finish(tester, controller);
-  });
-
-  testWidgets('new chat in the drawer starts a fresh chat', (tester) async {
+  testWidgets('"Start new conversation" in Messages starts a fresh chat',
+      (tester) async {
     await pump(tester);
     await controller.resumeSession('c1');
     await tester.pumpAndSettle();
-    await tester.tap(find.byIcon(Icons.history_rounded));
+    await openMenu(tester);
+    await tester.tap(find.text('Messages'));
     await tester.pumpAndSettle();
 
-    await tester.tap(find.widgetWithText(OutlinedButton, 'New chat'));
+    await tester.tap(find.byKey(const ValueKey('snkr-messages-new')));
     await tester.pumpAndSettle();
 
     expect(controller.messages, isEmpty);
-    expect(find.text('Recent chats'), findsNothing);
+    expect(find.byKey(const ValueKey('snkr-messages')), findsNothing);
     await finish(tester, controller);
   });
 
-  testWidgets('no history button for an anonymous visitor', (tester) async {
+  testWidgets('the menu starts a new conversation from an open one',
+      (tester) async {
+    await pump(tester);
+    await controller.resumeSession('c1');
+    await tester.pumpAndSettle();
+
+    await openMenu(tester);
+    await tester.tap(find.text('Start new conversation'));
+    await tester.pumpAndSettle();
+
+    expect(controller.messages, isEmpty);
+    await finish(tester, controller);
+  });
+
+  testWidgets('no Messages for an anonymous visitor', (tester) async {
     client = _HistoryClient();
     controller = SynkoraChatController(
         client: client, cacheDatabase: CacheDatabase(NativeDatabase.memory()));
@@ -186,7 +195,8 @@ void main() {
     ));
     await tester.pumpAndSettle();
 
-    expect(find.byIcon(Icons.history_rounded), findsNothing);
+    // nothing the menu could offer: no menu
+    expect(find.byKey(const ValueKey('snkr-chat-menu')), findsNothing);
     await finish(tester, controller);
   });
 }

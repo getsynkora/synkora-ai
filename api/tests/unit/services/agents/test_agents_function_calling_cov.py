@@ -658,6 +658,16 @@ class TestStreamSideChannelEvents:
         # the model still gets the whole result to write its answer from
         assert '"total": 8' in _tool_messages(handler)[0]
 
+    async def test_a_tool_result_with_rich_parts_shows_them(self, handler, registry):
+        display = {"blocks": [{"type": "card", "title": "Trip #1", "onclick": "x()"}, {"type": "iframe"}]}
+        registry.execute_tool.side_effect = _by_name({"any_mcp_tool": {"total": 1, "display": display}})
+
+        events = await _run(handler, [_resp(calls=[("any_mcp_tool", {})]), _resp(text="done")])
+
+        # checked and rebuilt on the way: only what is known travels
+        assert [e["blocks"] for e in events if e["type"] == "blocks"] == [[{"type": "card", "title": "Trip #1"}]]
+        assert '"total": 1' in _tool_messages(handler)[0]
+
     async def test_a_display_block_that_does_not_fit_shows_no_chart(self, handler, registry):
         registry.execute_tool.side_effect = _by_name({"any_mcp_tool": {"display": {"chart": {"labels": []}}}})
 

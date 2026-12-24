@@ -131,6 +131,7 @@ export default function WidgetEditPage() {
   // Assistant panel behaviour, off unless turned on for this widget
   const [showSteps, setShowSteps] = useState(false);
   const [confirmChanges, setConfirmChanges] = useState(false);
+  const [allowPictures, setAllowPictures] = useState(false);
 
   // Pre-chat form
   const [preChatEnabled, setPreChatEnabled] = useState(false);
@@ -188,6 +189,7 @@ export default function WidgetEditPage() {
       setAccentColorsText((Array.isArray(theme.accent_colors) ? theme.accent_colors : []).join(", "));
       setShowSteps(theme.show_steps === true);
       setConfirmChanges(theme.confirm_changes === true);
+      setAllowPictures(theme.allow_pictures === true);
       setEnableAgentRouting(widgetData.enable_agent_routing ?? false);
       setMobileAllowed(widgetData.mobile_allowed ?? false);
       setFcmServerKey("");
@@ -250,6 +252,7 @@ export default function WidgetEditPage() {
           categories: parseCategories(categoriesText),
           show_steps: showSteps,
           confirm_changes: confirmChanges,
+          allow_pictures: allowPictures,
           accent_colors: accentColorsText
             .split(",")
             .map((c) => c.trim())
@@ -671,6 +674,21 @@ export default function WidgetEditPage() {
                         <span className="block text-xs text-ink-mute">
                           Before it changes anything, the agent shows what it will do with a confirm and a cancel
                           button, and acts only after the user confirms.
+                        </span>
+                      </span>
+                    </label>
+                    <label className="flex items-start gap-2">
+                      <input
+                        type="checkbox"
+                        checked={allowPictures}
+                        onChange={(e) => setAllowPictures(e.target.checked)}
+                        className="mt-0.5 h-4 w-4 rounded border-taupe text-leaf focus:ring-mint"
+                      />
+                      <span>
+                        <span className="block text-sm font-semibold text-ink-soft">Let users send pictures</span>
+                        <span className="block text-xs text-ink-mute">
+                          In the mobile chat, users can add up to 3 pictures to a message. Pictures are stored with
+                          the conversation.
                         </span>
                       </span>
                     </label>
