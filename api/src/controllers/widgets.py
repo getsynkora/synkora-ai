@@ -519,6 +519,77 @@ async def get_widget_config(
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to get widget config")
 
 
+async def _routed_agent_id(db: AsyncSession, widget: Any, org_id: str | None) -> uuid.UUID:
+    """The agent that answers this widget's chats for a user of ``org_id``: the organisation's own agent when the
+    widget routes by organisation and has one for it, otherwise the widget's agent."""
+    if widget.enable_agent_routing and org_id:
+        route_result = await db.execute(
+            select(WidgetAgentRoute).filter(
+                WidgetAgentRoute.widget_id == widget.id,
+                WidgetAgentRoute.external_org_id == org_id,
+            )
+        )
+        route = route_result.scalar_one_or_none()
+        if route:
+            return route.agent_id
+    return widget.agent_id
+
+
+# The claim a host puts in a user's signed identity token to let that user see how much of the plan is used.
+USAGE_CLAIM = "view_usage"
+
+
+@widgets_router.get("/widgets/usage")
+async def get_widget_usage(http_request: Request, db: AsyncSession = Depends(get_async_db)):
+    """
+    How much of the allowance this widget's chats draw on is used, for the widget to show its user.
+
+    A widget's users are normally the workspace's customers, who are told nothing about its plan. This answers
+    only for a user whose identity token, signed by the host with the widget's identity secret, carries
+    ``"view_usage": true``: the host decides who that is (an account owner, say). Everyone else gets 403.
+
+    ``usage`` is null when there is nothing to show (no active plan, or chats that are not metered).
+    """
+    api_key = http_request.headers.get("X-Widget-API-Key")
+    if not api_key:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Widget API key is required")
+    widget = await WidgetAuthMiddleware.validate_api_key(api_key, db)
+    if not widget:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or inactive widget API key")
+    await _guard_widget_read(widget, http_request)
+
+    from src.services.billing.chat_billing_service import ChatBillingService
+    from src.services.security.widget_identity import verify_user
+
+    user_id = http_request.headers.get("X-Widget-User-Id")
+    identity_token = http_request.headers.get("X-Widget-Identity-Token")
+    # Only the signed token can carry the claim; the legacy user hash proves a user id and nothing else.
+    if not user_id or not identity_token:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="A signed identity token is required")
+    claims = verify_user(widget, user_id, identity_token=identity_token)
+    if claims.get(USAGE_CLAIM) is not True:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="This user may not see usage")
+
+    agent_id = await _routed_agent_id(db, widget, claims.get("organization_id"))
+    agent = (
+        await db.execute(select(Agent.quota_pool).filter(Agent.id == agent_id, Agent.tenant_id == widget.tenant_id))
+    ).first()
+    if agent is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Agent not found")
+
+    allowance = await ChatBillingService(db).chat_allowance(widget.tenant_id, agent_id, agent.quota_pool)
+    if allowance is None:
+        return {"usage": None}
+    return {
+        "usage": {
+            "limit": allowance.limit,
+            "used": allowance.used,
+            "remaining": allowance.remaining,
+            "renews_at": allowance.renews_at.isoformat() if allowance.renews_at else None,
+        }
+    }
+
+
 @widgets_router.get("/widgets/chat/history")
 async def get_widget_chat_history(
     http_request: Request,
@@ -1567,14 +1638,23 @@ _PAGE_CONTEXT_MAX_BYTES = 500
 _END_USER_UNAVAILABLE = "The assistant can't reply right now. Please try again later."
 
 
-def _end_user_error(event: dict[str, Any]) -> dict[str, Any] | None:
-    """The error event a widget user sees in place of a billing one, or None when the event can go out unchanged."""
+def _end_user_error(event: dict[str, Any], sees_usage: bool = False) -> dict[str, Any] | None:
+    """The error event a widget user sees in place of a billing one, or None when the event can go out unchanged.
+
+    A user the host lets see usage (``USAGE_CLAIM``) is told when the reason is a used-up allowance, by the error
+    code alone: the widget words it, and one that does not know the code shows the same neutral text as everyone.
+    """
     from src.services.billing.chat_billing_service import BillingErrorCode
 
     code = event.get("error_code")
     if code not in {c.value for c in BillingErrorCode}:
         return None
-    return {"type": "error", "error": _END_USER_UNAVAILABLE, "error_code": "ASSISTANT_UNAVAILABLE"}
+    used_up = code in (BillingErrorCode.QUOTA_EXCEEDED.value, BillingErrorCode.INSUFFICIENT_CREDITS.value)
+    return {
+        "type": "error",
+        "error": _END_USER_UNAVAILABLE,
+        "error_code": "USAGE_LIMIT_REACHED" if sees_usage and used_up else "ASSISTANT_UNAVAILABLE",
+    }
 
 
 def _cap_page_context(page_context: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -1945,18 +2025,7 @@ async def widget_chat(request: WidgetChatRequest, http_request: Request, db: Asy
                 logger.warning(f"Could not generate MCP user JWT for widget {widget.id}: {_jwt_err}")
                 raise HTTPException(503, "Widget identity service is unavailable") from None
 
-        # ── Agent routing ─────────────────────────────────────────────────────────
-        resolved_agent_id = widget.agent_id
-        if widget.enable_agent_routing and request.user and request.user.org_id:
-            route_result = await db.execute(
-                select(WidgetAgentRoute).filter(
-                    WidgetAgentRoute.widget_id == widget.id,
-                    WidgetAgentRoute.external_org_id == request.user.org_id,
-                )
-            )
-            route = route_result.scalar_one_or_none()
-            if route:
-                resolved_agent_id = route.agent_id
+        resolved_agent_id = await _routed_agent_id(db, widget, request.user.org_id if request.user else None)
 
         # Get agent - SECURITY: Verify agent belongs to the same tenant as the widget
         result = await db.execute(
@@ -2244,6 +2313,7 @@ async def widget_chat(request: WidgetChatRequest, http_request: Request, db: Asy
         agent_slug = agent.slug or agent.agent_name
         _widget_id = str(widget.id)
         _agent_name = agent.agent_name
+        _sees_usage = bool(verified_claims) and verified_claims.get(USAGE_CLAIM) is True
 
         # Release request DB resources before the long SSE stream. The stream
         # service opens short sessions for its own DB work.
@@ -2314,7 +2384,10 @@ async def widget_chat(request: WidgetChatRequest, http_request: Request, db: Asy
                                 chunk = "data: " + _json.dumps(parsed) + "\n\n"
                         elif parsed.get("type") == "chunk":
                             reply_chunks.append(parsed.get("content", ""))
-                        elif parsed.get("type") == "error" and (shown := _end_user_error(parsed)) is not None:
+                        elif (
+                            parsed.get("type") == "error"
+                            and (shown := _end_user_error(parsed, _sees_usage)) is not None
+                        ):
                             logger.warning(
                                 "widget chat refused: widget_id=%s reason=%s (users see a neutral message)",
                                 _widget_id,

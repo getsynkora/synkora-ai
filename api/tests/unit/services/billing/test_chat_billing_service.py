@@ -5,6 +5,7 @@ Tests billing validation for chat and conversation operations.
 """
 
 import uuid
+from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -536,3 +537,83 @@ class TestValidateConversationCreation:
 
         assert result.is_valid is False
         assert result.error.error_code == BillingErrorCode.CONVERSATION_LIMIT_EXCEEDED
+
+
+class TestChatAllowance:
+    """What an agent's chats draw on, as a number of chats, for showing to a user."""
+
+    @pytest.fixture
+    def service(self):
+        from src.models.tenant_subscription import SubscriptionStatus
+        from src.services.billing.quota_service import PlanFacts, SubscriptionFacts
+
+        service = ChatBillingService(AsyncMock(spec=AsyncSession))
+        self.tenant_id, self.agent_id = uuid.uuid4(), uuid.uuid4()
+        self.period_end = datetime(2026, 5, 1, tzinfo=UTC)
+
+        def plans(pools):
+            subscription = SubscriptionFacts(
+                SubscriptionStatus.ACTIVE, datetime(2026, 4, 1, tzinfo=UTC), self.period_end
+            )
+            service.reuse_plans(self.tenant_id, TenantPlans(rows=((subscription, PlanFacts(pools)),)))
+
+        self.plans = plans
+        return service
+
+    def _credits(self, service, total, available, cost):
+        service.db.scalar = AsyncMock(return_value="some-model")
+        service.chat_credit_cost = AsyncMock(return_value=cost)
+        service.credit_service.get_balance = AsyncMock(
+            return_value=MagicMock(total_credits=total, available_credits=available)
+        )
+
+    async def test_counts_the_agents_message_pool(self, service):
+        self.plans([{"key": "support", "label": "Support", "limit": 143}])
+        service.db.scalar = AsyncMock(return_value=10)  # used this period
+
+        allowance = await service.chat_allowance(self.tenant_id, self.agent_id, "support")
+
+        assert (allowance.limit, allowance.used, allowance.remaining) == (143, 10, 133)
+        assert allowance.renews_at == self.period_end
+
+    async def test_a_pool_used_past_its_limit_has_nothing_left(self, service):
+        self.plans([{"key": "default", "label": "Messages", "limit": 100}])
+        service.db.scalar = AsyncMock(return_value=104)
+
+        allowance = await service.chat_allowance(self.tenant_id, self.agent_id, None)
+
+        assert (allowance.limit, allowance.used, allowance.remaining) == (100, 100, 0)
+
+    async def test_nothing_to_show_without_an_active_plan(self, service):
+        service.reuse_plans(self.tenant_id, TenantPlans())
+
+        assert await service.chat_allowance(self.tenant_id, self.agent_id, "support") is None
+
+    async def test_nothing_to_show_for_a_pool_the_plan_does_not_include(self, service):
+        self.plans([{"key": "support", "label": "Support", "limit": 143}])
+
+        assert await service.chat_allowance(self.tenant_id, self.agent_id, "sales") is None
+
+    async def test_a_plan_without_pools_is_worked_out_from_credits_and_the_price_of_one_chat(self, service):
+        self.plans(None)
+        self._credits(service, total=1430, available=1335, cost=10)
+
+        allowance = await service.chat_allowance(self.tenant_id, self.agent_id, None)
+
+        assert (allowance.limit, allowance.used, allowance.remaining) == (143, 10, 133)
+        assert allowance.renews_at is None
+        service.chat_credit_cost.assert_awaited_once_with("some-model", self.agent_id)
+
+    @pytest.mark.parametrize(("total", "cost"), [(1000, 0), (5, 10), (0, 10)])
+    async def test_nothing_to_show_when_chats_cost_nothing_or_credits_never_covered_one(self, service, total, cost):
+        self.plans(None)
+        self._credits(service, total=total, available=total, cost=cost)
+
+        assert await service.chat_allowance(self.tenant_id, self.agent_id, None) is None
+
+    async def test_nothing_to_show_without_a_credit_balance(self, service):
+        self.plans(None)
+        self._credits(service, total=0, available=0, cost=10)
+        service.credit_service.get_balance = AsyncMock(return_value=None)
+
+        assert await service.chat_allowance(self.tenant_id, self.agent_id, None) is None

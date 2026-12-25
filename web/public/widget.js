@@ -129,6 +129,13 @@
       "ai_no_chats": "No chats yet. Ask something and it will be kept here.",
       "ai_delete_chat": "Delete chat: {title}",
       "ai_close_chats": "Close recent chats",
+      "usage_used": "{percent}% used",
+      "usage_title": "Your AI usage limit",
+      "usage_upgrade": "Upgrade",
+      "usage_remaining": "About {remaining} of {limit} questions remaining",
+      "usage_renews": "Renews",
+      "usage_out_title": "You are out of credit. Please upgrade.",
+      "usage_out_text": "You cannot send any more messages to the AI agent until you upgrade.",
       "send_us_a_message": "Send us a message",
       "powered_by_ai": "Powered by AI",
       "powered_by_prefix": "Powered by ",
@@ -242,6 +249,13 @@
       "ai_no_chats": "Noch keine Chats. Stellen Sie eine Frage, sie wird hier gespeichert.",
       "ai_delete_chat": "Chat löschen: {title}",
       "ai_close_chats": "Letzte Chats schließen",
+      "usage_used": "{percent} % genutzt",
+      "usage_title": "Ihr KI-Nutzungslimit",
+      "usage_upgrade": "Upgrade",
+      "usage_remaining": "Noch etwa {remaining} von {limit} Fragen übrig",
+      "usage_renews": "Erneuert sich",
+      "usage_out_title": "Ihr Guthaben ist aufgebraucht. Bitte führen Sie ein Upgrade durch.",
+      "usage_out_text": "Sie können dem KI-Agenten erst nach einem Upgrade wieder Nachrichten senden.",
       "send_us_a_message": "Schreiben Sie uns",
       "powered_by_ai": "Bereitgestellt von KI",
       "powered_by_prefix": "Bereitgestellt von ",
@@ -355,6 +369,13 @@
       "ai_no_chats": "Aucune discussion pour l'instant. Posez une question et elle sera conservée ici.",
       "ai_delete_chat": "Supprimer la discussion\u00a0: {title}",
       "ai_close_chats": "Fermer les discussions récentes",
+      "usage_used": "{percent} % utilisés",
+      "usage_title": "Votre limite d'utilisation de l'IA",
+      "usage_upgrade": "Mettre à niveau",
+      "usage_remaining": "Environ {remaining} questions restantes sur {limit}",
+      "usage_renews": "Renouvellement",
+      "usage_out_title": "Votre crédit est épuisé. Veuillez mettre à niveau.",
+      "usage_out_text": "Vous ne pouvez plus envoyer de messages à l'agent IA tant que vous n'avez pas mis à niveau.",
       "send_us_a_message": "Envoyez-nous un message",
       "powered_by_ai": "Propulsé par l'IA",
       "powered_by_prefix": "Propulsé par ",
@@ -1963,8 +1984,57 @@
     .snkr-assistant #snkr-send { width: 32px; height: 32px; background: var(--ai-border-strong); box-shadow: none; }
     .snkr-assistant #snkr-send.snkr-send-active { background: var(--snkr-ai-grad); box-shadow: none; }
     .snkr-assistant #snkr-send.snkr-send-active:hover { transform: none; filter: brightness(1.08); }
-    #snkr-ai-disclaimer { margin: 8px 0 0; font-size: 11px; line-height: 16px; color: var(--ai-subtle); text-align: center; }
+    #snkr-ai-foot { position: relative; display: flex; align-items: center; gap: 12px; margin-top: 8px; }
+    #snkr-ai-disclaimer { flex: 1 1 auto; min-width: 0; margin: 0; font-size: 11px; line-height: 16px; color: var(--ai-subtle); text-align: center; }
     #snkr-ai-disclaimer:empty { display: none; }
+    /* how much of the plan is used, for a user the host lets see it: a ring, and the details above it on a press */
+    .snkr-ai-usage { flex: none; }
+    .snkr-ai-usage[hidden] { display: none; }
+    .snkr-ai-usage:not([hidden]) + #snkr-ai-disclaimer { text-align: right; }
+    .snkr-ai-usage-btn {
+      display: inline-flex; align-items: center; gap: 9px; height: 24px; margin-left: 4px; padding: 0 6px;
+      font: inherit; font-size: 13px; line-height: 18px; color: var(--ai-body); white-space: nowrap;
+      background: transparent; border: 0; border-radius: 6px; cursor: pointer;
+    }
+    .snkr-ai-usage-btn:hover, .snkr-ai-usage-btn[aria-expanded="true"] { color: var(--ai-ink); background: var(--ai-hover); }
+    .snkr-ai-ring { flex: none; transform: rotate(-90deg); }
+    .snkr-ai-ring circle { fill: none; stroke-width: 2; }
+    .snkr-ai-ring .snkr-ai-ring-track { stroke: var(--ai-border-strong); }
+    .snkr-ai-ring .snkr-ai-ring-fill { stroke: #6BBFCE; stroke-linecap: round; }
+    .snkr-ai-usage.is-out .snkr-ai-ring-fill { stroke: #C82A1D; }
+    .snkr-ai-usage-pop {
+      position: absolute; left: -11px; bottom: calc(100% + 11px); z-index: 5; box-sizing: border-box;
+      width: 404px; max-width: calc(100% + 22px); padding: 20px 16px 18px;
+      background: #fff; border: 1px solid var(--ai-border); border-radius: 16px;
+      box-shadow: 0 12px 32px -8px rgba(10,13,18,0.18), 0 2px 6px rgba(10,13,18,0.06);
+    }
+    .snkr-ai-usage-pop[hidden] { display: none; }
+    .snkr-ai-usage-pop::after {
+      content: ""; position: absolute; left: 24px; bottom: -6px; width: 10px; height: 10px; background: #fff;
+      border-right: 1px solid var(--ai-border); border-bottom: 1px solid var(--ai-border); transform: rotate(45deg);
+    }
+    .snkr-ai-usage-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 32px; }
+    .snkr-ai-usage-head strong { font-size: 14px; line-height: 20px; font-weight: 600; color: var(--ai-ink); }
+    .snkr-ai-upgrade {
+      flex: none; display: inline-flex; align-items: center; gap: 4px; height: 32px; padding: 0 6px 0 10px;
+      font: inherit; font-size: 14px; line-height: 20px; font-weight: 600; color: #fff;
+      background: #2B303B; border: 0; border-radius: 8px; cursor: pointer;
+    }
+    .snkr-ai-upgrade:hover, .snkr-ai-upgrade:focus-visible { background: #181D27; }
+    .snkr-ai-upgrade[hidden] { display: none; }
+    .snkr-ai-usage-pct { margin-top: 18px; font-size: 20px; line-height: 28px; font-weight: 700; color: var(--ai-ink); }
+    .snkr-ai-usage-left { margin-top: 8px; font-size: 13px; line-height: 18px; color: var(--ai-body); }
+    .snkr-ai-usage-bar { height: 8px; margin-top: 16px; overflow: hidden; background: #E9ECEF; border-radius: 999px; }
+    .snkr-ai-usage-bar i { display: block; height: 100%; background: #6BBFCE; border-radius: inherit; }
+    .snkr-ai-usage.is-out .snkr-ai-usage-bar i { background: #C82A1D; }
+    .snkr-ai-usage-renew { display: flex; justify-content: space-between; gap: 12px; margin-top: 17px; font-size: 13px; line-height: 18px; color: var(--ai-muted); }
+    .snkr-ai-usage-renew[hidden] { display: none; }
+    .snkr-ai-usage-renew strong { font-weight: 600; color: var(--ai-ink); }
+    /* the message in the conversation when the plan is used up */
+    .snkr-ai-out { padding: 11px 0 8px; }
+    .snkr-ai-out strong { display: block; font-size: 15px; line-height: 22px; font-weight: 600; color: var(--ai-ink); }
+    .snkr-ai-out p { margin: 6px 0 0; color: var(--ai-muted); }
+    .snkr-ai-out .snkr-ai-upgrade { margin-top: 15px; }
     .snkr-assistant #snkr-branding { padding-bottom: 8px; }
     .snkr-assistant button:focus-visible, .snkr-assistant a:focus-visible { outline: 2px solid var(--snkr-ai-2); outline-offset: 2px; }
     @media (prefers-reduced-motion: reduce) {
@@ -2189,6 +2259,9 @@
     this._launcher      = this._launcherOverride || "bubble";
     this._onOpenChange  = typeof cfg.onOpenChange === "function" ? cfg.onOpenChange : null;
     this._onExpandChange = typeof cfg.onExpandChange === "function" ? cfg.onExpandChange : null;
+    // Called when the user presses "Upgrade" on the usage details or on the out-of-credit message.
+    // Without it there is no such button.
+    this._onUpgrade     = typeof cfg.onUpgrade === "function" ? cfg.onUpgrade : null;
     this._strings       = buildStrings(this._localeTag, this._customStrings);
     try { _trustedImgOrigins[new URL(this.apiUrl).origin] = true; } catch (e) {}
     _showImageLabel     = this._t("show_image");
@@ -4285,14 +4358,167 @@
         });
         if (!inside) { self._aiMenuOpen = false; self._renderTopics(); }
       });
+      // Under the composer: how much of the plan is used (when this user may see it), then the disclaimer
+      var foot = document.createElement("div");
+      foot.id = "snkr-ai-foot";
+      this._aiUsage = this._buildUsage();
       this._aiDisclaimer = document.createElement("p");
       this._aiDisclaimer.id = "snkr-ai-disclaimer";
-      inputBox.parentNode.appendChild(this._aiDisclaimer);
+      foot.appendChild(this._aiUsage);
+      foot.appendChild(this._aiDisclaimer);
+      inputBox.parentNode.appendChild(foot);
     }
     this._aiDisclaimer.textContent = a.disclaimer || "";
     this._renderWelcome();
     this._syncContextBar();
+    this._loadUsage();
     if (this._isOpen) this._showChat();
+  };
+
+  // ── Usage ─────────────────────────────────────────────────────────────────────
+  // A widget's users are normally told nothing about the workspace's plan. The host can let some of them
+  // (an account owner, say) see how much of it is used, by adding "view_usage": true to that user's signed
+  // identity token. The server checks the claim; reading it here only saves asking when the answer is no.
+
+  Widget.prototype._seesUsage = function () {
+    if (!this._assistant || !this._user || !this._identityToken) return false;
+    try {
+      var part = String(this._identityToken).split(".")[1].replace(/-/g, "+").replace(/_/g, "/");
+      while (part.length % 4) part += "=";
+      return JSON.parse(atob(part)).view_usage === true;
+    } catch (_) {
+      return false;
+    }
+  };
+
+  Widget.prototype._upgradeButton = function () {
+    var self = this;
+    var btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "snkr-ai-upgrade";
+    btn.innerHTML = "<span></span>" +
+      '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>';
+    btn.querySelector("span").textContent = this._t("usage_upgrade");
+    btn.hidden = !this._onUpgrade;
+    btn.addEventListener("click", function (e) {
+      e.stopPropagation();
+      self._toggleUsage(false);
+      try { self._onUpgrade(); } catch (err) { console.error("[SynkoraWidget] onUpgrade", err); }
+    });
+    return btn;
+  };
+
+  Widget.prototype._buildUsage = function () {
+    var self = this;
+    var wrap = document.createElement("span");
+    wrap.className = "snkr-ai-usage";
+    wrap.hidden = true;
+    wrap.innerHTML =
+      '<button type="button" class="snkr-ai-usage-btn" aria-haspopup="dialog" aria-expanded="false">' +
+        '<svg class="snkr-ai-ring" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">' +
+          '<circle class="snkr-ai-ring-track" cx="8" cy="8" r="7"/><circle class="snkr-ai-ring-fill" cx="8" cy="8" r="7"/>' +
+        "</svg><span></span>" +
+      "</button>" +
+      '<div class="snkr-ai-usage-pop" role="dialog" hidden>' +
+        '<div class="snkr-ai-usage-head"><strong></strong></div>' +
+        '<div class="snkr-ai-usage-pct"></div>' +
+        '<div class="snkr-ai-usage-left"></div>' +
+        '<div class="snkr-ai-usage-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100"><i></i></div>' +
+        '<div class="snkr-ai-usage-renew"><span></span><strong></strong></div>' +
+      "</div>";
+    wrap.querySelector(".snkr-ai-usage-head strong").textContent = this._t("usage_title");
+    wrap.querySelector(".snkr-ai-usage-pop").setAttribute("aria-label", this._t("usage_title"));
+    wrap.querySelector(".snkr-ai-usage-renew span").textContent = this._t("usage_renews");
+    wrap.querySelector(".snkr-ai-usage-head").appendChild(this._upgradeButton());
+    wrap.querySelector(".snkr-ai-usage-btn").addEventListener("click", function (e) {
+      e.stopPropagation();
+      self._toggleUsage(wrap.querySelector(".snkr-ai-usage-pop").hidden);
+    });
+    // the details close on a press anywhere else, in the panel or on the page, and on Escape
+    document.addEventListener("click", function (e) {
+      if (wrap.querySelector(".snkr-ai-usage-pop").hidden) return;
+      var inside = (e.composedPath ? e.composedPath() : [e.target]).indexOf(wrap) !== -1;
+      if (!inside) self._toggleUsage(false);
+    });
+    wrap.addEventListener("keydown", function (e) {
+      if (e.key !== "Escape" || wrap.querySelector(".snkr-ai-usage-pop").hidden) return;
+      e.stopPropagation();
+      self._toggleUsage(false);
+      wrap.querySelector(".snkr-ai-usage-btn").focus();
+    });
+    return wrap;
+  };
+
+  Widget.prototype._toggleUsage = function (open) {
+    if (!this._aiUsage) return;
+    this._aiUsage.querySelector(".snkr-ai-usage-pop").hidden = !open;
+    this._aiUsage.querySelector(".snkr-ai-usage-btn").setAttribute("aria-expanded", open ? "true" : "false");
+    // opened: show the numbers as they are now
+    if (open) this._loadUsage();
+  };
+
+  // Ask the server how much is used and show it; nothing is shown to a user who may not see it.
+  Widget.prototype._loadUsage = function () {
+    var self = this;
+    if (!this._aiUsage) return;
+    if (!this._seesUsage()) { this._usage = null; this._renderUsage(); return; }
+    var asked = (this._usageAsked = (this._usageAsked || 0) + 1);
+    fetch(this.apiUrl + "/widgets/usage", { headers: this._authHeaders() })
+      .then(function (res) { return res.ok ? res.json() : null; })
+      .then(function (data) {
+        if (asked !== self._usageAsked) return; // a newer answer is on its way
+        var u = data && data.usage;
+        self._usage = u && u.limit > 0 ? u : null;
+        self._renderUsage();
+      })
+      .catch(function () { /* keep what is shown */ });
+  };
+
+  Widget.prototype._renderUsage = function () {
+    var el = this._aiUsage;
+    var u = this._usage;
+    if (!el) return;
+    el.hidden = !u;
+    if (!u) { this._toggleUsage(false); return; }
+    var used = Math.max(0, Math.min(u.used, u.limit));
+    var remaining = Math.max(0, u.limit - used);
+    // 100% only once nothing is left
+    var percent = remaining ? Math.min(99, Math.round((used / u.limit) * 100)) : 100;
+    var label = this._t("usage_used", { percent: percent });
+    var round = 2 * Math.PI * 7;
+    el.classList.toggle("is-out", !remaining);
+    el.querySelector(".snkr-ai-usage-btn span").textContent = label;
+    el.querySelector(".snkr-ai-ring-fill").setAttribute("stroke-dasharray", (round * percent / 100).toFixed(2) + " " + round.toFixed(2));
+    el.querySelector(".snkr-ai-usage-pct").textContent = label;
+    el.querySelector(".snkr-ai-usage-left").textContent = this._t("usage_remaining", {
+      remaining: remaining.toLocaleString(this._localeTag),
+      limit: Number(u.limit).toLocaleString(this._localeTag),
+    });
+    var bar = el.querySelector(".snkr-ai-usage-bar");
+    bar.setAttribute("aria-valuenow", String(percent));
+    bar.firstChild.style.width = percent + "%";
+    var renews = u.renews_at ? new Date(u.renews_at) : null;
+    var renewRow = el.querySelector(".snkr-ai-usage-renew");
+    renewRow.hidden = !renews || isNaN(renews.getTime());
+    if (!renewRow.hidden) {
+      renewRow.querySelector("strong").textContent = renews.toLocaleDateString(this._localeTag, { day: "numeric", month: "short" });
+    }
+  };
+
+  // The plan is used up: say so in the conversation, in place of the answer, with the way to upgrade.
+  Widget.prototype._outOfCredit = function () {
+    if (this._typingEl) { this._remove(this._typingEl); this._typingEl = null; }
+    var bubble = this._agentBubble || this._addAgent();
+    this._agentBubble = null;
+    this._agentText = "";
+    bubble._snkrRaw = null;
+    bubble.classList.remove("streaming");
+    bubble.classList.add("snkr-ai-done", "snkr-ai-arrive");
+    bubble.innerHTML = '<div class="snkr-ai-out" role="status"><strong></strong><p></p></div>';
+    bubble.querySelector("strong").textContent = this._t("usage_out_title");
+    bubble.querySelector("p").textContent = this._t("usage_out_text");
+    bubble.firstChild.appendChild(this._upgradeButton());
+    this._scroll();
   };
 
   // What the agent is doing right now (searching, using a tool), shown under its mark while
@@ -5528,6 +5754,8 @@
         this.conversationId = evt.metadata.conversation_id;
       }
 
+    } else if (evt.type === "error" && evt.error_code === "USAGE_LIMIT_REACHED" && this._seesUsage()) {
+      this._outOfCredit();
     } else if (evt.type === "error") {
       var msg = evt.error || evt.content || this._t("error_default");
       if (this._agentBubble) {
@@ -5643,6 +5871,8 @@
     // Persist the completed turn (user + agent) to localStorage so history
     // is always up-to-date, even if the user never closes the widget.
     this._saveToHistory();
+    // the answer used some of the plan
+    this._loadUsage();
   };
 
   // ─── HITL: Approval + Handoff ─────────────────────────────────────────────────
@@ -5837,6 +6067,17 @@
   //   agents (different knowledge bases, system prompts, tools) from a single widget.
   //   Orgs without a route fall back to the widget's default agent.
   //
+  // ── Plan usage (assistant layout) ────────────────────────────────────────────
+  //
+  //   A widget's users are told nothing about your workspace's plan. To let some of them (an
+  //   account owner, say) see how much of it is used, your server adds the claim
+  //   "view_usage": true to that user's signed identityToken. They then get a ring under the
+  //   composer with the share used, its details on a press, and a message in the conversation
+  //   when the plan is used up. Everyone else sees none of it.
+  //
+  //   onUpgrade {function} — called when such a user presses "Upgrade", for your page to open
+  //                          its own plans screen. Without it there is no Upgrade button.
+  //
   // ── Examples ─────────────────────────────────────────────────────────────────
   //
   //   Basic (anonymous, no identity verification):
@@ -5897,7 +6138,7 @@
     // reset to a baseline (current URL/title) on same-page SPA navigation.
     setIdentityToken: function (id, token) {
       var w = this._i[id];
-      if (w) w._identityToken = token;
+      if (w) { w._identityToken = token; w._loadUsage(); }
     },
     // Replace the list of pages the assistant may link to, e.g. after the user's permissions change.
     setPages: function (id, pages) {
