@@ -8,8 +8,10 @@ before processing chat messages or creating conversations.
 import logging
 import uuid
 from dataclasses import dataclass
+from datetime import datetime
 from enum import StrEnum
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.services.billing.credit_service import CreditService
@@ -60,6 +62,20 @@ class BillingValidationResult:
     error: BillingValidationError | None = None
     # Set when credits were reserved for this chat; whoever holds it must release it or hand it to the charge.
     credit_hold_id: str | None = None
+
+
+@dataclass
+class ChatAllowance:
+    """How many chats the allowance an agent draws on holds, and how many of them are used."""
+
+    limit: int
+    used: int
+    # When the allowance starts again at zero; None when that is not known (a credit balance)
+    renews_at: datetime | None
+
+    @property
+    def remaining(self) -> int:
+        return max(0, self.limit - self.used)
 
 
 def billing_unavailable_error() -> BillingValidationError:
@@ -166,6 +182,39 @@ class ChatBillingService:
 
         markup = _markup_of(await self.agent_pricing(agent_id)) if agent_id else 0
         return ActionType.get_credit_cost(get_chat_action_type(model_name)) + markup
+
+    async def chat_allowance(
+        self, tenant_id: uuid.UUID, agent_id: uuid.UUID, quota_pool: str | None
+    ) -> ChatAllowance | None:
+        """
+        What the agent's chats draw on, as a number of chats: the plan's message pool for this agent, counted, or
+        for a plan without pools the credit balance divided by what one chat on this agent costs, which is an
+        estimate. None when there is nothing to show: no active plan, a pool the plan does not include, or chats
+        that cost no credits.
+        """
+        plans = await self.tenant_plans(tenant_id)
+        active = plans.active
+        if not active:
+            return None
+        unassigned, pool = await QuotaService(self.db).precheck(tenant_id, quota_pool, plans=plans)
+        if unassigned is not None:
+            return None
+        if pool is not None:
+            return ChatAllowance(limit=pool.limit, used=min(pool.used, pool.limit), renews_at=pool.period_end)
+        from src.models.agent_llm_config import AgentLLMConfig
+
+        model_name = await self.db.scalar(
+            select(AgentLLMConfig.model_name)
+            .where(AgentLLMConfig.agent_id == agent_id, AgentLLMConfig.enabled, AgentLLMConfig.is_default)
+            .limit(1)
+        )
+        cost = await self.chat_credit_cost(model_name or "", agent_id)
+        balance = await self.credit_service.get_balance(tenant_id)
+        if cost <= 0 or balance is None or (balance.total_credits or 0) < cost:
+            return None
+        limit = balance.total_credits // cost
+        remaining = min(limit, max(0, balance.available_credits or 0) // cost)
+        return ChatAllowance(limit=limit, used=limit - remaining, renews_at=None)
 
     async def validate_credits(
         self,

@@ -139,6 +139,36 @@ Widgets can route different organizations to different agents when:
 - a `user.orgId` is provided
 - routes are configured in Synkora
 
+## Plan Usage For Account Owners
+
+People who chat through a widget are told nothing about your workspace's plan: when it is used up they only see that the assistant cannot reply right now.
+
+You can let some of them see it, for example the owner of a customer account who pays for the assistant. This works in the assistant layout.
+
+1. On your server, add the claim `"view_usage": true` to that user's identity token (the JWT you sign with the widget's identity secret, next to `sub`, `aud`, `iat` and `exp`). Leave it out for everyone else.
+2. Pass `onUpgrade` if you have a page where they can change the plan.
+
+```html
+<script>
+  SynkoraWidget.init({
+    widgetId: "your-widget-id",
+    apiKey: "swk_...",
+    user: { id: "usr_123", orgId: "acme" },
+    identityToken: "{{ server_signed_token }}",
+    onUpgrade: () => router.push("/billing"),
+  });
+</script>
+```
+
+A user with the claim gets:
+
+- a ring under the message box with the share of the plan that is used
+- the details on a press: questions remaining, and when the allowance renews
+- a message in the conversation when the plan is used up, in place of the neutral one
+- an **Upgrade** button on both, when `onUpgrade` is given
+
+The numbers are those of the allowance the widget's agent draws on: its message pool when the plan has pools, otherwise the credit balance divided by the price of one chat. The server checks the claim on every request, so a user without it cannot read the numbers by calling the API directly.
+
 ## Operational Advice
 
 - start anonymous if you only need public website chat

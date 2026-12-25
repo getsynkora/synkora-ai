@@ -555,6 +555,146 @@ class TestEndUserError:
 
         assert _end_user_error(event) is None
 
+    @pytest.mark.parametrize("code", ["QUOTA_EXCEEDED", "INSUFFICIENT_CREDITS"])
+    def test_a_user_who_may_see_usage_learns_the_allowance_is_used_up_by_the_code_only(self, code):
+        from src.controllers.widgets import _end_user_error
+
+        shown = _end_user_error({"type": "error", "error": "You've used all 100 messages.", "error_code": code}, True)
+
+        assert shown == {
+            "type": "error",
+            "error": "The assistant can't reply right now. Please try again later.",
+            "error_code": "USAGE_LIMIT_REACHED",
+        }
+
+    def test_other_billing_reasons_stay_neutral_for_a_user_who_may_see_usage(self):
+        from src.controllers.widgets import _end_user_error
+
+        shown = _end_user_error({"type": "error", "error": "Suspended", "error_code": "SUBSCRIPTION_SUSPENDED"}, True)
+
+        assert shown["error_code"] == "ASSISTANT_UNAVAILABLE"
+
+
+_IDENTITY_KEY = "synthetic-widget-test-key-longer-than-32-bytes"
+
+
+def _identity_token(widget_id, user_id="u1", key=_IDENTITY_KEY, **claims):
+    import time
+
+    import jwt
+
+    now = int(time.time())
+    payload = {"sub": user_id, "aud": f"synkora-widget:{widget_id}", "iat": now, "exp": now + 3600, **claims}
+    return jwt.encode(payload, key, algorithm="HS256")
+
+
+class TestWidgetUsage:
+    """GET /widgets/usage: only for a user whose signed identity carries the usage claim."""
+
+    @pytest.fixture
+    def usage(self, client, monkeypatch):
+        from src.controllers import widgets as controller
+        from src.middleware.widget_auth import WidgetAuthMiddleware
+        from src.services.billing.chat_billing_service import ChatAllowance, ChatBillingService
+
+        test_client, tenant_id, mock_db = client
+        widget = _create_mock_widget(uuid.uuid4(), uuid.uuid4(), tenant_id)
+        widget.enable_agent_routing = False
+        widget.identity_secret = "stored-secret"
+        monkeypatch.setattr("src.services.security.widget_identity.decrypt_value", lambda value: _IDENTITY_KEY)
+        monkeypatch.setattr(WidgetAuthMiddleware, "validate_api_key", AsyncMock(return_value=widget))
+        monkeypatch.setattr(controller, "_guard_widget_read", AsyncMock())
+        agent_row = MagicMock()
+        agent_row.first.return_value = MagicMock(quota_pool="support")
+        mock_db.execute = AsyncMock(return_value=agent_row)
+        allowance = AsyncMock(
+            return_value=ChatAllowance(limit=143, used=10, renews_at=datetime(2026, 5, 1, tzinfo=UTC))
+        )
+        monkeypatch.setattr(ChatBillingService, "chat_allowance", allowance)
+
+        def get(token=None, user_id="u1", api_key="widget_test_api_key_12345"):
+            headers = {}
+            if api_key:
+                headers["X-Widget-API-Key"] = api_key
+            if user_id:
+                headers["X-Widget-User-Id"] = user_id
+            if token:
+                headers["X-Widget-Identity-Token"] = token
+            return test_client.get("/widgets/usage", headers=headers)
+
+        return get, widget, allowance, mock_db
+
+    def test_answers_a_user_whose_identity_carries_the_claim(self, usage):
+        get, widget, allowance, _ = usage
+
+        response = get(_identity_token(widget.id, view_usage=True, organization_id="org1"))
+
+        assert response.status_code == 200
+        assert response.json() == {
+            "usage": {"limit": 143, "used": 10, "remaining": 133, "renews_at": "2026-05-01T00:00:00+00:00"}
+        }
+        allowance.assert_awaited_once_with(widget.tenant_id, widget.agent_id, "support")
+
+    def test_says_nothing_to_show_when_chats_are_not_metered(self, usage):
+        get, widget, allowance, _ = usage
+        allowance.return_value = None
+
+        response = get(_identity_token(widget.id, view_usage=True))
+
+        assert response.status_code == 200
+        assert response.json() == {"usage": None}
+
+    @pytest.mark.parametrize("claims", [{}, {"view_usage": False}, {"view_usage": "true"}, {"view_usage": 1}])
+    def test_refuses_a_user_without_the_claim(self, usage, claims):
+        get, widget, allowance, _ = usage
+
+        response = get(_identity_token(widget.id, **claims))
+
+        assert response.status_code == 403
+        allowance.assert_not_awaited()
+
+    def test_refuses_a_claim_signed_with_another_key(self, usage):
+        get, widget, allowance, _ = usage
+
+        response = get(_identity_token(widget.id, key="another-key-that-is-also-longer-than-32-bytes", view_usage=True))
+
+        assert response.status_code == 403
+        allowance.assert_not_awaited()
+
+    def test_refuses_a_token_made_for_another_widget_or_user(self, usage):
+        get, widget, allowance, _ = usage
+
+        assert get(_identity_token(uuid.uuid4(), view_usage=True)).status_code == 403
+        assert get(_identity_token(widget.id, user_id="someone-else", view_usage=True)).status_code == 403
+        allowance.assert_not_awaited()
+
+    def test_refuses_a_request_without_a_signed_token(self, usage):
+        get, _, allowance, _ = usage
+
+        assert get(token=None).status_code == 403
+        assert get(token="x", user_id=None).status_code == 403
+        allowance.assert_not_awaited()
+
+    def test_requires_the_widget_key(self, usage):
+        get, widget, _, _ = usage
+
+        assert get(_identity_token(widget.id, view_usage=True), api_key=None).status_code == 401
+
+    def test_counts_the_agent_the_users_organisation_is_routed_to(self, usage):
+        get, widget, allowance, mock_db = usage
+        widget.enable_agent_routing = True
+        routed_agent_id = uuid.uuid4()
+        route = MagicMock()
+        route.scalar_one_or_none.return_value = MagicMock(agent_id=routed_agent_id)
+        agent_row = MagicMock()
+        agent_row.first.return_value = MagicMock(quota_pool=None)
+        mock_db.execute = AsyncMock(side_effect=[route, agent_row])
+
+        response = get(_identity_token(widget.id, view_usage=True, organization_id="org1"))
+
+        assert response.status_code == 200
+        allowance.assert_awaited_once_with(widget.tenant_id, routed_agent_id, None)
+
 
 def test_non_admin_member_gets_403_on_gated_route(admin_role):
     admin_role.return_value = False

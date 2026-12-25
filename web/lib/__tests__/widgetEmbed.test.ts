@@ -14,6 +14,8 @@ type FetchCall = { url: string; body: Record<string, unknown> | null };
 
 let calls: FetchCall[];
 let config: Record<string, unknown>;
+// what GET /widgets/usage answers; null means the server refuses
+let usage: Record<string, unknown> | null;
 
 const win = window as any;
 
@@ -29,6 +31,9 @@ function stubFetch() {
       calls.push({ url: String(url), body: init?.body ? JSON.parse(init.body) : null });
       if (String(url).includes("/widgets/config")) {
         return { ok: true, json: async () => config };
+      }
+      if (String(url).includes("/widgets/usage") && usage) {
+        return { ok: true, json: async () => ({ usage }) };
       }
       return { ok: false, json: async () => ({}) };
     }),
@@ -57,6 +62,7 @@ const label = (shadow: ShadowRoot, id: string) => shadow.getElementById(id)?.get
 beforeEach(() => {
   calls = [];
   config = { agent_name: "Muse", theme: {}, suggestion_prompts: [] };
+  usage = null;
   document.body.innerHTML = "";
   document.documentElement.lang = "";
   localStorage.clear();
@@ -811,6 +817,177 @@ describe("assistant layout", () => {
       await settle();
 
       expect(shadow.getElementById("snkr-ai-ctx")?.children).toHaveLength(0);
+    });
+  });
+
+  describe("plan usage", () => {
+    // an identity token as a host signs it; the widget only reads the claim, the server checks the signature
+    const token = (claims: Record<string, unknown>) =>
+      `h.${btoa(JSON.stringify({ sub: "u1", ...claims })).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "")}.s`;
+    const owner = (extra: Record<string, unknown> = {}) => ({
+      user: { id: "u1", name: "Maya" },
+      identityToken: token({ view_usage: true }),
+      locale: "en-GB",
+      ...extra,
+    });
+    const usageCalls = () => calls.filter((c) => c.url.includes("/widgets/usage")).length;
+    const meter = (shadow: ShadowRoot) => shadow.querySelector(".snkr-ai-usage") as HTMLElement;
+    const pop = (shadow: ShadowRoot) => shadow.querySelector(".snkr-ai-usage-pop") as HTMLElement;
+
+    beforeEach(() => {
+      config = assistantConfig();
+      usage = { limit: 143, used: 10, remaining: 133, renews_at: "2026-05-01T00:00:00+00:00" };
+    });
+
+    it("shows how much is used to a user whose identity carries the claim", async () => {
+      const { shadow } = init(owner());
+      await settle();
+
+      expect(meter(shadow).hidden).toBe(false);
+      expect(meter(shadow).querySelector(".snkr-ai-usage-btn")?.textContent).toBe("7% used");
+      expect(meter(shadow).classList.contains("is-out")).toBe(false);
+      expect(pop(shadow).hidden).toBe(true);
+    });
+
+    it("does not ask or show anything for a user without the claim", async () => {
+      const { shadow } = init({ user: { id: "u1" }, identityToken: token({ view_usage: false }) });
+      await settle();
+
+      expect(usageCalls()).toBe(0);
+      expect(meter(shadow).hidden).toBe(true);
+    });
+
+    it("does not ask for a visitor who is not signed in", async () => {
+      const { shadow } = init();
+      await settle();
+
+      expect(usageCalls()).toBe(0);
+      expect(meter(shadow).hidden).toBe(true);
+    });
+
+    it("shows nothing when the server refuses or has nothing to show", async () => {
+      usage = null;
+      const { shadow } = init(owner());
+      await settle();
+
+      expect(usageCalls()).toBe(1);
+      expect(meter(shadow).hidden).toBe(true);
+    });
+
+    it("opens the details on a press and closes them on a press elsewhere", async () => {
+      const { shadow } = init(owner({ onUpgrade: () => {} }));
+      await settle();
+
+      meter(shadow).querySelector<HTMLButtonElement>(".snkr-ai-usage-btn")?.click();
+
+      expect(pop(shadow).hidden).toBe(false);
+      expect(pop(shadow).querySelector(".snkr-ai-usage-head strong")?.textContent).toBe("Your AI usage limit");
+      expect(pop(shadow).querySelector(".snkr-ai-usage-pct")?.textContent).toBe("7% used");
+      expect(pop(shadow).querySelector(".snkr-ai-usage-left")?.textContent).toBe("About 133 of 143 questions remaining");
+      expect(pop(shadow).querySelector(".snkr-ai-usage-renew")?.textContent).toBe("Renews1 May");
+      expect(pop(shadow).querySelector<HTMLElement>(".snkr-ai-usage-bar i")?.style.width).toBe("7%");
+      // opening asks again, so the numbers are current
+      expect(usageCalls()).toBe(2);
+
+      document.body.click();
+      expect(pop(shadow).hidden).toBe(true);
+    });
+
+    it("calls the host when Upgrade is pressed, and has no such button without a handler", async () => {
+      const onUpgrade = vi.fn();
+      const { shadow } = init(owner({ onUpgrade }));
+      await settle();
+      meter(shadow).querySelector<HTMLButtonElement>(".snkr-ai-usage-btn")?.click();
+
+      const button = pop(shadow).querySelector<HTMLButtonElement>(".snkr-ai-upgrade");
+      expect(button?.hidden).toBe(false);
+      button?.click();
+
+      expect(onUpgrade).toHaveBeenCalledTimes(1);
+      expect(pop(shadow).hidden).toBe(true);
+
+      win.SynkoraWidget._i = {};
+      document.body.innerHTML = "";
+      const plain = init(owner()).shadow;
+      await settle();
+      expect(pop(plain).querySelector<HTMLButtonElement>(".snkr-ai-upgrade")?.hidden).toBe(true);
+    });
+
+    it("hides the renewal date when the server gives none", async () => {
+      usage = { limit: 143, used: 10, remaining: 133, renews_at: null };
+      const { shadow } = init(owner());
+      await settle();
+
+      expect((pop(shadow).querySelector(".snkr-ai-usage-renew") as HTMLElement).hidden).toBe(true);
+    });
+
+    it("reads 100% only when nothing is left, and turns red then", async () => {
+      usage = { limit: 3000, used: 2999, remaining: 1, renews_at: null };
+      const { widget, shadow } = init(owner());
+      await settle();
+      expect(meter(shadow).querySelector(".snkr-ai-usage-btn")?.textContent).toBe("99% used");
+      expect(meter(shadow).classList.contains("is-out")).toBe(false);
+
+      usage = { limit: 3000, used: 3000, remaining: 0, renews_at: null };
+      widget._loadUsage();
+      await settle();
+      expect(meter(shadow).querySelector(".snkr-ai-usage-btn")?.textContent).toBe("100% used");
+      expect(meter(shadow).classList.contains("is-out")).toBe(true);
+    });
+
+    it("asks again after each answer", async () => {
+      const { widget, shadow } = init(owner());
+      await settle();
+      usage = { limit: 143, used: 11, remaining: 132, renews_at: null };
+
+      answer(widget, "Done.");
+      await settle();
+
+      expect(usageCalls()).toBe(2);
+      expect(meter(shadow).querySelector(".snkr-ai-usage-btn")?.textContent).toBe("8% used");
+    });
+
+    it("says the plan is used up in the conversation, with the way to upgrade", async () => {
+      const onUpgrade = vi.fn();
+      const { widget, shadow } = init(owner({ onUpgrade }));
+      await settle();
+
+      widget._input.value = "How many trips today?";
+      widget._send();
+      widget._evt(JSON.stringify({ type: "error", error: "The assistant can't reply right now.", error_code: "USAGE_LIMIT_REACHED" }));
+      widget._finish();
+
+      const card = shadow.querySelector(".snkr-row.agent .snkr-ai-out") as HTMLElement;
+      expect(card.querySelector("strong")?.textContent).toBe("You are out of credit. Please upgrade.");
+      expect(card.querySelector("p")?.textContent).toBe("You cannot send any more messages to the AI agent until you upgrade.");
+      expect(shadow.querySelector(".snkr-row.error")).toBeNull();
+      expect(shadow.getElementById("snkr-typing")).toBeNull();
+      card.querySelector<HTMLButtonElement>(".snkr-ai-upgrade")?.click();
+      expect(onUpgrade).toHaveBeenCalledTimes(1);
+    });
+
+    it("shows the neutral message to a user without the claim, whatever the code", async () => {
+      const { widget, shadow } = init({ user: { id: "u1" }, identityToken: token({}) });
+      await settle();
+
+      widget._input.value = "How many trips today?";
+      widget._send();
+      widget._evt(JSON.stringify({ type: "error", error: "The assistant can't reply right now.", error_code: "USAGE_LIMIT_REACHED" }));
+      widget._finish();
+
+      expect(shadow.querySelector(".snkr-ai-out")).toBeNull();
+      expect(shadow.querySelector(".snkr-row.error")?.textContent).toContain("The assistant can't reply right now.");
+    });
+
+    it("asks again when the host gives a new identity token", async () => {
+      const { shadow } = init({ user: { id: "u1" }, identityToken: token({}) });
+      await settle();
+      expect(meter(shadow).hidden).toBe(true);
+
+      win.SynkoraWidget.setIdentityToken("w1", token({ view_usage: true }));
+      await settle();
+
+      expect(meter(shadow).hidden).toBe(false);
     });
   });
 
