@@ -165,6 +165,7 @@ class TestSimpleRequests:
         ("/api/v1/widgets/sessions", True),
         ("/api/v1/widgets/sessions/abc", True),  # a user deleting one of their chats
         ("/api/v1/widgets/sessions/abc/close", True),
+        ("/api/v1/widgets/usage", True),
         ("/api/v1/widgets/abc", False),  # managing a widget stays dashboard-only
         ("/api/v1/widgets/sessions/abc/messages", False),
     ],
