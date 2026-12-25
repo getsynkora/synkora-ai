@@ -8,9 +8,13 @@ back as an ordinary message ("Confirmed: …" or "Cancelled: …").
 
 When the change sends a message (an SMS, an email, a notification), the agent passes its text as `message`: the
 widget shows it as a draft the user can edit, and a confirmed answer carries the text as the user left it.
+
+The card is what the user agrees to, so it has to read the way their screens do. A card that shows a stored field
+and value ("order_status = HOLD") is sent back to the agent once to be written in plain words.
 """
 
 import logging
+import re
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -18,9 +22,26 @@ logger = logging.getLogger(__name__)
 MAX_STEPS = 10
 MAX_MESSAGE = 2000
 
+# What a tool stores, not what the user sees: "order_status = HOLD", "is_active=false", "state = BLOCKED".
+# A link is left out of the check, since its query string has the same shape.
+_LINK = re.compile(r"https?://\S+")
+_STORED_VALUE = re.compile(
+    r"\b[A-Za-z][A-Za-z0-9]*(?:_[A-Za-z0-9]+)+\s*=(?!=)\s*\S+"
+    r"|\b[A-Za-z_][A-Za-z0-9_.]*\s*=\s*(?:[A-Z][A-Z0-9_]+|true|false|null|None)\b"
+)
+
 
 def _clean(text: Any, limit: int) -> str:
     return " ".join(str(text or "").split())[:limit]
+
+
+def _stored_value(texts: list[str]) -> str:
+    """The first piece that reads like a stored field and value, or an empty string."""
+    for text in texts:
+        found = _STORED_VALUE.search(_LINK.sub(" ", text))
+        if found:
+            return found.group(0).strip(" ().,;:'\"`")
+    return ""
 
 
 async def request_confirmation(
@@ -45,10 +66,22 @@ async def request_confirmation(
     if not plan_title or not plan_steps:
         return "Give a short title and at least one step, then call request_confirmation again."
 
+    plan_label = _clean(confirm_label, 40) or plan_title
+    # The user checks the card before agreeing, so it has to read the way their screens do. Sent back once:
+    # a second card with the same fault is shown rather than leaving the user without one.
+    internal = _stored_value([plan_title, *plan_steps, plan_label])
+    if internal and not shared_state.get("confirmation_reworded"):
+        shared_state["confirmation_reworded"] = True
+        return (
+            f"The card shows a stored field and value the user cannot check: '{internal}'. Write the title, the "
+            "steps and the button label with the names the user sees on screen, with no argument names, field "
+            "names or codes, then call request_confirmation again."
+        )
+
     plan: dict[str, Any] = {
         "title": plan_title,
         "steps": plan_steps,
-        "confirm_label": _clean(confirm_label, 40) or plan_title,
+        "confirm_label": plan_label,
     }
     # The message keeps its line breaks; only the ends are trimmed
     draft = str(message or "").strip()[:MAX_MESSAGE]
@@ -95,7 +128,9 @@ def register_confirmation_tools(registry) -> None:
                     "items": {"type": "string"},
                     "description": (
                         "Each change you will make, one per item, in plain words. Write screen, status and field "
-                        "values in backticks, e.g. 'Set 20 riders to `Blocked`, with the reason `Fraud hold`.'"
+                        "values in backticks, e.g. 'Set 20 riders to `Blocked`, with the reason `Fraud hold`.' "
+                        "Use the names the user sees on screen, never a tool's argument name or the value it "
+                        "stores: 'Mark the order as `Shipped`', not 'status = SHIPPED'."
                     ),
                 },
                 "confirm_label": {
