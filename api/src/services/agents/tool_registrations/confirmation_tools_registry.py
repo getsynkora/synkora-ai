@@ -10,7 +10,7 @@ When the change sends a message (an SMS, an email, a notification), the agent pa
 widget shows it as a draft the user can edit, and a confirmed answer carries the text as the user left it.
 
 The card is what the user agrees to, so it has to read the way their screens do. A card that shows a stored field
-and value ("service_status = OUT") is sent back to the agent once to be written in plain words.
+and value ("order_status = HOLD") is sent back to the agent once to be written in plain words.
 """
 
 import logging
@@ -22,7 +22,7 @@ logger = logging.getLogger(__name__)
 MAX_STEPS = 10
 MAX_MESSAGE = 2000
 
-# What a tool stores, not what the user sees: "service_status = OUT", "is_active=false", "state = BLOCKED".
+# What a tool stores, not what the user sees: "order_status = HOLD", "is_active=false", "state = BLOCKED".
 # A link is left out of the check, since its query string has the same shape.
 _LINK = re.compile(r"https?://\S+")
 _STORED_VALUE = re.compile(

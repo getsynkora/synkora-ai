@@ -130,15 +130,15 @@ async def test_without_a_card_the_agent_asks_in_words():
     ("title", "steps", "label", "shown"),
     [
         (
-            "Take Vehicle Out of Service",
-            ["Set SADIQ8 to Out of Service (service_status = OUT) and mark it unavailable for riders"],
+            "Put the order on hold",
+            ["Set order 1042 to On hold (order_status = HOLD) and stop its shipment"],
             "Confirm",
-            "service_status = OUT",
+            "order_status = HOLD",
         ),
-        ("Hide the vehicle", ["Set is_available=false for SADIQ8."], "Hide", "is_available=false"),
-        ("Block a rider", ["Block the rider (status = BLOCKED)."], "Block", "status = BLOCKED"),
-        ("Set state = BLOCKED", ["Block one rider."], "Block", "state = BLOCKED"),
-        ("Block a rider", ["Block one rider."], "Set active = false", "active = false"),
+        ("Hide the product", ["Set is_visible=false for product 77."], "Hide", "is_visible=false"),
+        ("Block a customer", ["Block the customer (status = BLOCKED)."], "Block", "status = BLOCKED"),
+        ("Set state = BLOCKED", ["Block one customer."], "Block", "state = BLOCKED"),
+        ("Block a customer", ["Block one customer."], "Set active = false", "active = false"),
     ],
 )
 async def test_a_card_that_shows_a_stored_field_and_value_is_sent_back(title, steps, label, shown):
@@ -153,10 +153,10 @@ async def test_a_card_that_shows_a_stored_field_and_value_is_sent_back(title, st
 @pytest.mark.parametrize(
     "step",
     [
-        "Set SADIQ8 to `Unavailable`. Riders will not be able to start a ride with it.",
-        "Set 20 riders to `Blocked`, with the reason `Fraud hold`.",
-        "Charge the rider. Total = 50 USD.",
-        "Send the link https://example.com/pay?order_id=42&utm_source=sms to the rider.",
+        "Set product 77 to `Hidden`. Customers will not be able to order it.",
+        "Set 20 customers to `Blocked`, with the reason `Fraud hold`.",
+        "Charge the customer. Total = 50 USD.",
+        "Send the link https://example.com/pay?order_id=42&utm_source=sms to the customer.",
         "Rename the file to report_final.pdf and email it to first_last@example.com.",
         "Check that 2 + 2 == 4 holds for the invoice.",
     ],
@@ -172,7 +172,7 @@ async def test_plain_words_links_and_names_go_through(step):
 
 async def test_a_card_is_sent_back_once_then_shown_so_the_user_is_never_left_without_one():
     config = _context(can_confirm=True)
-    card = {"title": "Block a rider", "steps": ["Block the rider (status = BLOCKED)."]}
+    card = {"title": "Block a customer", "steps": ["Block the customer (status = BLOCKED)."]}
 
     first = await request_confirmation(**card, config=config)
     second = await request_confirmation(**card, config=config)
@@ -186,7 +186,7 @@ async def test_the_message_to_send_is_the_users_text_and_is_not_checked():
     config = _context(can_confirm=True)
 
     reply = await request_confirmation(
-        title="Text the rider", steps=["Send one SMS."], message="Your code: promo_code = SAVE10", config=config
+        title="Text the customer", steps=["Send one SMS."], message="Your code: promo_code = SAVE10", config=config
     )
 
     assert config["_runtime_context"].shared_state["confirmation_requested"]["message"] == (
