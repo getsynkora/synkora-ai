@@ -49,6 +49,7 @@ class DynamicCORSMiddleware:
             "/api/v1/widgets/chat/history",
             "/api/v1/widgets/sessions",
             "/api/v1/widgets/push/register",
+            "/api/v1/widgets/usage",
         } or bool(re.fullmatch(r"/api/v1/widgets/(?:sessions/[^/]+(?:/close)?|chat/approvals/[^/]+/respond)", path))
 
     @staticmethod
