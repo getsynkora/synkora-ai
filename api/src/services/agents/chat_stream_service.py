@@ -155,7 +155,8 @@ CONFIRM_CHANGES_PROMPT = (
     "write one short sentence saying what will change, with no links or follow-up questions. Make the change "
     "only after the user replies 'Confirmed: …'. If they reply 'Cancelled: …', make no change and say so in one "
     "sentence. Questions and look-ups need no confirmation. When the change sends a message, pass its full text as "
-    "message: the user sees it as a draft they can edit."
+    "message: the user sees it as a draft they can edit. Word the title, the steps and the button the way the user "
+    "sees things on screen: never a tool's argument name, a field name or a stored code."
 )
 
 # Replaces the prompt above on the turn that carries the user's "Confirmed: …" answer. With the ask-first rule
