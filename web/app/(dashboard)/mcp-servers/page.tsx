@@ -3,7 +3,7 @@
 import { useState, useEffect } from 'react'
 import { useRouter } from 'next/navigation'
 import toast from 'react-hot-toast'
-import { Plus, Server, Edit, Trash2, TestTube, ArrowLeft } from 'lucide-react'
+import { Plus, Server, Edit, Trash2, TestTube, ArrowLeft, Link2, Unlink } from 'lucide-react'
 import { apiClient } from '@/lib/api/http'
 
 interface MCPServer {
@@ -19,6 +19,7 @@ interface MCPServer {
   auth_type: string
   auth_config?: any
   headers?: any
+  oauth_connected?: boolean
   status: string
   capabilities: any
   metadata: any
@@ -72,6 +73,29 @@ export default function MCPServersPage() {
     } catch (error) {
       console.error('Failed to test server:', error)
       toast.error('Connection test failed')
+    }
+  }
+
+  const handleOAuthConnect = async (serverId: string) => {
+    try {
+      const { data } = await apiClient.axios.post(`/api/v1/mcp/servers/${serverId}/oauth/start`)
+      // The provider's own sign-in page; it sends the person back to /mcp-servers/oauth/callback
+      window.location.assign(data.data.authorization_url)
+    } catch (error: any) {
+      toast.error(error?.response?.data?.detail || 'Could not start the sign-in')
+    }
+  }
+
+  const handleOAuthDisconnect = async (serverId: string) => {
+    if (!confirm('Disconnect this MCP server? Agents will lose access to it until you connect again.')) return
+
+    try {
+      await apiClient.axios.post(`/api/v1/mcp/servers/${serverId}/oauth/disconnect`)
+      toast.success('Disconnected')
+      fetchServers()
+    } catch (error) {
+      console.error('Failed to disconnect server:', error)
+      toast.error('Could not disconnect')
     }
   }
 
@@ -167,6 +191,15 @@ export default function MCPServersPage() {
                         <span className="px-2 py-0.5 rounded-full text-xs font-medium bg-blush-wash text-leaf">
                           {server.auth_type}
                         </span>
+                        {server.auth_type === 'oauth' && (
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-xs font-medium ${
+                              server.oauth_connected ? 'bg-leaf-wash text-forest' : 'bg-sand text-ink-soft'
+                            }`}
+                          >
+                            {server.oauth_connected ? 'Connected' : 'Not connected'}
+                          </span>
+                        )}
                       </div>
                       <p className="text-ink-soft mb-1.5 text-sm">{server.description}</p>
                       <div className="flex items-center gap-3 text-xs text-ink-mute">
@@ -181,6 +214,24 @@ export default function MCPServersPage() {
                     </div>
 
                     <div className="flex items-center gap-1.5 ml-4">
+                      {server.auth_type === 'oauth' && (
+                        <button
+                          onClick={() => handleOAuthConnect(server.id)}
+                          className="flex items-center gap-1.5 rounded-lg border border-line px-3 py-1.5 text-sm font-medium text-ink hover:bg-leaf-wash transition-colors"
+                        >
+                          <Link2 size={16} />
+                          {server.oauth_connected ? 'Reconnect' : 'Connect'}
+                        </button>
+                      )}
+                      {server.auth_type === 'oauth' && server.oauth_connected && (
+                        <button
+                          onClick={() => handleOAuthDisconnect(server.id)}
+                          className="p-2 text-ink-soft hover:bg-blush-wash rounded-lg transition-colors"
+                          title="Disconnect"
+                        >
+                          <Unlink size={18} />
+                        </button>
+                      )}
                       <button
                         onClick={() => handleTest(server.id)}
                         className="p-2 text-leaf hover:bg-leaf-wash rounded-lg transition-colors"
@@ -262,7 +313,7 @@ function MCPServerModal({
   const AUTH_CONFIG_TEMPLATES: Record<string, string> = {
     api_key: JSON.stringify({ api_key: 'your_api_key_here', header_name: 'Authorization' }, null, 2),
     bearer: JSON.stringify({ token: 'your_bearer_token_here' }, null, 2),
-    oauth: JSON.stringify({ client_id: 'your_client_id', client_secret: 'your_client_secret' }, null, 2),
+    oauth: '{}',
     none: '{}',
   }
 
@@ -619,9 +670,10 @@ function MCPServerModal({
               )}
               {formData.auth_type === 'oauth' && (
                 <div className="mt-3 rounded-[1.15rem] border border-black/10 bg-sky-wash p-4 text-xs text-azure space-y-1.5">
-                  <p className="font-semibold">OAuth fields:</p>
-                  <p><span className="font-mono font-bold">client_id</span>, OAuth application client ID</p>
-                  <p><span className="font-mono font-bold">client_secret</span>, OAuth application client secret</p>
+                  <p className="font-semibold">OAuth sign-in:</p>
+                  <p>Leave this empty for servers that register apps themselves. Save, then press <span className="font-semibold">Connect</span> in the list to sign in.</p>
+                  <p>If the provider needs an app created by hand, add its <span className="font-mono font-bold">client_id</span> (and <span className="font-mono font-bold">client_secret</span> if it has one), and give the provider this redirect address:</p>
+                  <p className="font-mono break-all">{typeof window !== 'undefined' ? `${window.location.origin}/mcp-servers/oauth/callback` : ''}</p>
                 </div>
               )}
             </div>

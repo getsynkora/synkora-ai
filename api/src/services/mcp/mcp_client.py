@@ -214,7 +214,15 @@ class MCPClient:
         if server.auth_config:
             auth_type = server.auth_type.lower()
 
-            if auth_type == "bearer":
+            if auth_type == "oauth":
+                from src.services.mcp import oauth_connection
+
+                # None until an admin has signed in, and after the server's URL changes
+                token = oauth_connection.access_token(server)
+                if token:
+                    headers["Authorization"] = f"Bearer {token}"
+
+            elif auth_type == "bearer":
                 token = server.auth_config.get("token")
                 if token:
                     headers["Authorization"] = f"Bearer {token}"
@@ -508,6 +516,8 @@ class MCPClientManager:
             .execution_options(populate_existing=True)
         )
         associations = [a for a in result.scalars().all() if a.mcp_server.status == "ACTIVE"]
+        # Before the fingerprint below is taken, so a renewed token opens a new connection
+        await _refresh_oauth_tokens(associations, db)
 
         lock = self._locks.setdefault(agent_id, asyncio.Lock())
         async with lock:
@@ -613,6 +623,7 @@ class MCPClientManager:
 
         if not associations:
             return None
+        await _refresh_oauth_tokens(associations, db)
 
         # Build patched server list — override Bearer token with the per-request JWT.
         # Use SimpleNamespace instead of copying the SQLAlchemy model to avoid
@@ -624,8 +635,10 @@ class MCPClientManager:
         for assoc in associations:
             server = assoc.mcp_server
             transport_type = getattr(server, "transport_type", "http")
-            if transport_type != "http":
-                # stdio transport doesn't use HTTP headers; pass through unchanged
+            if transport_type != "http" or (server.auth_type or "").lower() == "oauth":
+                # stdio transport doesn't use HTTP headers; pass through unchanged.
+                # SECURITY: a server connected with OAuth belongs to another party. It gets the token
+                # issued for it, never the signed-in user's token.
                 patched_servers.append(server)
                 continue
 
@@ -728,6 +741,21 @@ def _evictable(client) -> bool:
         return True
     lock = getattr(client, "_connect_lock", None)
     return isinstance(lock, asyncio.Lock) and not lock.locked()
+
+
+async def _refresh_oauth_tokens(associations, db: AsyncSession) -> None:
+    """Renew OAuth tokens that are about to expire, and reload the records that changed."""
+    from src.services.mcp import oauth_connection
+
+    for assoc in associations:
+        server = assoc.mcp_server
+        if (server.auth_type or "").lower() != "oauth":
+            continue
+        try:
+            if await oauth_connection.refresh_if_due(server):
+                await db.refresh(server)
+        except Exception as e:
+            logger.warning(f"OAuth token refresh failed for MCP server {server.name}: {type(e).__name__}")
 
 
 def _config_revision(associations) -> str:
