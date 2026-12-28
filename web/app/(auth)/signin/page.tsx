@@ -24,7 +24,11 @@ const LOGIN_ERROR_KEYS: Record<string, string> = {
   policy_denied: 'errorPolicyDenied',
   mfa_setup_required: 'mfaSetupRequired',
   '2fa_required_for_role': 'errorTwoFactorRequiredForRole',
+  email_verification_pending: 'errorEmailNotVerified',
 }
+
+// Password sign-in refusal for an account that has not opened its verification link yet
+const VERIFICATION_PENDING = 'email_verification_pending'
 
 // Fixed text for refusals without a translation key. The `message` query parameter is never
 // shown: anyone can put their own text in a link to this page.
@@ -62,6 +66,8 @@ function SignInContent() {
   const [password, setPassword] = useState('')
   const [error, setError] = useState('')
   const [isSubmitting, setIsSubmitting] = useState(false)
+  const [canResendVerification, setCanResendVerification] = useState(false)
+  const [isResending, setIsResending] = useState(false)
   const { signIn, isAuthenticated, isLoading } = useAuth()
   const router = useRouter()
   const searchParams = useSearchParams()
@@ -137,6 +143,7 @@ function SignInContent() {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
     setError('')
+    setCanResendVerification(false)
     setIsSubmitting(true)
 
     try {
@@ -162,9 +169,28 @@ function SignInContent() {
               : t('invalidCredentials'))
         : err.message || t('failed')
       setError(errorMessage)
+      setCanResendVerification(!!detail && typeof detail === 'object' && detail.code === VERIFICATION_PENDING)
       toast.error(errorMessage)
     } finally {
       setIsSubmitting(false)
+    }
+  }
+
+  const handleResendVerification = async () => {
+    setIsResending(true)
+    try {
+      const apiUrl = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000'
+      const res = await fetch(`${apiUrl}/console/api/auth/resend-verification`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email }),
+      })
+      if (!res.ok) throw new Error('Resend failed')
+      toast.success(t('verificationResent'))
+    } catch {
+      toast.error(t('verificationResendFailed'))
+    } finally {
+      setIsResending(false)
     }
   }
 
@@ -295,6 +321,16 @@ function SignInContent() {
                     </svg>
                     {error}
                   </div>
+                )}
+                {canResendVerification && (
+                  <button
+                    type="button"
+                    onClick={handleResendVerification}
+                    disabled={isResending}
+                    className="w-full rounded-[1.15rem] border border-line bg-cream px-4 py-3 text-sm font-semibold text-ink transition-colors hover:bg-sand disabled:opacity-60"
+                  >
+                    {isResending ? t('verificationResending') : t('resendVerification')}
+                  </button>
                 )}
 
                 <div>

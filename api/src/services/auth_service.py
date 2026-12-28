@@ -65,6 +65,10 @@ PUBLIC_EMAIL_DOMAINS = frozenset(
 _PUBLIC_EMAIL_FAMILIES = frozenset({"yahoo", "gmx", "yandex", "hotmail", "outlook", "live", "googlemail", "zoho"})
 
 
+class EmailNotVerifiedError(Exception):
+    """The password is right, but the account is still waiting for its first email verification."""
+
+
 def is_public_email_domain(domain: str | None) -> bool:
     """True for public mailbox providers (gmail.com, yahoo.*, ...), whose domain no workspace may claim."""
     domain = (domain or "").strip().strip(".").lower()
@@ -624,6 +628,10 @@ class AuthService:
 
         # Check if account is active
         if account.status != AccountStatus.ACTIVE:
+            # Said only after the right password, so it tells nothing to someone guessing addresses.
+            # Any other inactive account (disabled, suspended, deleted) gets the plain refusal.
+            if AuthService.awaiting_email_verification(account):
+                raise EmailNotVerifiedError()
             return None
 
         # Clear failed attempts on successful login
@@ -1112,7 +1120,14 @@ class AuthService:
         account.auth_version = (account.auth_version or 0) + 1
         account.reset_token = None
         account.reset_token_expires_at = None
-        # The reset link is only ever emailed to the account's address, so using it proves ownership
+        # The reset link is only ever emailed to the account's address, so using it proves ownership:
+        # the same proof as the verification link, so it activates the same accounts and no others.
+        # Without this, a new account whose owner resets the password before verifying is marked
+        # verified but stays inactive, and neither sign-in nor a verification link works any more.
+        activated = AuthService.awaiting_email_verification(account)
+        if activated:
+            account.status = AccountStatus.ACTIVE
+            account.email_verification_token = None
         account.email_verified_at = datetime.now(UTC).isoformat()
         if getattr(account, "auth_provider", None) == "scim":
             # Only reachable once no workspace provisions this account any more: it is now
@@ -1141,6 +1156,9 @@ class AuthService:
 
         await db.commit()
         await db.refresh(account)
+
+        if activated:
+            await AuthService._after_first_verification(db, account)
 
         return account
 
@@ -1270,6 +1288,13 @@ class AuthService:
         await db.commit()
         await db.refresh(account)
 
+        await AuthService._after_first_verification(db, account)
+
+        return account
+
+    @staticmethod
+    async def _after_first_verification(db: AsyncSession, account: Account) -> None:
+        """What follows proof of mailbox ownership: the domain workspace claim and the welcome email."""
         # Email ownership is now proven — honour a verified-owner domain claim
         await AuthService.auto_assign_domain_tenant(db, account)
 
@@ -1283,8 +1308,6 @@ class AuthService:
             logger.info(f"Welcome email task queued for account {account.id}")
         except Exception as e:
             logger.error(f"Failed to queue welcome email: {e}")
-
-        return account
 
     EMAIL_CHANGE_TTL_HOURS = 24
 

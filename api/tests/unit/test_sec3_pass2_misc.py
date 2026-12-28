@@ -591,7 +591,7 @@ class TestInvitationEmailHtml:
             "<strong>Ada Lovelace</strong> has invited you to join <strong>Analytical Engines</strong>"
             in (sent["html_content"])
         )
-        assert '<span class="invite-value">Member</span>' in sent["html_content"]
+        assert ">Member</td>" in sent["html_content"]
         assert "Ada Lovelace has invited you to join Analytical Engines" in sent["text_content"]
 
 

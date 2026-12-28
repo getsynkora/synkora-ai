@@ -20,6 +20,8 @@ data:
   API_PORT: "5001"
   # REQUIRED: set to your deployment domain before applying.
   APP_BASE_URL: "https://synkora.ai"
+  # Printed as the contact line of account emails. Leave unset to omit the line.
+  SUPPORT_EMAIL: "support@synkora.ai"
 
   INNER_CORS_ORIGINS: "https://synkora.ai,https://otoride.ai,https://www.otoride.ai"
 

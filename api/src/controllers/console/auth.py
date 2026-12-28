@@ -22,7 +22,12 @@ from src.middleware.auth_middleware import get_token_payload
 from src.models import Account
 from src.schemas.base import StrictModel
 from src.services import AuthService, SessionService
-from src.services.auth_service import SSO_TENANT_CLAIM, enforce_login_policies, select_login_tenant
+from src.services.auth_service import (
+    SSO_TENANT_CLAIM,
+    EmailNotVerifiedError,
+    enforce_login_policies,
+    select_login_tenant,
+)
 from src.services.i18n import DEFAULT_LANGUAGE, normalize_interface_language
 from src.services.security.origins import allowed_dashboard_origin, dashboard_origins
 from src.services.security.password_validator import PasswordValidator, check_hibp
@@ -127,6 +132,15 @@ async def login(request: Request, data: LoginRequest, db: AsyncSession = Depends
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail=str(e),
         )
+    except EmailNotVerifiedError:
+        # The sign-in page offers to send the verification link again
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={
+                "code": "email_verification_pending",
+                "message": "Verify your email address to sign in. Check your inbox for the link.",
+            },
+        ) from None
 
     if not account:
         # Audit: log failed login attempt (best-effort — don't fail the response)

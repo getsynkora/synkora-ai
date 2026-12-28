@@ -180,6 +180,7 @@ async def test_microsoft_callback_reports_unverified_email_instead_of_signing_in
 async def test_password_reset_removes_social_links_the_provider_never_verified():
     account = SimpleNamespace(
         id=uuid.uuid4(),
+        status="ACTIVE",
         email="Victim@VictimCorp.com",
         auth_provider="local",
         reset_token="hash",

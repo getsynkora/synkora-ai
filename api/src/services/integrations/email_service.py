@@ -13,7 +13,8 @@ from uuid import UUID
 
 # Configurable branding/contact info — set these env vars when self-hosting
 _APP_BASE_URL = os.getenv("APP_BASE_URL", "https://synkora.ai")
-_SUPPORT_EMAIL = os.getenv("SUPPORT_EMAIL", "support@localhost")
+# No made-up default: the contact line is left out of a mail when no support address is configured
+_SUPPORT_EMAIL = os.getenv("SUPPORT_EMAIL", "")
 _DOCS_URL = os.getenv("DOCS_URL", "")
 
 try:
@@ -33,9 +34,16 @@ except ImportError:
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from . import email_layout
 from .integration_config_service import IntegrationConfigService
 
 logger = logging.getLogger(__name__)
+
+
+def _plain_text(*lines: str) -> str:
+    """The text alternative of a mail: the given lines, then the support address when one is configured."""
+    closing = ["", f"Need help? Contact us at {_SUPPORT_EMAIL}"] if _SUPPORT_EMAIL else []
+    return "\n".join([*lines, *closing])
 
 
 class EmailService:
@@ -704,334 +712,25 @@ class EmailService:
     ) -> dict[str, Any]:
         """Send email verification email."""
         verification_url = f"{base_url}/verify-email?token={verification_token}"
+        intro = "Welcome to Synkora. Confirm this address to activate your account and start building agents."
+        expiry = "This link expires in 72 hours."
+        footer_note = "If you didn't create a Synkora account, you can safely ignore this email."
 
-        html_content = f"""
-        <!DOCTYPE html>
-        <html lang="en">
-        <head>
-            <meta charset="UTF-8">
-            <meta name="viewport" content="width=device-width, initial-scale=1.0">
-            <meta http-equiv="X-UA-Compatible" content="IE=edge">
-            <title>Verify Your Email - Synkora AI</title>
-            <!--[if mso]>
-            <noscript>
-                <xml>
-                    <o:OfficeDocumentSettings>
-                        <o:PixelsPerInch>96</o:PixelsPerInch>
-                    </o:OfficeDocumentSettings>
-                </xml>
-            </noscript>
-            <![endif]-->
-            <style>
-                /* Reset and base styles */
-                body {{
-                    margin: 0;
-                    padding: 0;
-                    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Roboto', 'Oxygen', 'Ubuntu', 'Cantarell', 'Fira Sans', 'Droid Sans', 'Helvetica Neue', sans-serif;
-                    -webkit-font-smoothing: antialiased;
-                    -moz-osx-font-smoothing: grayscale;
-                    background-color: #f3f4f6;
-                    color: #111827;
-                    line-height: 1.6;
-                }}
-
-                /* Email container */
-                .email-wrapper {{
-                    width: 100%;
-                    background-color: #f3f4f6;
-                    padding: 40px 20px;
-                }}
-
-                .email-container {{
-                    max-width: 600px;
-                    margin: 0 auto;
-                    background-color: #ffffff;
-                    border-radius: 16px;
-                    overflow: hidden;
-                    box-shadow: 0 4px 6px rgba(0, 0, 0, 0.07);
-                }}
-
-                /* Header */
-                .header {{
-                    background: linear-gradient(135deg, #2d8b69 0%, #1f6d52 100%);
-                    padding: 48px 40px 40px;
-                    text-align: center;
-                }}
-
-                .logo {{
-                    font-size: 32px;
-                    font-weight: 800;
-                    color: #ffffff;
-                    margin: 0 0 8px 0;
-                    letter-spacing: -0.5px;
-                }}
-
-                .tagline {{
-                    font-size: 14px;
-                    color: rgba(255, 255, 255, 0.9);
-                    margin: 0;
-                    font-weight: 500;
-                    letter-spacing: 0.5px;
-                }}
-
-                /* Content */
-                .content {{
-                    padding: 48px 40px;
-                }}
-
-                .greeting {{
-                    font-size: 26px;
-                    font-weight: 700;
-                    color: #111827;
-                    margin: 0 0 16px 0;
-                    text-align: center;
-                }}
-
-                .message {{
-                    font-size: 16px;
-                    color: #4b5563;
-                    margin: 0 0 32px 0;
-                    line-height: 1.7;
-                    text-align: center;
-                }}
-
-                /* Button - Enhanced for email clients */
-                .button-container {{
-                    text-align: center;
-                    margin: 32px 0;
-                }}
-
-                .button {{
-                    display: inline-block;
-                    padding: 18px 48px;
-                    background-color: #2d8b69;
-                    background: linear-gradient(135deg, #2d8b69 0%, #1f6d52 100%);
-                    color: #ffffff !important;
-                    text-decoration: none;
-                    border-radius: 12px;
-                    font-size: 16px;
-                    font-weight: 700;
-                    letter-spacing: 0.3px;
-                    box-shadow: 0 4px 14px rgba(45, 139, 105, 0.3);
-                    mso-padding-alt: 0;
-                }}
-
-                /* MSO button fallback */
-                .button-td {{
-                    background-color: #2d8b69;
-                    border-radius: 12px;
-                }}
-
-                /* Alternative link */
-                .link-section {{
-                    margin: 32px 0;
-                    padding: 20px;
-                    background-color: #f9fafb;
-                    border-radius: 12px;
-                }}
-
-                .link-text {{
-                    font-size: 13px;
-                    color: #6b7280;
-                    margin: 0 0 12px 0;
-                    text-align: center;
-                }}
-
-                .verification-link {{
-                    word-break: break-all;
-                    font-size: 12px;
-                    color: #2d8b69;
-                    background-color: #ffffff;
-                    padding: 12px 16px;
-                    border-radius: 8px;
-                    border: 1px solid #e5e7eb;
-                    display: block;
-                    margin: 0;
-                    font-family: 'Courier New', Courier, monospace;
-                    text-align: center;
-                }}
-
-                /* Expiry notice */
-                .expiry-notice {{
-                    background-color: #fef3c7;
-                    border-radius: 12px;
-                    padding: 16px 20px;
-                    margin: 24px 0 0 0;
-                    font-size: 14px;
-                    color: #92400e;
-                    text-align: center;
-                }}
-
-                .expiry-notice strong {{
-                    font-weight: 600;
-                }}
-
-                /* Footer */
-                .footer {{
-                    background-color: #f9fafb;
-                    padding: 32px 40px;
-                    border-top: 1px solid #e5e7eb;
-                    text-align: center;
-                }}
-
-                .footer-text {{
-                    font-size: 13px;
-                    color: #6b7280;
-                    margin: 0 0 12px 0;
-                    line-height: 1.6;
-                }}
-
-                .footer-link {{
-                    color: #2d8b69;
-                    text-decoration: none;
-                    font-weight: 500;
-                }}
-
-                .footer-link:hover {{
-                    text-decoration: underline;
-                }}
-
-                .footer-copyright {{
-                    font-size: 12px;
-                    color: #9ca3af;
-                    margin: 16px 0 0 0;
-                }}
-
-                .social-links {{
-                    margin: 16px 0;
-                }}
-
-                .social-links a {{
-                    display: inline-block;
-                    margin: 0 8px;
-                    color: #6b7280;
-                    text-decoration: none;
-                    font-size: 13px;
-                }}
-
-                .social-links a:hover {{
-                    color: #2d8b69;
-                }}
-
-                /* Mobile responsive */
-                @media only screen and (max-width: 600px) {{
-                    .email-wrapper {{
-                        padding: 20px 12px;
-                    }}
-
-                    .header {{
-                        padding: 36px 24px 32px;
-                    }}
-
-                    .logo {{
-                        font-size: 28px;
-                    }}
-
-                    .content {{
-                        padding: 36px 24px;
-                    }}
-
-                    .greeting {{
-                        font-size: 22px;
-                    }}
-
-                    .message {{
-                        font-size: 15px;
-                    }}
-
-                    .button {{
-                        padding: 16px 36px;
-                        font-size: 15px;
-                    }}
-
-                    .footer {{
-                        padding: 28px 24px;
-                    }}
-                }}
-            </style>
-        </head>
-        <body>
-            <div class="email-wrapper">
-                <div class="email-container">
-                    <!-- Header -->
-                    <div class="header">
-                        <h1 class="logo">Synkora AI</h1>
-                        <p class="tagline">Build AI Agents For Every Role</p>
-                    </div>
-
-                    <!-- Content -->
-                    <div class="content">
-                        <h2 class="greeting">Verify Your Email Address</h2>
-
-                        <p class="message">
-                            Welcome to Synkora AI! You're one step away from building intelligent
-                            AI agents for your team. Click the button below to verify your email
-                            and get started.
-                        </p>
-
-                        <div class="button-container">
-                            <!--[if mso]>
-                            <v:roundrect xmlns:v="urn:schemas-microsoft-com:vml" xmlns:w="urn:schemas-microsoft-com:office:word" href="{verification_url}" style="height:54px;v-text-anchor:middle;width:220px;" arcsize="22%" strokecolor="#1f6d52" fillcolor="#2d8b69">
-                                <w:anchorlock/>
-                                <center style="color:#ffffff;font-family:sans-serif;font-size:16px;font-weight:bold;">Verify Email</center>
-                            </v:roundrect>
-                            <![endif]-->
-                            <!--[if !mso]><!-->
-                            <a href="{verification_url}" class="button" target="_blank">Verify My Email</a>
-                            <!--<![endif]-->
-                        </div>
-
-                        <div class="link-section">
-                            <p class="link-text">Or copy and paste this link into your browser:</p>
-                            <div class="verification-link">{verification_url}</div>
-                        </div>
-
-                        <div class="expiry-notice">
-                            <strong>Note:</strong> This link expires in 24 hours for security.
-                        </div>
-                    </div>
-
-                    <!-- Footer -->
-                    <div class="footer">
-                        <p class="footer-text">
-                            If you didn't create an account with Synkora AI, you can safely ignore this email.
-                        </p>
-                        <div class="social-links">
-                            <a href="{_APP_BASE_URL}">Website</a>
-                            {('<a href="' + _DOCS_URL + '">Docs</a>') if _DOCS_URL else ""}
-                            <a href="mailto:{_SUPPORT_EMAIL}">Support</a>
-                        </div>
-                        <p class="footer-copyright">
-                            &copy; {datetime.now().year} Synkora AI. All rights reserved.
-                        </p>
-                    </div>
-                </div>
-            </div>
-        </body>
-        </html>
-        """
-
-        text_content = f"""
-        Synkora AI - Build AI Agents For Every Role
-
-        VERIFY YOUR EMAIL ADDRESS
-
-        Welcome to Synkora AI! You're one step away from building intelligent AI agents for your team.
-
-        Click this link to verify your email:
-        {verification_url}
-
-        Note: This link expires in 24 hours for security.
-
-        If you didn't create an account with Synkora AI, you can safely ignore this email.
-
-        ---
-        Website: {_APP_BASE_URL}
-        {("Docs: " + _DOCS_URL) if _DOCS_URL else ""}
-        Support: {_SUPPORT_EMAIL}
-
-        (c) {datetime.now().year} Synkora AI. All rights reserved.
-        """
+        html_content = email_layout.render_email(
+            title="Verify your email",
+            heading="Verify your email address",
+            body=(
+                email_layout.paragraph(intro)
+                + email_layout.button("Verify my email", verification_url)
+                + email_layout.link_box(verification_url)
+                + email_layout.notice(expiry)
+            ),
+            footer_note=footer_note,
+            support_email=_SUPPORT_EMAIL,
+        )
+        text_content = _plain_text(
+            "Verify your email address", "", intro, "", verification_url, "", expiry, "", footer_note
+        )
 
         return await self.send_email(
             to_email=to_email,
@@ -1052,368 +751,54 @@ class EmailService:
         dashboard_url = f"{base_url}/dashboard"
         docs_url = _DOCS_URL or f"{base_url}/docs"
 
-        display_name = user_name.split()[0] if user_name else "there"
+        display_name = user_name.split()[0] if user_name and user_name.strip() else "there"
+        intro = "Your email is verified and you're ready to build AI agents that work around the clock for your team."
+        features = [
+            (
+                "AI Product Manager",
+                "Backlog prioritization, sprint planning and status reports, kept on track for you.",
+            ),
+            (
+                "AI Software Engineer",
+                "Code review, bug triage, documentation and CI/CD monitoring on every pull request.",
+            ),
+            ("AI Marketing Lead", "Content creation, campaign analysis, SEO and social media management."),
+        ]
+        tips = [
+            "Create your first agent in under 5 minutes",
+            "Connect your knowledge base for smarter responses",
+            "Deploy to Slack, Discord, or embed on your website",
+            "Use pre-built templates to get started fast",
+        ]
 
-        html_content = f"""
-        <!DOCTYPE html>
-        <html lang="en">
-        <head>
-            <meta charset="UTF-8">
-            <meta name="viewport" content="width=device-width, initial-scale=1.0">
-            <meta http-equiv="X-UA-Compatible" content="IE=edge">
-            <title>Welcome to Synkora AI</title>
-            <!--[if mso]>
-            <noscript>
-                <xml>
-                    <o:OfficeDocumentSettings>
-                        <o:PixelsPerInch>96</o:PixelsPerInch>
-                    </o:OfficeDocumentSettings>
-                </xml>
-            </noscript>
-            <![endif]-->
-            <style>
-                body {{
-                    margin: 0;
-                    padding: 0;
-                    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Roboto', 'Helvetica Neue', sans-serif;
-                    -webkit-font-smoothing: antialiased;
-                    background-color: #f3f4f6;
-                    color: #111827;
-                    line-height: 1.6;
-                }}
-
-                .email-wrapper {{
-                    width: 100%;
-                    background-color: #f3f4f6;
-                    padding: 40px 20px;
-                }}
-
-                .email-container {{
-                    max-width: 600px;
-                    margin: 0 auto;
-                    background-color: #ffffff;
-                    border-radius: 16px;
-                    overflow: hidden;
-                    box-shadow: 0 4px 6px rgba(0, 0, 0, 0.07);
-                }}
-
-                .header {{
-                    background: linear-gradient(135deg, #2d8b69 0%, #1f6d52 100%);
-                    padding: 48px 40px;
-                    text-align: center;
-                }}
-
-                .logo {{
-                    font-size: 32px;
-                    font-weight: 800;
-                    color: #ffffff;
-                    margin: 0 0 8px 0;
-                }}
-
-                .tagline {{
-                    font-size: 14px;
-                    color: rgba(255, 255, 255, 0.9);
-                    margin: 0;
-                    font-weight: 500;
-                }}
-
-                .content {{
-                    padding: 48px 40px;
-                }}
-
-                .welcome-text {{
-                    font-size: 28px;
-                    font-weight: 700;
-                    color: #111827;
-                    margin: 0 0 16px 0;
-                    text-align: center;
-                }}
-
-                .intro {{
-                    font-size: 16px;
-                    color: #4b5563;
-                    margin: 0 0 32px 0;
-                    text-align: center;
-                    line-height: 1.7;
-                }}
-
-                .features-section {{
-                    margin: 32px 0;
-                }}
-
-                .features-title {{
-                    font-size: 18px;
-                    font-weight: 700;
-                    color: #111827;
-                    margin: 0 0 20px 0;
-                    text-align: center;
-                }}
-
-                .feature-card {{
-                    background: linear-gradient(135deg, #edf8f3 0%, #f0faf6 100%);
-                    border-radius: 12px;
-                    padding: 20px;
-                    margin-bottom: 16px;
-                }}
-
-                .feature-icon {{
-                    font-size: 24px;
-                    margin-bottom: 8px;
-                }}
-
-                .feature-name {{
-                    font-size: 16px;
-                    font-weight: 700;
-                    color: #111827;
-                    margin: 0 0 6px 0;
-                }}
-
-                .feature-desc {{
-                    font-size: 14px;
-                    color: #6b7280;
-                    margin: 0;
-                    line-height: 1.5;
-                }}
-
-                .cta-section {{
-                    text-align: center;
-                    margin: 40px 0 24px 0;
-                }}
-
-                .button {{
-                    display: inline-block;
-                    padding: 18px 48px;
-                    background-color: #2d8b69;
-                    background: linear-gradient(135deg, #2d8b69 0%, #1f6d52 100%);
-                    color: #ffffff !important;
-                    text-decoration: none;
-                    border-radius: 12px;
-                    font-size: 16px;
-                    font-weight: 700;
-                    box-shadow: 0 4px 14px rgba(45, 139, 105, 0.3);
-                }}
-
-                .secondary-link {{
-                    display: inline-block;
-                    margin-top: 16px;
-                    color: #6b7280;
-                    text-decoration: none;
-                    font-size: 14px;
-                }}
-
-                .secondary-link:hover {{
-                    color: #2d8b69;
-                }}
-
-                .tips-section {{
-                    background-color: #f9fafb;
-                    border-radius: 12px;
-                    padding: 24px;
-                    margin: 32px 0 0 0;
-                }}
-
-                .tips-title {{
-                    font-size: 14px;
-                    font-weight: 700;
-                    color: #111827;
-                    margin: 0 0 12px 0;
-                }}
-
-                .tip-item {{
-                    font-size: 14px;
-                    color: #4b5563;
-                    margin: 8px 0;
-                    padding-left: 20px;
-                    position: relative;
-                }}
-
-                .tip-item:before {{
-                    content: "→";
-                    position: absolute;
-                    left: 0;
-                    color: #2d8b69;
-                }}
-
-                .footer {{
-                    background-color: #f9fafb;
-                    padding: 32px 40px;
-                    border-top: 1px solid #e5e7eb;
-                    text-align: center;
-                }}
-
-                .footer-text {{
-                    font-size: 13px;
-                    color: #6b7280;
-                    margin: 0 0 12px 0;
-                }}
-
-                .social-links {{
-                    margin: 16px 0;
-                }}
-
-                .social-links a {{
-                    display: inline-block;
-                    margin: 0 8px;
-                    color: #6b7280;
-                    text-decoration: none;
-                    font-size: 13px;
-                }}
-
-                .footer-copyright {{
-                    font-size: 12px;
-                    color: #9ca3af;
-                    margin: 16px 0 0 0;
-                }}
-
-                @media only screen and (max-width: 600px) {{
-                    .email-wrapper {{
-                        padding: 20px 12px;
-                    }}
-
-                    .header, .content, .footer {{
-                        padding-left: 24px;
-                        padding-right: 24px;
-                    }}
-
-                    .welcome-text {{
-                        font-size: 24px;
-                    }}
-
-                    .button {{
-                        padding: 16px 36px;
-                    }}
-                }}
-            </style>
-        </head>
-        <body>
-            <div class="email-wrapper">
-                <div class="email-container">
-                    <!-- Header -->
-                    <div class="header">
-                        <h1 class="logo">Synkora AI</h1>
-                        <p class="tagline">Build AI Agents For Every Role</p>
-                    </div>
-
-                    <!-- Content -->
-                    <div class="content">
-                        <h2 class="welcome-text">Welcome, {display_name}! 🎉</h2>
-
-                        <p class="intro">
-                            Your email is verified and you're ready to start building AI agents
-                            that work 24/7 for your team. Here's what you can do with Synkora AI:
-                        </p>
-
-                        <!-- Features -->
-                        <div class="features-section">
-                            <h3 class="features-title">What You Can Build</h3>
-
-                            <div class="feature-card">
-                                <div class="feature-icon">🧑‍💼</div>
-                                <h4 class="feature-name">AI Product Manager</h4>
-                                <p class="feature-desc">
-                                    Automate backlog prioritization, sprint planning, and status reports.
-                                    Your AI PM keeps projects on track around the clock.
-                                </p>
-                            </div>
-
-                            <div class="feature-card">
-                                <div class="feature-icon">👨‍💻</div>
-                                <h4 class="feature-name">AI Software Engineer</h4>
-                                <p class="feature-desc">
-                                    Code review, bug triage, documentation generation, and CI/CD monitoring.
-                                    An AI teammate that never misses a PR.
-                                </p>
-                            </div>
-
-                            <div class="feature-card">
-                                <div class="feature-icon">📢</div>
-                                <h4 class="feature-name">AI Marketing Lead</h4>
-                                <p class="feature-desc">
-                                    Content creation, campaign analysis, SEO optimization, and social media
-                                    management. Scale your marketing effortlessly.
-                                </p>
-                            </div>
-                        </div>
-
-                        <!-- CTA -->
-                        <div class="cta-section">
-                            <!--[if mso]>
-                            <v:roundrect xmlns:v="urn:schemas-microsoft-com:vml" xmlns:w="urn:schemas-microsoft-com:office:word" href="{dashboard_url}" style="height:54px;v-text-anchor:middle;width:240px;" arcsize="22%" strokecolor="#1f6d52" fillcolor="#2d8b69">
-                                <w:anchorlock/>
-                                <center style="color:#ffffff;font-family:sans-serif;font-size:16px;font-weight:bold;">Go to Dashboard</center>
-                            </v:roundrect>
-                            <![endif]-->
-                            <!--[if !mso]><!-->
-                            <a href="{dashboard_url}" class="button" target="_blank">Go to Dashboard</a>
-                            <!--<![endif]-->
-                            <br>
-                            <a href="{docs_url}" class="secondary-link" target="_blank">Read the Documentation →</a>
-                        </div>
-
-                        <!-- Quick Tips -->
-                        <div class="tips-section">
-                            <h4 class="tips-title">Quick Start Tips</h4>
-                            <p class="tip-item">Create your first agent in under 5 minutes</p>
-                            <p class="tip-item">Connect your knowledge base for smarter responses</p>
-                            <p class="tip-item">Deploy to Slack, Discord, or embed on your website</p>
-                            <p class="tip-item">Use pre-built templates to get started fast</p>
-                        </div>
-                    </div>
-
-                    <!-- Footer -->
-                    <div class="footer">
-                        <p class="footer-text">
-                            Questions? We're here to help you succeed.
-                        </p>
-                        <div class="social-links">
-                            <a href="{_APP_BASE_URL}">Website</a>
-                            <a href="{docs_url}">Docs</a>
-                            <a href="mailto:{_SUPPORT_EMAIL}">Support</a>
-                        </div>
-                        <p class="footer-copyright">
-                            &copy; {datetime.now().year} Synkora AI. All rights reserved.
-                        </p>
-                    </div>
-                </div>
-            </div>
-        </body>
-        </html>
-        """
-
-        text_content = f"""
-        Synkora AI - Build AI Agents For Every Role
-
-        WELCOME, {display_name.upper()}!
-
-        Your email is verified and you're ready to start building AI agents that work 24/7 for your team.
-
-        WHAT YOU CAN BUILD:
-
-        AI Product Manager
-        Automate backlog prioritization, sprint planning, and status reports. Your AI PM keeps projects on track around the clock.
-
-        AI Software Engineer
-        Code review, bug triage, documentation generation, and CI/CD monitoring. An AI teammate that never misses a PR.
-
-        AI Marketing Lead
-        Content creation, campaign analysis, SEO optimization, and social media management. Scale your marketing effortlessly.
-
-        QUICK START TIPS:
-        - Create your first agent in under 5 minutes
-        - Connect your knowledge base for smarter responses
-        - Deploy to Slack, Discord, or embed on your website
-        - Use pre-built templates to get started fast
-
-        Go to Dashboard: {dashboard_url}
-        Documentation: {docs_url}
-
-        ---
-        Questions? We're here to help you succeed.
-        Website: {_APP_BASE_URL}
-        Support: {_SUPPORT_EMAIL}
-
-        (c) {datetime.now().year} Synkora AI. All rights reserved.
-        """
+        html_content = email_layout.render_email(
+            title="Welcome to Synkora",
+            heading=f"Welcome, {display_name}",
+            body=(
+                email_layout.paragraph(intro)
+                + email_layout.subheading("What you can build")
+                + "".join(email_layout.item(name, text) for name, text in features)
+                + email_layout.button("Go to dashboard", dashboard_url)
+                + email_layout.text_link("Read the documentation", docs_url)
+                + email_layout.subheading("Quick start tips")
+                + email_layout.bullets(tips)
+            ),
+            support_email=_SUPPORT_EMAIL,
+        )
+        text_content = _plain_text(
+            f"Welcome, {display_name}",
+            "",
+            intro,
+            "",
+            "What you can build:",
+            *[f"- {name}: {text}" for name, text in features],
+            "",
+            "Quick start tips:",
+            *[f"- {tip}" for tip in tips],
+            "",
+            f"Go to dashboard: {dashboard_url}",
+            f"Documentation: {docs_url}",
+        )
 
         return await self.send_email(
             to_email=to_email,
@@ -1435,209 +820,47 @@ class EmailService:
     ) -> dict[str, Any]:
         """Send team invitation email."""
         invitation_url = f"{base_url}/accept-invite?token={invitation_token}"
-
         # The inviter's name and the team name are free text chosen by whoever registered the workspace.
         # Escaped so they cannot add links or markup to a mail that goes out from the platform's sender.
         safe_inviter_name = html_escape(str(inviter_name))
         safe_team_name = html_escape(str(team_name))
-        safe_role = html_escape(str(role).capitalize())
+        role_label = str(role).capitalize()
+        expiry = "This invitation expires in 7 days."
+        footer_note = "If you don't want to join this team, you can safely ignore this email."
 
-        html_content = f"""
-        <!DOCTYPE html>
-        <html lang="en">
-        <head>
-            <meta charset="UTF-8">
-            <meta name="viewport" content="width=device-width, initial-scale=1.0">
-            <title>Team Invitation - Synkora</title>
-            <style>
-                body {{
-                    margin: 0;
-                    padding: 0;
-                    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Roboto', 'Oxygen', 'Ubuntu', sans-serif;
-                    background-color: #f3f4f6;
-                    color: #111827;
-                    line-height: 1.6;
-                }}
-                .email-wrapper {{
-                    width: 100%;
-                    background-color: #f3f4f6;
-                    padding: 40px 20px;
-                }}
-                .email-container {{
-                    max-width: 600px;
-                    margin: 0 auto;
-                    background-color: #ffffff;
-                    border-radius: 12px;
-                    overflow: hidden;
-                    box-shadow: 0 4px 6px rgba(0, 0, 0, 0.07);
-                }}
-                .header {{
-                    background: linear-gradient(135deg, #2d8b69 0%, #1f6d52 100%);
-                    padding: 40px 40px 30px;
-                    text-align: center;
-                }}
-                .logo {{
-                    font-size: 28px;
-                    font-weight: 700;
-                    color: #ffffff;
-                    margin: 0;
-                }}
-                .content {{
-                    padding: 40px;
-                }}
-                .greeting {{
-                    font-size: 24px;
-                    font-weight: 600;
-                    color: #111827;
-                    margin: 0 0 16px 0;
-                }}
-                .message {{
-                    font-size: 16px;
-                    color: #4b5563;
-                    margin: 0 0 24px 0;
-                }}
-                .invite-box {{
-                    background-color: #fef2f2;
-                    border: 1px solid #fecaca;
-                    border-radius: 8px;
-                    padding: 20px;
-                    margin: 24px 0;
-                }}
-                .invite-detail {{
-                    display: flex;
-                    margin-bottom: 8px;
-                    font-size: 14px;
-                }}
-                .invite-label {{
-                    color: #6b7280;
-                    width: 80px;
-                }}
-                .invite-value {{
-                    color: #111827;
-                    font-weight: 500;
-                }}
-                .button-container {{
-                    text-align: center;
-                    margin: 32px 0;
-                }}
-                .button {{
-                    display: inline-block;
-                    padding: 16px 32px;
-                    background: linear-gradient(135deg, #2d8b69 0%, #1f6d52 100%);
-                    color: #ffffff;
-                    text-decoration: none;
-                    border-radius: 8px;
-                    font-size: 16px;
-                    font-weight: 600;
-                }}
-                .link-text {{
-                    font-size: 14px;
-                    color: #6b7280;
-                    margin: 24px 0 16px;
-                    text-align: center;
-                }}
-                .invitation-link {{
-                    word-break: break-all;
-                    font-size: 13px;
-                    color: #2d8b69;
-                    background-color: #fef2f2;
-                    padding: 12px 16px;
-                    border-radius: 6px;
-                    display: block;
-                    margin: 16px 0;
-                }}
-                .expiry-notice {{
-                    background-color: #fef2f2;
-                    border-left: 4px solid #2d8b69;
-                    padding: 12px 16px;
-                    margin: 24px 0;
-                    border-radius: 4px;
-                    font-size: 14px;
-                    color: #991b1b;
-                }}
-                .footer {{
-                    background-color: #f9fafb;
-                    padding: 30px 40px;
-                    border-top: 1px solid #e5e7eb;
-                    text-align: center;
-                }}
-                .footer-text {{
-                    font-size: 13px;
-                    color: #6b7280;
-                    margin: 0 0 16px 0;
-                }}
-                .footer-link {{
-                    color: #2d8b69;
-                    text-decoration: none;
-                }}
-            </style>
-        </head>
-        <body>
-            <div class="email-wrapper">
-                <div class="email-container">
-                    <div class="header">
-                        <h1 class="logo">Synkora</h1>
-                    </div>
-                    <div class="content">
-                        <h2 class="greeting">You're Invited!</h2>
-                        <p class="message">
-                            <strong>{safe_inviter_name}</strong> has invited you to join <strong>{safe_team_name}</strong> on Synkora.
-                        </p>
-                        <div class="invite-box">
-                            <div class="invite-detail">
-                                <span class="invite-label">Team:</span>
-                                <span class="invite-value">{safe_team_name}</span>
-                            </div>
-                            <div class="invite-detail">
-                                <span class="invite-label">Role:</span>
-                                <span class="invite-value">{safe_role}</span>
-                            </div>
-                            <div class="invite-detail">
-                                <span class="invite-label">Invited by:</span>
-                                <span class="invite-value">{safe_inviter_name}</span>
-                            </div>
-                        </div>
-                        <div class="button-container">
-                            <a href="{invitation_url}" class="button">Accept Invitation</a>
-                        </div>
-                        <p class="link-text">Or copy and paste this link into your browser:</p>
-                        <div class="invitation-link">{invitation_url}</div>
-                        <div class="expiry-notice">
-                            <strong>Note:</strong> This invitation will expire in 7 days.
-                        </div>
-                    </div>
-                    <div class="footer">
-                        <p class="footer-text">
-                            If you don't want to join this team, you can safely ignore this email.
-                        </p>
-                        <p class="footer-text">
-                            Need help? Contact us at <a href="mailto:{_SUPPORT_EMAIL}" class="footer-link">{_SUPPORT_EMAIL}</a>
-                        </p>
-                    </div>
-                </div>
-            </div>
-        </body>
-        </html>
-        """
-
-        text_content = f"""
-        You're Invited to Join {team_name} on Synkora!
-
-        {inviter_name} has invited you to join {team_name} on Synkora.
-
-        Team: {team_name}
-        Role: {role.capitalize()}
-        Invited by: {inviter_name}
-
-        Click here to accept the invitation:
-        {invitation_url}
-
-        Note: This invitation will expire in 7 days.
-
-        If you don't want to join this team, you can safely ignore this email.
-
-        Need help? Contact us at {_SUPPORT_EMAIL}
-        """
+        html_content = email_layout.render_email(
+            title="Team invitation",
+            heading="You're invited",
+            body=(
+                email_layout.paragraph(
+                    f"<strong>{safe_inviter_name}</strong> has invited you to join "
+                    f"<strong>{safe_team_name}</strong> on Synkora."
+                )
+                # details() escapes its values itself
+                + email_layout.details(
+                    [("Team", str(team_name)), ("Role", role_label), ("Invited by", str(inviter_name))]
+                )
+                + email_layout.button("Accept invitation", invitation_url)
+                + email_layout.link_box(invitation_url)
+                + email_layout.notice(expiry)
+            ),
+            footer_note=footer_note,
+            support_email=_SUPPORT_EMAIL,
+        )
+        text_content = _plain_text(
+            f"{inviter_name} has invited you to join {team_name} on Synkora.",
+            "",
+            f"Team: {team_name}",
+            f"Role: {role_label}",
+            f"Invited by: {inviter_name}",
+            "",
+            "Accept the invitation:",
+            invitation_url,
+            "",
+            expiry,
+            "",
+            footer_note,
+        )
 
         return await self.send_email(
             to_email=to_email,
@@ -1652,165 +875,26 @@ class EmailService:
     ) -> dict[str, Any]:
         """Send password reset email."""
         reset_url = f"{base_url}/reset-password?token={reset_token}"
+        intro = "We received a request to reset your password. Use the button below to choose a new one."
+        expiry = "This link expires in 1 hour."
+        footer_note = (
+            "If you didn't request a password reset, you can safely ignore this email. "
+            "Your password will not be changed."
+        )
 
-        html_content = f"""
-        <!DOCTYPE html>
-        <html lang="en">
-        <head>
-            <meta charset="UTF-8">
-            <meta name="viewport" content="width=device-width, initial-scale=1.0">
-            <title>Reset Your Password - Synkora</title>
-            <style>
-                body {{
-                    margin: 0;
-                    padding: 0;
-                    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Roboto', 'Oxygen', 'Ubuntu', sans-serif;
-                    background-color: #f3f4f6;
-                    color: #111827;
-                    line-height: 1.6;
-                }}
-                .email-wrapper {{
-                    width: 100%;
-                    background-color: #f3f4f6;
-                    padding: 40px 20px;
-                }}
-                .email-container {{
-                    max-width: 600px;
-                    margin: 0 auto;
-                    background-color: #ffffff;
-                    border-radius: 12px;
-                    overflow: hidden;
-                    box-shadow: 0 4px 6px rgba(0, 0, 0, 0.07);
-                }}
-                .header {{
-                    background: linear-gradient(135deg, #2d8b69 0%, #1f6d52 100%);
-                    padding: 40px 40px 30px;
-                    text-align: center;
-                }}
-                .logo {{
-                    font-size: 28px;
-                    font-weight: 700;
-                    color: #ffffff;
-                    margin: 0;
-                }}
-                .content {{
-                    padding: 40px;
-                }}
-                .greeting {{
-                    font-size: 24px;
-                    font-weight: 600;
-                    color: #111827;
-                    margin: 0 0 16px 0;
-                }}
-                .message {{
-                    font-size: 16px;
-                    color: #4b5563;
-                    margin: 0 0 24px 0;
-                }}
-                .button-container {{
-                    text-align: center;
-                    margin: 32px 0;
-                }}
-                .button {{
-                    display: inline-block;
-                    padding: 16px 32px;
-                    background: linear-gradient(135deg, #2d8b69 0%, #1f6d52 100%);
-                    color: #ffffff;
-                    text-decoration: none;
-                    border-radius: 8px;
-                    font-size: 16px;
-                    font-weight: 600;
-                    box-shadow: 0 4px 12px rgba(239, 68, 68, 0.3);
-                }}
-                .link-text {{
-                    font-size: 14px;
-                    color: #6b7280;
-                    margin: 24px 0 16px;
-                    text-align: center;
-                }}
-                .reset-link {{
-                    word-break: break-all;
-                    font-size: 13px;
-                    color: #2d8b69;
-                    background-color: #fef2f2;
-                    padding: 12px 16px;
-                    border-radius: 6px;
-                    border: 1px solid #fecaca;
-                    display: block;
-                    margin: 16px 0;
-                    font-family: 'Courier New', monospace;
-                }}
-                .expiry-notice {{
-                    background-color: #fef2f2;
-                    border-left: 4px solid #2d8b69;
-                    padding: 12px 16px;
-                    margin: 24px 0;
-                    border-radius: 4px;
-                    font-size: 14px;
-                    color: #991b1b;
-                }}
-                .footer {{
-                    background-color: #f9fafb;
-                    padding: 30px 40px;
-                    border-top: 1px solid #e5e7eb;
-                    text-align: center;
-                }}
-                .footer-text {{
-                    font-size: 13px;
-                    color: #6b7280;
-                    margin: 0 0 16px 0;
-                }}
-                .footer-link {{
-                    color: #2d8b69;
-                    text-decoration: none;
-                }}
-            </style>
-        </head>
-        <body>
-            <div class="email-wrapper">
-                <div class="email-container">
-                    <div class="header">
-                        <h1 class="logo">Synkora</h1>
-                    </div>
-                    <div class="content">
-                        <h2 class="greeting">Reset Your Password</h2>
-                        <p class="message">
-                            We received a request to reset your password. Click the button below to create a new password:
-                        </p>
-                        <div class="button-container">
-                            <a href="{reset_url}" class="button">Reset Password</a>
-                        </div>
-                        <p class="link-text">Or copy and paste this link into your browser:</p>
-                        <div class="reset-link">{reset_url}</div>
-                        <div class="expiry-notice">
-                            <strong>⏰ Important:</strong> This link will expire in 1 hour for security reasons.
-                        </div>
-                    </div>
-                    <div class="footer">
-                        <p class="footer-text">
-                            If you didn't request a password reset, you can safely ignore this email. Your password will not be changed.
-                        </p>
-                        <p class="footer-text">
-                            Need help? Contact us at <a href="mailto:{_SUPPORT_EMAIL}" class="footer-link">{_SUPPORT_EMAIL}</a>
-                        </p>
-                    </div>
-                </div>
-            </div>
-        </body>
-        </html>
-        """
-
-        text_content = f"""
-        Reset Your Password
-
-        We received a request to reset your password. Visit this link to create a new password:
-
-        {reset_url}
-
-        This link will expire in 1 hour.
-
-        If you didn't request a password reset, you can safely ignore this email. Your password will not be changed.
-        """
+        html_content = email_layout.render_email(
+            title="Reset your password",
+            heading="Reset your password",
+            body=(
+                email_layout.paragraph(intro)
+                + email_layout.button("Reset password", reset_url)
+                + email_layout.link_box(reset_url)
+                + email_layout.notice(expiry)
+            ),
+            footer_note=footer_note,
+            support_email=_SUPPORT_EMAIL,
+        )
+        text_content = _plain_text("Reset your password", "", intro, "", reset_url, "", expiry, "", footer_note)
 
         return await self.send_email(
             to_email=to_email,
