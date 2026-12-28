@@ -14,8 +14,8 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.database import get_async_db
-from src.middleware.auth_middleware import get_current_tenant_id, require_role
-from src.models import AccountRole
+from src.middleware.auth_middleware import get_current_account, get_current_tenant_id, require_role
+from src.models import Account, AccountRole
 from src.models.mcp_server import MCPServer
 
 router = APIRouter(prefix="/api/v1/mcp", tags=["mcp"])
@@ -292,8 +292,11 @@ async def test_mcp_server(
         import asyncio
         import time
 
+        from src.services.mcp import oauth_connection
         from src.services.mcp.mcp_client import MCPClient, MCPClientError
 
+        if await oauth_connection.refresh_if_due(server):
+            await db.refresh(server)
         client = MCPClient([server])
         started = time.perf_counter()
         try:
@@ -321,3 +324,86 @@ async def test_mcp_server(
     except Exception as e:
         logger.error("Failed to test MCP server: %s", e, exc_info=True)
         raise HTTPException(status_code=500, detail="Internal server error")
+
+
+# ── OAuth sign-in for a remote MCP server ────────────────────────────────────
+
+
+class CompleteOAuthRequest(BaseModel):
+    state: str
+    code: str
+
+
+async def _oauth_redirect_uri(db: AsyncSession, tenant_id: uuid.UUID) -> str:
+    """Where the provider sends the person back: a console page, which then calls /oauth/complete."""
+    from src.utils.config_helper import get_app_base_url
+
+    return f"{(await get_app_base_url(db, tenant_id)).rstrip('/')}/mcp-servers/oauth/callback"
+
+
+async def _own_server(db: AsyncSession, server_id: str, tenant_id: uuid.UUID) -> MCPServer:
+    try:
+        server_uuid = uuid.UUID(server_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid server ID format") from None
+    result = await db.execute(select(MCPServer).filter(MCPServer.id == server_uuid, MCPServer.tenant_id == tenant_id))
+    server = result.scalar_one_or_none()
+    if not server:
+        raise HTTPException(status_code=404, detail="MCP server not found")
+    return server
+
+
+@router.post("/servers/{server_id}/oauth/start")
+async def start_mcp_oauth(
+    server_id: str,
+    tenant_id: uuid.UUID = Depends(get_current_tenant_id),
+    account: Account = Depends(get_current_account),
+    db: AsyncSession = Depends(get_async_db),
+    _: None = Depends(require_role(AccountRole.ADMIN)),
+):
+    """Begin signing in to an OAuth-protected MCP server. Returns the address to open."""
+    from src.services.mcp import oauth_connection
+
+    server = await _own_server(db, server_id, tenant_id)
+    try:
+        url = await oauth_connection.start(
+            db, server, account_id=account.id, redirect_uri=await _oauth_redirect_uri(db, tenant_id)
+        )
+    except oauth_connection.MCPOAuthError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+    return {"success": True, "data": {"authorization_url": url}}
+
+
+@router.post("/oauth/complete")
+async def complete_mcp_oauth(
+    request: CompleteOAuthRequest,
+    tenant_id: uuid.UUID = Depends(get_current_tenant_id),
+    account: Account = Depends(get_current_account),
+    db: AsyncSession = Depends(get_async_db),
+    _: None = Depends(require_role(AccountRole.ADMIN)),
+):
+    """Finish the sign-in. Only the account that started it, in the same workspace, can finish it."""
+    from src.services.mcp import oauth_connection
+
+    try:
+        server = await oauth_connection.complete(
+            db, state=request.state, code=request.code, tenant_id=tenant_id, account_id=account.id
+        )
+    except oauth_connection.MCPOAuthError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+    return {"success": True, "message": "MCP server connected", "data": server.to_dict()}
+
+
+@router.post("/servers/{server_id}/oauth/disconnect")
+async def disconnect_mcp_oauth(
+    server_id: str,
+    tenant_id: uuid.UUID = Depends(get_current_tenant_id),
+    db: AsyncSession = Depends(get_async_db),
+    _: None = Depends(require_role(AccountRole.ADMIN)),
+):
+    """Forget the stored tokens for an OAuth-protected MCP server."""
+    from src.services.mcp import oauth_connection
+
+    server = await _own_server(db, server_id, tenant_id)
+    await oauth_connection.disconnect(db, server)
+    return {"success": True, "message": "MCP server disconnected", "data": server.to_dict()}

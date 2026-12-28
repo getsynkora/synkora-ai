@@ -172,7 +172,13 @@ class MCPServer(BaseModel, StatusMixin, TenantMixin):
             if field not in exclude:
                 exclude.add(field)
 
-        return super().to_dict(exclude=exclude)
+        data = super().to_dict(exclude=exclude)
+        if (self.auth_type or "").lower() == "oauth":
+            from src.services.mcp import oauth_connection  # noqa: PLC0415
+
+            # Whether an admin has signed in. The tokens themselves never leave the server.
+            data["oauth_connected"] = oauth_connection.is_connected(self)
+        return data
 
     def to_dict_with_auth(self) -> dict:
         """
