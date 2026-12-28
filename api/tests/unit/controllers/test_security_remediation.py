@@ -70,6 +70,7 @@ async def test_login_policy_lookup_failure_never_issues_session(failed_query):
 async def test_reset_does_not_commit_when_revocation_fails(failure):
     account = SimpleNamespace(
         id=uuid4(),
+        status="ACTIVE",
         email="user@example.com",
         auth_provider="local",
         auth_version=0,

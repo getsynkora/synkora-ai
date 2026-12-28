@@ -211,6 +211,54 @@ class TestEmailService:
             assert args[1]["to_email"] == "test@example.com"
             assert "reset_token" in args[1]["html_content"]
 
+    async def test_no_made_up_support_address(self, email_service):
+        """Without a configured support address the contact line is left out, in HTML and in text."""
+        with (
+            patch("src.services.integrations.email_service._SUPPORT_EMAIL", ""),
+            patch.object(email_service, "send_email", new_callable=AsyncMock) as mock_send,
+        ):
+            await email_service.send_password_reset_email("test@example.com", "reset_token")
+
+        sent = mock_send.call_args[1]
+        for body in (sent["html_content"], sent["text_content"]):
+            assert "localhost" not in body
+            assert "Contact us" not in body
+
+    async def test_configured_support_address_is_shown(self, email_service):
+        with (
+            patch("src.services.integrations.email_service._SUPPORT_EMAIL", "help@example.com"),
+            patch.object(email_service, "send_email", new_callable=AsyncMock) as mock_send,
+        ):
+            await email_service.send_verification_email("test@example.com", "token123")
+
+        sent = mock_send.call_args[1]
+        assert "mailto:help@example.com" in sent["html_content"]
+        assert "help@example.com" in sent["text_content"]
+
+    async def test_button_label_keeps_its_colour(self, email_service):
+        """Mail clients paint links blue unless the colour is on the link itself."""
+        from src.services.integrations import email_layout
+
+        with patch.object(email_service, "send_email", new_callable=AsyncMock) as mock_send:
+            await email_service.send_password_reset_email("test@example.com", "reset_token")
+
+        html = mock_send.call_args[1]["html_content"]
+        link = html[html.index('<a href="https://synkora.ai/reset-password?token=reset_token"') :]
+        link = link[: link.index("</a>")]
+        assert f"color:{email_layout.PAPER}" in link
+        assert "<style" not in html
+
+    async def test_free_text_cannot_add_markup(self, email_service):
+        with patch.object(email_service, "send_email", new_callable=AsyncMock) as mock_send:
+            await email_service.send_welcome_email("test@example.com", user_name="<b>Eve</b> X")
+            await email_service.send_team_invitation_email(
+                "test@example.com", "tok", inviter_name="<i>Mallory</i>", team_name="<u>Team</u>", role="member"
+            )
+
+        for call in mock_send.call_args_list:
+            html = call[1]["html_content"]
+            assert "<b>Eve" not in html and "<i>Mallory" not in html and "<u>Team" not in html
+
     async def test_test_connection_smtp(self, email_service, mock_config_service):
         mock_config_service.get_active_config_data.return_value = {
             "provider": "smtp",

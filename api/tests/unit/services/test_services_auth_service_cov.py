@@ -293,6 +293,7 @@ class TestPasswordReset:
     def _account(self, history):
         return SimpleNamespace(
             id=uuid.uuid4(),
+            status="ACTIVE",
             auth_provider="local",
             reset_token="hash",
             reset_token_expires_at=(datetime.now(UTC) + timedelta(minutes=5)).isoformat(),

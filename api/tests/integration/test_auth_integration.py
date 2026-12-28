@@ -5,6 +5,8 @@ Tests login, registration, token refresh, and logout functionality.
 """
 
 import uuid
+from datetime import UTC, datetime
+from unittest.mock import patch
 
 import pytest
 from fastapi import status
@@ -315,3 +317,92 @@ class TestAuthLogout:
 
         # Logout should succeed (200) or return 204
         assert logout_response.status_code in [status.HTTP_200_OK, status.HTTP_204_NO_CONTENT]
+
+
+class TestUnverifiedAccount:
+    """An account that has registered but has not yet opened its verification link."""
+
+    @staticmethod
+    async def _register(async_client: AsyncClient, password: str) -> str:
+        email = f"unverified_{uuid.uuid4().hex[:8]}@example.com"
+        response = await async_client.post(
+            "/console/api/auth/register",
+            json={"email": email, "password": password, "name": "Unverified User", "tenant_name": "Test Org"},
+        )
+        assert response.status_code == status.HTTP_201_CREATED
+        return email
+
+    @staticmethod
+    async def _reset_password(async_client: AsyncClient, email: str, new_password: str) -> None:
+        """Ask for a reset link, take the token out of the queued email, and use it."""
+        with patch("src.tasks.email_tasks.send_password_reset_email_task.delay") as queued:
+            response = await async_client.post("/console/api/auth/forgot-password", json={"email": email})
+        assert response.status_code == status.HTTP_200_OK
+        token = queued.call_args.kwargs["reset_token"]
+
+        response = await async_client.post(
+            "/console/api/auth/reset-password", json={"token": token, "new_password": new_password}
+        )
+        assert response.status_code == status.HTTP_200_OK
+
+    @pytest.mark.asyncio
+    async def test_right_password_is_told_to_verify(self, async_client: AsyncClient):
+        password = "SecureTestPass123!"
+        email = await self._register(async_client, password)
+
+        response = await async_client.post("/console/api/auth/login", json={"email": email, "password": password})
+
+        assert response.status_code == status.HTTP_403_FORBIDDEN
+        assert response.json()["detail"]["code"] == "email_verification_pending"
+
+    @pytest.mark.asyncio
+    async def test_wrong_password_is_not_told_the_account_exists(self, async_client: AsyncClient):
+        email = await self._register(async_client, "SecureTestPass123!")
+
+        response = await async_client.post(
+            "/console/api/auth/login", json={"email": email, "password": "WrongTestPass123!"}
+        )
+
+        assert response.status_code == status.HTTP_401_UNAUTHORIZED
+        assert response.json()["detail"] == "Invalid email or password"
+
+    @pytest.mark.asyncio
+    async def test_reset_link_activates_the_account(self, async_client: AsyncClient, async_db_session: AsyncSession):
+        """The reset link proves the mailbox like the verification link does, so sign-in works after it."""
+        email = await self._register(async_client, "SecureTestPass123!")
+        new_password = "AnotherTestPass456!"
+
+        await self._reset_password(async_client, email, new_password)
+
+        response = await async_client.post("/console/api/auth/login", json={"email": email, "password": new_password})
+        assert response.status_code == status.HTTP_200_OK
+
+        from src.models import Account, AccountStatus
+
+        account = (await async_db_session.execute(select(Account).filter_by(email=email))).scalar_one()
+        await async_db_session.refresh(account)
+        assert account.status == AccountStatus.ACTIVE
+        assert account.email_verified_at
+
+    @pytest.mark.asyncio
+    async def test_reset_link_does_not_reopen_a_disabled_account(
+        self, async_client: AsyncClient, async_db_session: AsyncSession
+    ):
+        """An account switched off after it was in use stays off: a reset must not be a way back in."""
+        from src.models import Account, AccountStatus
+
+        email = await self._register(async_client, "SecureTestPass123!")
+        account = (await async_db_session.execute(select(Account).filter_by(email=email))).scalar_one()
+        account.status = AccountStatus.INACTIVE
+        account.email_verified_at = datetime.now(UTC).isoformat()
+        account.last_login_at = datetime.now(UTC).isoformat()
+        await async_db_session.commit()
+
+        new_password = "AnotherTestPass456!"
+        await self._reset_password(async_client, email, new_password)
+
+        response = await async_client.post("/console/api/auth/login", json={"email": email, "password": new_password})
+        assert response.status_code == status.HTTP_401_UNAUTHORIZED
+
+        await async_db_session.refresh(account)
+        assert account.status == AccountStatus.INACTIVE

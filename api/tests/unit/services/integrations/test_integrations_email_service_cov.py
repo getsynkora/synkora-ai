@@ -390,13 +390,13 @@ class TestTemplateEmails:
         assert kwargs["to_email"] == "to@example.com"
         assert kwargs["subject"].startswith("Welcome to Synkora AI")
         assert "https://app.x/dashboard" in kwargs["html_content"]
-        assert "WELCOME, ADA!" in kwargs["text_content"]
+        assert "Welcome, Ada" in kwargs["text_content"]
         assert kwargs["tenant_id"] is None
 
     async def test_welcome_email_without_name(self, service):
         service.send_email = AsyncMock(return_value={"success": True})
         await service.send_welcome_email("to@example.com")
-        assert "WELCOME, THERE!" in service.send_email.await_args.kwargs["text_content"]
+        assert "Welcome, there" in service.send_email.await_args.kwargs["text_content"]
 
     async def test_team_invitation_email(self, service):
         service.send_email = AsyncMock(return_value={"success": True})

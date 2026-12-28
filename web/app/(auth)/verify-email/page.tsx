@@ -132,11 +132,11 @@ function VerifyEmailContent() {
           )}
         </div>
 
-        {!isVerifying && (
+        {!isVerifying && process.env.NEXT_PUBLIC_SUPPORT_EMAIL && (
           <div className="mt-6 text-center">
             <p className="text-sm text-ink-soft">
               {t('needHelp')}{' '}
-              <a href={`mailto:${process.env.NEXT_PUBLIC_SUPPORT_EMAIL || 'support@localhost'}`} className="font-semibold text-leaf hover:text-forest">
+              <a href={`mailto:${process.env.NEXT_PUBLIC_SUPPORT_EMAIL}`} className="font-semibold text-leaf hover:text-forest">
                 {t('contactSupport')}
               </a>
             </p>
